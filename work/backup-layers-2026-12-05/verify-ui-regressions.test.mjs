@@ -1,0 +1,859 @@
+// Browser regressions for the 2026-12-05 P0 list (K1–K8) and the P1/P2 front-end list (F1–F11, U1–U6) in work/optimization-plan.md,
+// plus the TapNow-style canvas (ports, prompt bar, reference picking, batches, Agent panel). Selectors follow work/tapnow-ui-migration.md.
+// Runs the freshly built single-file canvas in headless Chrome against a local mock
+// /generate endpoint. Nothing here talks to a real image model.
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { after, before, test } from 'node:test';
+
+const browser = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const work = fileURLToPath(new URL('.', import.meta.url));
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2IoAAAAASUVORK5CYII=', 'base64');
+const dataUrl = `data:image/png;base64,${png.toString('base64')}`;
+const skip = existsSync(browser) ? false : 'Google Chrome is not installed';
+
+let sandbox, html, server, origin, chrome, cdp;
+const mock = { mode: 'ok', requests: 0, agentRequests: 0, agentBody: null, open: new Set(), optimize: null };
+
+function seedHash(seed) {
+  return '#seed=' + Buffer.from(JSON.stringify(seed)).toString('base64url');
+}
+
+const boardSeed = seedHash({ title: '回归', fields: { subject: '雨夜站台' }, references: [{ name: '参考', dataUrl }] });
+
+class Page {
+  constructor(socket) {
+    this.socket = socket;
+    this.id = 0;
+    this.waiting = new Map();
+    this.errors = [];
+    socket.addEventListener('message', ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.id && this.waiting.has(message.id)) {
+        const { resolve: done, reject } = this.waiting.get(message.id);
+        this.waiting.delete(message.id);
+        if (message.error) reject(new Error(message.error.message));
+        else done(message.result);
+      } else if (message.method === 'Runtime.exceptionThrown') {
+        this.errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+      }
+    });
+  }
+
+  send(method, params = {}) {
+    const id = ++this.id;
+    this.socket.send(JSON.stringify({ id, method, params }));
+    return new Promise((done, reject) => this.waiting.set(id, { resolve: done, reject }));
+  }
+
+  async eval(expression) {
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
+    return result.value;
+  }
+
+  async until(expression, label = expression, timeout = 5000) {
+    const end = Date.now() + timeout;
+    let value;
+    while (Date.now() < end) {
+      value = await this.eval(expression);
+      if (value) return value;
+      await sleep(40);
+    }
+    throw new Error(`Timed out waiting for ${label} (last value ${JSON.stringify(value)})`);
+  }
+
+  async open(url) {
+    this.errors = [];
+    await this.send('Page.navigate', { url: 'about:blank' });
+    await this.send('Page.navigate', { url });
+    await this.until("document.readyState==='complete' && document.getElementById('save-status')?.textContent!=='正在打开'", 'canvas start');
+    // F11: the first local generation of a tab session asks for confirmation; most tests are not about that.
+    await this.eval("sessionStorage.setItem('canvas-local-generation-confirmed','1')");
+  }
+
+  async reload() {
+    this.errors = [];
+    await this.send('Page.reload', {});
+    await sleep(100);
+    await this.until("document.readyState==='complete' && document.getElementById('save-status')?.textContent!=='正在打开'", 'canvas reload');
+  }
+
+  mouse(type, x, y, extra = {}) {
+    return this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra });
+  }
+
+  async key(key, code, keyCode, modifiers = 0) {
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, modifiers });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, modifiers });
+  }
+
+  nodes() {
+    return this.eval(`[...document.querySelectorAll('.node[data-node]')].map((card) => {
+      const header = card.querySelector('.node-header').getBoundingClientRect();
+      // Grab the node by the left part of its header, away from the toolbar of a selected node.
+      return {id:card.dataset.node,type:card.className.split(' ')[1],x:Math.round(header.left+24),y:Math.round(header.top+header.height/2),
+        left:card.style.left,top:card.style.top,foot:card.querySelector('.node-foot span')?.textContent ?? ''};
+    })`);
+  }
+
+  viewport(width, height) {
+    return this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  }
+
+  touch(type, ...points) {
+    return this.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+  }
+
+  async drag(from, dx, dy) {
+    await this.mouse('mousePressed', from.x, from.y);
+    for (let step = 1; step <= 4; step++) {
+      await this.mouse('mouseMoved', from.x + dx * step / 4, from.y + dy * step / 4);
+      await sleep(30);
+    }
+    await this.mouse('mouseReleased', from.x + dx, from.y + dy);
+    await sleep(60);
+  }
+}
+
+before(async () => {
+  if (skip) return;
+  sandbox = mkdtempSync(resolve(work, 'ui-regressions-'));
+  const output = resolve(sandbox, 'canvas.html');
+  execFileSync('python3', [resolve(work, 'build.py'), '--ui-dir', resolve(work, 'final-ui'), '--output', output]);
+  html = readFileSync(output);
+  server = createServer(async (request, response) => {
+    if (request.method === 'GET') {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/generate') {
+      mock.requests++;
+      for await (const _chunk of request);
+      if (mock.mode === 'fail') {
+        response.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: '模型额度不足：请稍后再试\n第二行细节' }));
+        return;
+      }
+      if (mock.mode === 'hang') {
+        mock.open.add(response);
+        response.on('close', () => mock.open.delete(response));
+        return;
+      }
+      response.writeHead(200, { 'Content-Type': 'image/png' }).end(png);
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/optimize-prompt' && mock.optimize) {
+      for await (const _chunk of request);
+      await mock.optimize;
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ prompt: '优化后的提示词' }));
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/agent-chat') {
+      mock.agentRequests++;
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      try { mock.agentBody = JSON.parse(raw); } catch { mock.agentBody = null; }
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        text: '可以先记一条笔记。',
+        actions: [{ type: 'create-text', name: 'Agent 笔记', text: '来自 Agent 的固定文字' }],
+      }));
+      return;
+    }
+    // Every other model endpoint is deliberately unavailable in tests.
+    response.writeHead(404).end();
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  const profile = resolve(sandbox, 'profile');
+  chrome = spawn(browser, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--window-size=1440,900', 'about:blank',
+  ], { stdio: 'ignore' });
+  const portFile = resolve(profile, 'DevToolsActivePort');
+  for (let attempt = 0; attempt < 100 && !existsSync(portFile); attempt++) await sleep(100);
+  const [port] = readFileSync(portFile, 'utf8').split('\n');
+  let target;
+  for (let attempt = 0; attempt < 50 && !target; attempt++) {
+    target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(({ type }) => type === 'page');
+    if (!target) await sleep(100);
+  }
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((opened, failed) => {
+    socket.addEventListener('open', opened, { once: true });
+    socket.addEventListener('error', failed, { once: true });
+  });
+  cdp = new Page(socket);
+  await cdp.send('Runtime.enable');
+  await cdp.send('Page.enable');
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+});
+
+after(async () => {
+  cdp?.socket.close();
+  if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
+    chrome.kill();
+    await once(chrome, 'exit');
+  }
+  for (const response of mock.open) response.destroy();
+  server?.closeAllConnections();
+  await new Promise((done) => (server ? server.close(done) : done()));
+  if (sandbox) rmSync(sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+const generateClick = "document.querySelector('#prompt-bar [data-action=\"generate\"]').click()";
+// Clicks the header of the first node of a type (the header is outside the card and never covered by the prompt bar).
+async function selectNode(type) {
+  const node = (await cdp.nodes()).find((item) => item.type === type);
+  await cdp.mouse('mousePressed', node.x, node.y);
+  await cdp.mouse('mouseReleased', node.x, node.y);
+  await sleep(60);
+  return node;
+}
+const toast = () => cdp.eval("document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent");
+
+test('K1/K2 a generated result survives an immediate reload, and plain clicks do not mark the draft dirty', { skip, timeout: 30_000 }, async () => {
+  mock.mode = 'ok';
+  await cdp.open(`${origin}/k1/${boardSeed}`);
+  await cdp.until("document.getElementById('save-status').textContent==='已保存到本机'", 'first save');
+  const before = mock.requests;
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"generate\"]').click()");
+  await cdp.until("[...document.querySelectorAll('.node.output .node-foot span')].some((item) => item.textContent==='1 × 1')", 'generated result');
+  assert.equal(mock.requests, before + 1);
+  await cdp.reload();
+  const results = (await cdp.nodes()).filter((node) => node.type === 'output');
+  assert.deepEqual(results.map((node) => node.foot), ['1 × 1']);
+  assert.equal(await cdp.eval("document.getElementById('save-status').textContent"), '已载入本机草稿');
+
+  // K2: selecting a node is not an edit. (The restored view is centred on the result, which can leave
+  // the left-hand nodes under the tool rail, so the result node, which is on screen, is used.)
+  const [, , generator] = await cdp.nodes();
+  await cdp.mouse('mousePressed', generator.x, generator.y);
+  await cdp.mouse('mouseReleased', generator.x, generator.y);
+  await sleep(100);
+  assert.equal(await cdp.eval("document.getElementById('save-status').textContent"), '已载入本机草稿');
+  // K1: an edit is written after a short debounce instead of a minute later.
+  await cdp.drag(generator, 40, 30);
+  assert.equal(await cdp.eval("document.getElementById('save-status').textContent"), '待自动保存');
+  await cdp.until("document.getElementById('save-status').textContent==='已保存到本机'", 'debounced save', 3500);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('K3/K4 deleting a node mid-drag or under an open menu leaves the canvas usable', { skip, timeout: 30_000 }, async () => {
+  await cdp.open(`${origin}/k3/${boardSeed}`);
+  let [reference, generator] = await cdp.nodes();
+  await cdp.mouse('mousePressed', reference.x, reference.y);
+  await cdp.mouse('mouseMoved', reference.x + 20, reference.y + 10);
+  await sleep(40);
+  await cdp.key('Delete', 'Delete', 46);
+  for (let step = 1; step <= 3; step++) {
+    await cdp.mouse('mouseMoved', reference.x + 20 + step * 15, reference.y + 10);
+    await sleep(30);
+  }
+  await cdp.mouse('mouseReleased', reference.x + 70, reference.y + 10);
+  await sleep(60);
+  assert.equal((await cdp.nodes()).length, 1);
+  const startLeft = generator.left;
+  [generator] = await cdp.nodes();
+  await cdp.drag(generator, 60, 40);
+  [generator] = await cdp.nodes();
+  assert.notEqual(generator.left, startLeft, 'canvas still drags after the deleted drag target');
+
+  // K4: open the node menu, delete the node, then use the stale menu.
+  await cdp.eval("document.querySelector('.node.gen .node-card').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:700, clientY:500}))");
+  await cdp.until("!document.getElementById('popover').hidden", 'node menu');
+  // U5: opening a menu moves focus into it, where Delete must not remove the node; return focus to the canvas first (F2).
+  assert.equal(await cdp.eval("document.activeElement.closest('#popover')!==null"), true, 'focus moves into the menu');
+  await cdp.eval("document.getElementById('canvas').focus()");
+  await cdp.key('Delete', 'Delete', 46);
+  assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true, 'deleting closes the menu');
+  await cdp.eval("document.querySelector('#popover [data-action=\"node-mark\"]').click()");
+  await cdp.eval("document.getElementById('popover').insertAdjacentHTML('beforeend','<button data-action=\"duplicate\" data-id=\"gone\"></button><button data-action=\"rename\" data-id=\"gone\"></button>');" +
+    "document.querySelectorAll('#popover [data-id=\"gone\"]').forEach((item) => item.click())");
+  await sleep(80);
+  assert.doesNotMatch(await toast(), /Cannot|undefined|null/);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('K5 a running generation can be cancelled from its result node', { skip, timeout: 30_000 }, async () => {
+  mock.mode = 'hang';
+  await cdp.open(`${origin}/k5/${boardSeed}`);
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"generate\"]').click()");
+  await cdp.until("document.querySelector('.node.output [data-action=\"cancel-run\"]')", 'cancel button');
+  assert.equal(mock.open.size, 1);
+  await cdp.eval("document.querySelector('.node.output [data-action=\"cancel-run\"]').click()");
+  await cdp.until("/^失败：已取消/.test(document.querySelector('.node.output .node-foot span')?.textContent)", 'cancelled result');
+  assert.ok(await cdp.eval("Boolean(document.querySelector('.node.output [data-action=\"retry\"]'))"));
+  await sleep(60);
+  assert.equal(mock.open.size, 0, 'the request was aborted');
+
+  await cdp.eval('CanvasRuntime.configure({generationTimeoutMs:300})');
+  await cdp.eval("document.querySelector('.node.output [data-action=\"retry\"]').click()");
+  await cdp.until("/生成超时/.test(document.getElementById('toast').textContent)", 'timeout message', 3000);
+  mock.mode = 'ok';
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('K6 offline double click on 生成 creates a single result node', { skip, timeout: 30_000 }, async () => {
+  // localhost is not the loopback IP the page treats as the local generator, so it runs offline.
+  await cdp.open(`${origin.replace('127.0.0.1', 'localhost')}/k6/${boardSeed}`);
+  assert.equal(await cdp.eval("document.getElementById('mode-label').textContent"), '离线编排');
+  const before = mock.requests;
+  await cdp.eval("{const button=document.querySelector('#prompt-bar [data-action=\"generate\"]'); button.click(); button.click();}");
+  await sleep(100);
+  assert.equal((await cdp.nodes()).filter((node) => node.type === 'output').length, 1);
+  await cdp.eval("document.getElementById('dialog').close()");
+  await sleep(60); // the dialog's close event (which frees the slot) is dispatched asynchronously
+  await selectNode('gen');
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"generate\"]').click()");
+  await sleep(60);
+  assert.equal((await cdp.nodes()).filter((node) => node.type === 'output').length, 2, 'a later deliberate click still works');
+  assert.equal(mock.requests, before);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('K8 Cmd/Ctrl+Z undoes drag, delete and connection edits; text fields keep their own undo', { skip, timeout: 30_000 }, async () => {
+  await cdp.open(`${origin}/k8/${boardSeed}`);
+  await cdp.eval("document.getElementById('dialog').open && document.getElementById('dialog').close()");
+  let [reference, generator] = await cdp.nodes();
+  const original = reference.left;
+  await cdp.drag(reference, 80, 0);
+  [reference] = await cdp.nodes();
+  assert.notEqual(reference.left, original);
+  await cdp.key('z', 'KeyZ', 90, 4);
+  [reference] = await cdp.nodes();
+  assert.equal(reference.left, original, 'Cmd+Z');
+  await cdp.key('Z', 'KeyZ', 90, 4 | 8);
+  [reference] = await cdp.nodes();
+  assert.notEqual(reference.left, original, 'Shift+Cmd+Z');
+  await cdp.key('z', 'KeyZ', 90, 2);
+  await cdp.key('y', 'KeyY', 89, 2);
+  [reference] = await cdp.nodes();
+  assert.notEqual(reference.left, original, 'Ctrl+Y');
+
+  const edges = () => cdp.eval("document.getElementById('graph-count').textContent");
+  assert.equal(await edges(), '2 节点 · 1 连线');
+  await cdp.mouse('mousePressed', reference.x, reference.y);
+  await cdp.mouse('mouseReleased', reference.x, reference.y);
+  await cdp.key('Delete', 'Delete', 46);
+  assert.equal(await edges(), '1 节点 · 0 连线');
+  await cdp.key('z', 'KeyZ', 90, 2);
+  assert.equal(await edges(), '2 节点 · 1 连线', 'delete undone with its connection');
+
+  // Focused text field: the canvas must not take over the system undo.
+  // Undo restores nodes in a different DOM order, so pick the generator by type.
+  generator = (await cdp.nodes()).find((node) => node.type === 'gen');
+  await cdp.mouse('mousePressed', generator.x, generator.y);
+  await cdp.mouse('mouseReleased', generator.x, generator.y);
+  await cdp.until("document.querySelector('#prompt-body textarea[data-field]')", 'prompt editor');
+  const prevented = await cdp.eval(`(() => {
+    const field = document.querySelector('#prompt-body textarea[data-field]');
+    field.focus();
+    const event = new KeyboardEvent('keydown', {key:'z', code:'KeyZ', metaKey:true, bubbles:true, cancelable:true});
+    field.dispatchEvent(event);
+    return event.defaultPrevented;
+  })()`);
+  assert.equal(prevented, false);
+  assert.equal(await edges(), '2 节点 · 1 连线');
+  assert.deepEqual(cdp.errors, []);
+});
+
+const visible = (selector) => `(() => { const item = document.querySelector(${JSON.stringify(selector)}); return Boolean(item) && !item.hidden && item.getBoundingClientRect().width > 0; })()`;
+const rectOf = (selector) => cdp.eval(`(() => { const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {left:box.left,top:box.top,right:box.right,bottom:box.bottom,width:box.width,height:box.height}; })()`);
+
+test('U1/U2/U3 TapNow layout: top bar, dock, tool belt, 248 cards with outside titles, 680 prompt bar, no inspector; readable type sizes', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/u1/${boardSeed}`);
+  await cdp.until("document.querySelector('#prompt-bar:not([hidden]) textarea')", 'prompt bar');
+  // The old chrome is gone.
+  for (const gone of ['#inspector', '.canvas-hint', '[data-action="select-tool"]', '[data-action="pan-tool"]', '[data-action="inspector"]', '[data-action="zoom-in"]', '[data-action="zoom-out"]']) {
+    assert.equal(await cdp.eval(`document.querySelector(${JSON.stringify(gone)})`), null, gone);
+  }
+  assert.equal(await cdp.eval("document.getElementById('project-name').textContent"), '回归');
+  for (const present of ['[data-action="canvas-menu"]', '[data-action="agent-toggle"]', '#mode-label', '[data-action="search-open"]', '[data-action="more-menu"]', '[data-action="share-menu"]', '#save-button',
+    '[data-action="new-menu"]', '[data-action="panel-library"]', '[data-action="panel-templates"]', '[data-action="panel-history"]',
+    '[data-action="minimap"]', '[data-action="hide-edges"]', '[data-action="snap-grid"]', '[data-action="fit"]', '#zoom-slider', '[data-action="help"]']) {
+    assert.equal(await cdp.eval(visible(present)), true, present);
+  }
+  // Cards are 248 squares and the title sits above the card.
+  assert.deepEqual(await cdp.eval("(() => { const card = document.querySelector('.node.gen'); return [card.offsetWidth, card.offsetHeight]; })()"), [248, 248]);
+  assert.equal(await cdp.eval("(() => { const head = document.querySelector('.node.gen .node-header').getBoundingClientRect(); const card = document.querySelector('.node.gen .node-card').getBoundingClientRect(); return head.bottom <= card.top + 1; })()"), true, 'title outside the card');
+  // The prompt bar hugs the selected node: 680 wide, #171717, radius 16, at least 200 high, below the card.
+  const bar = await rectOf('#prompt-bar');
+  const card = await rectOf('.node.gen .node-card');
+  assert.equal(Math.round(bar.width), 680);
+  assert.ok(bar.height >= 199, `bar height ${bar.height}`);
+  assert.ok(bar.top >= card.bottom, 'bar below the node');
+  assert.ok(Math.abs((bar.left + bar.width / 2) - (card.left + card.width / 2)) < 200, 'bar centred under the node');
+  assert.deepEqual(await cdp.eval("(() => { const style = getComputedStyle(document.getElementById('prompt-bar')); return [style.backgroundColor, style.borderTopLeftRadius]; })()"), ['rgb(23, 23, 23)', '16px']);
+  assert.equal(await cdp.eval("document.querySelectorAll('#prompt-bar .ref-thumb').length"), 1, 'the connected reference is a thumbnail');
+  // Nothing selected: the bar goes away.
+  await cdp.mouse('mousePressed', 300, 650);
+  await cdp.mouse('mouseReleased', 300, 650);
+  await sleep(80);
+  assert.equal(await cdp.eval(visible('#prompt-bar')), false);
+  // U2: type scale.
+  await selectNode('gen');
+  const small = await cdp.eval(`(() => { const sizes = new Set(); for (const item of document.querySelectorAll('body *')) {
+    if (item.closest('.sr-only')) continue;
+    if (item.childNodes.length && [...item.childNodes].some((node) => node.nodeType === 3 && node.data.trim())) sizes.add(parseFloat(getComputedStyle(item).fontSize)); }
+    return [...sizes].filter((size) => size < 11); })()`);
+  assert.deepEqual(small, [], 'no text below 11px');
+
+  // The bar stays inside the canvas on narrower screens.
+  for (const [width, height] of [[768, 1024], [375, 812]]) {
+    await cdp.viewport(width, height);
+    await sleep(300);
+    await selectNode('gen');
+    const narrow = await rectOf('#prompt-bar');
+    assert.ok(narrow.left >= 0 && narrow.right <= width + 0.5 && narrow.bottom <= height, `bar fits ${width}px: ${JSON.stringify(narrow)}`);
+  }
+  await cdp.viewport(1440, 900);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('U4 the save indicator has three states and a failed save can be retried by clicking it', { skip, timeout: 30_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/u4/${boardSeed}`);
+  const state = () => cdp.eval("document.getElementById('save-button').dataset.state");
+  await cdp.until("document.getElementById('save-status').textContent==='已保存到本机'", 'saved', 8000);
+  assert.equal(await state(), 'saved');
+  // Make the storage layer reject, then edit.
+  await cdp.eval("window.__stringify = JSON.stringify; JSON.stringify = (value, replacer, space) => { if (typeof replacer === 'function') throw new Error('disk full'); return window.__stringify(value, replacer, space); }");
+  const [, generator] = await cdp.nodes();
+  await cdp.drag(generator, 30, 20);
+  assert.equal(await state(), 'pending');
+  await cdp.until("document.getElementById('save-button').dataset.state==='failed'", 'failed state', 5000);
+  assert.match(await cdp.eval("document.getElementById('save-status').textContent"), /保存失败/);
+  await cdp.eval("JSON.stringify = window.__stringify");
+  await cdp.eval("document.getElementById('save-button').click()");
+  await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'retry saved');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('F1 the view follows the viewport: reload on another screen and window resizes keep things in sight', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/f1/${boardSeed}`);
+  await cdp.until("document.getElementById('save-status').textContent==='已保存到本机'", 'saved', 8000);
+  await sleep(400); // the first 250 ms refit on resize
+  const offset = () => cdp.eval(`(() => { const canvas = document.getElementById('canvas').getBoundingClientRect(); const card = document.querySelector('.node.ref').getBoundingClientRect();
+    return {x:Math.round(card.left + card.width/2 - (canvas.left + canvas.width/2)), y:Math.round(card.top + card.height/2 - (canvas.top + canvas.height/2))}; })()`);
+  const before = await offset();
+  await cdp.viewport(1000, 700);
+  await sleep(150);
+  assert.deepEqual(await offset(), before, 'the centre point stays put when the window changes size');
+
+  await cdp.viewport(1440, 900);
+  await sleep(100);
+  await cdp.viewport(390, 800);
+  await cdp.reload();
+  const inView = await cdp.eval(`(() => { const canvas = document.getElementById('canvas').getBoundingClientRect();
+    return [...document.querySelectorAll('.node')].some((card) => { const box = card.getBoundingClientRect();
+      return box.right > canvas.left && box.left < canvas.right && box.bottom > canvas.top && box.top < canvas.bottom; }); })()`);
+  assert.equal(inView, true, 'a draft saved on a large screen still shows nodes on a phone');
+  await cdp.viewport(1440, 900);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('F2/F3/F4 delete, IME and Esc handling', { skip, timeout: 40_000 }, async () => {
+  mock.mode = 'hang';
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/f2/${boardSeed}`);
+  let [reference, generator] = await cdp.nodes();
+  await cdp.mouse('mousePressed', reference.x, reference.y);
+  await cdp.mouse('mouseReleased', reference.x, reference.y);
+  // F2: focus on a button does not delete the selected node.
+  await cdp.eval("document.querySelector('[data-action=\"fit\"]').focus()");
+  await cdp.key('Backspace', 'Backspace', 8);
+  assert.equal((await cdp.nodes()).length, 2);
+  // F3: IME composition keys are ignored.
+  await cdp.eval("document.getElementById('canvas').focus(); document.getElementById('canvas').dispatchEvent(new KeyboardEvent('keydown', {key:'Delete', isComposing:true, bubbles:true}));" +
+    "document.getElementById('canvas').dispatchEvent(new KeyboardEvent('keydown', {key:'Delete', keyCode:229, bubbles:true}))");
+  assert.equal((await cdp.nodes()).length, 2);
+  // F4: Esc during a drag restores the node.
+  const original = reference.left;
+  await cdp.mouse('mousePressed', reference.x, reference.y);
+  await cdp.mouse('mouseMoved', reference.x + 40, reference.y + 20);
+  await sleep(60);
+  await cdp.mouse('mouseMoved', reference.x + 90, reference.y + 30);
+  await sleep(60);
+  await cdp.key('Escape', 'Escape', 27);
+  await cdp.mouse('mouseReleased', reference.x + 90, reference.y + 30);
+  await sleep(60);
+  assert.equal((await cdp.nodes()).find((node) => node.type === 'ref').left, original);
+  // F2: deleting a running node asks first.
+  await selectNode('gen');
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"generate\"]').click()");
+  await cdp.until("document.querySelector('.node.output [data-action=\"cancel-run\"]')", 'running result');
+  await cdp.eval("window.__asked = 0; window.confirm = () => { window.__asked++; return false; }; document.getElementById('canvas').focus()");
+  await cdp.key('Delete', 'Delete', 46);
+  assert.equal(await cdp.eval('window.__asked'), 1);
+  assert.equal((await cdp.nodes()).length, 3, 'declined: the running result stays');
+  await cdp.eval("window.confirm = () => true");
+  await cdp.key('Delete', 'Delete', 46);
+  assert.equal((await cdp.nodes()).length, 2);
+  await sleep(60);
+  assert.equal(mock.open.size, 0, 'deleting the running node aborted its request');
+  mock.mode = 'ok';
+
+  // F4: Esc inside a dialog closes only the dialog, not the Agent panel that overlays the canvas.
+  await cdp.viewport(900, 800);
+  await cdp.eval("document.querySelector('[data-action=\"agent-toggle\"]').click()");
+  await cdp.until(visible('#agent-panel'), 'agent panel open');
+  await cdp.eval("document.querySelector('[data-action=\"settings\"]').click()");
+  await cdp.until("document.getElementById('dialog').open", 'dialog');
+  await cdp.key('Escape', 'Escape', 27);
+  await sleep(80);
+  assert.equal(await cdp.eval("document.getElementById('dialog').open"), false);
+  assert.equal(await cdp.eval(visible('#agent-panel')), true, 'the panel is still open');
+  await cdp.eval("document.querySelector('[data-action=\"agent-close\"]').click()");
+  await cdp.viewport(1440, 900);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('F5 touch: tap on empty canvas deselects, buttons stay clickable, two fingers zoom', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/f5/${boardSeed}`);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  try {
+    assert.equal(await cdp.eval("Boolean(document.querySelector('.node.selected'))"), true);
+    await cdp.touch('touchStart', [1250, 250]);
+    await cdp.touch('touchMove', [1253, 252]);
+    await cdp.touch('touchEnd');
+    await sleep(80);
+    assert.equal(await cdp.eval("Boolean(document.querySelector('.node.selected'))"), false, 'a short touch on empty canvas clears the selection');
+    const zoom = () => cdp.eval("parseInt(document.getElementById('zoom-value').textContent)");
+    const start = await zoom();
+    await cdp.touch('touchStart', [600, 500], [700, 500]);
+    for (let step = 1; step <= 5; step++) {
+      await cdp.touch('touchMove', [600 - step * 20, 500], [700 + step * 20, 500]);
+      await sleep(30);
+    }
+    await cdp.touch('touchEnd');
+    await sleep(60);
+    assert.ok(await zoom() > start + 20, `pinch zoomed in (${start} -> ${await zoom()})`);
+    // The tool belt's buttons are not swallowed by canvas panning.
+    const box = await rectOf('[data-action="hide-edges"]');
+    await cdp.touch('touchStart', [box.left + box.width / 2, box.top + box.height / 2]);
+    await cdp.touch('touchEnd');
+    await sleep(80);
+    assert.equal(await cdp.eval("document.querySelector('[data-action=\"hide-edges\"]').getAttribute('aria-pressed')"), 'true', 'hide-edges button reacts to touch');
+  } finally {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('F6/F7/F8 the focused field survives refreshes, text paste is not an import, late prompt optimisation asks', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/f6/${boardSeed}`);
+  const [, generator] = await cdp.nodes();
+  await cdp.mouse('mousePressed', generator.x, generator.y);
+  await cdp.mouse('mouseReleased', generator.x, generator.y);
+  await cdp.until("document.querySelector('#prompt-body textarea[data-field=\"subject\"]')", 'editor');
+  // F6: another part of the panel changes while the field has focus.
+  await cdp.eval(`(() => { const field = document.querySelector('#prompt-body textarea[data-field="subject"]'); field.focus(); field.setSelectionRange(1, 2); window.__field = field;
+    const id = document.querySelector('.node.gen').dataset.node;
+    document.getElementById('popover').innerHTML = '<button data-action="set-resolution" data-id="' + id + '" data-value="4K"></button>';
+    document.querySelector('#popover button').click(); })()`);
+  assert.equal(await cdp.eval("document.querySelector('#prompt-body textarea[data-field=\"subject\"]')===window.__field && document.activeElement===window.__field"), true, 'same focused textarea');
+  assert.equal(await cdp.eval("[window.__field.selectionStart, window.__field.selectionEnd].join()"), '1,2');
+  assert.match(await cdp.eval("document.querySelector('#prompt-body [data-action=\"open-params\"]').textContent.trim()"), /4K/, 'the rest of the bar did update');
+  // F7: pasting text into a field does not become an import.
+  const prevented = await cdp.eval(`(() => { const data = new DataTransfer(); data.setData('text/plain', '粘贴的文字'); data.items.add(new File([new Uint8Array(4)], 'a.png', {type:'image/png'}));
+    const event = new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}); window.__field.dispatchEvent(event); return event.defaultPrevented; })()`);
+  assert.equal(prevented, false);
+  // F8: the subject is edited while an optimisation is in flight.
+  let release;
+  mock.optimize = new Promise((done) => { release = done; });
+  await cdp.eval("document.querySelector('#prompt-body [data-action=\"optimize-prompt\"]').click()");
+  await sleep(100);
+  await cdp.eval("(() => { const field = document.querySelector('#prompt-body textarea[data-field=\"subject\"]'); field.value = '我又改了主体'; field.dispatchEvent(new Event('input', {bubbles:true})); })()");
+  release();
+  await cdp.until("document.querySelector('#toast .toast-action')", 'replace / discard toast');
+  assert.deepEqual(await cdp.eval("[...document.querySelectorAll('#toast .toast-action')].map((item) => item.textContent)"), ['替换', '放弃']);
+  assert.equal(await cdp.eval("document.querySelector('#prompt-body textarea[data-field=\"subject\"]').value"), '我又改了主体', 'nothing replaced yet');
+  await cdp.eval("document.querySelector('#toast .toast-action').click()");
+  assert.equal(await cdp.eval("document.querySelector('#prompt-body textarea[data-field=\"subject\"]').value"), '优化后的提示词');
+  mock.optimize = null;
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('F9/U5 menus: bounded height, role=menu, keyboard focus loop, Esc returns focus, ports open the menu, resize closes', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/u5/${boardSeed}`);
+  await selectNode('gen');
+  await cdp.until("document.querySelector('#prompt-body [data-action=\"count-menu\"]')", 'count pill');
+  await cdp.eval("window.__anchor = document.querySelector('#prompt-body [data-action=\"count-menu\"]'); window.__anchor.click()");
+  await cdp.until("!document.getElementById('popover').hidden", 'menu');
+  assert.equal(await cdp.eval("document.getElementById('popover').getAttribute('role')"), 'menu');
+  assert.equal(await cdp.eval("[...document.querySelectorAll('#popover button')].every((item) => item.getAttribute('role')==='menuitem')"), true);
+  assert.equal(await cdp.eval("getComputedStyle(document.getElementById('popover')).maxHeight"), '884px');
+  const focusIndex = () => cdp.eval("[...document.querySelectorAll('#popover [role=menuitem]')].indexOf(document.activeElement)");
+  assert.equal(await focusIndex(), 0, 'focus moves to the first item');
+  await cdp.key('ArrowDown', 'ArrowDown', 40);
+  assert.equal(await focusIndex(), 1);
+  await cdp.key('ArrowUp', 'ArrowUp', 38);
+  await cdp.key('ArrowUp', 'ArrowUp', 38);
+  const count = await cdp.eval("document.querySelectorAll('#popover [role=menuitem]').length");
+  assert.equal(await focusIndex(), count - 1, 'arrow keys wrap around');
+  await cdp.key('Tab', 'Tab', 9);
+  assert.equal(await focusIndex(), 0, 'Tab wraps around too');
+  await cdp.key('Escape', 'Escape', 27);
+  assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true);
+  assert.equal(await cdp.eval("document.activeElement===window.__anchor"), true, 'focus returns to the anchor');
+
+  // A focused port opens its menu with Enter; the right ⊕ generates from the node.
+  const before = await cdp.eval("document.querySelectorAll('.node').length");
+  await cdp.eval("document.querySelector('.node.gen .port.out').focus()");
+  await cdp.key('Enter', 'Enter', 13);
+  await cdp.until("!document.getElementById('popover').hidden", 'port menu');
+  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /引用该节点生成/);
+  await cdp.eval("document.querySelector('#popover [role=menuitem]').click()");
+  await sleep(80);
+  assert.equal(await cdp.eval("document.querySelectorAll('.node').length"), before + 1, 'a node was created and connected');
+  assert.equal(await cdp.eval("document.getElementById('graph-count').textContent"), '3 节点 · 2 连线');
+
+  // Resizing closes an open menu.
+  await selectNode('gen');
+  await cdp.until("document.querySelector('#prompt-body [data-action=\"count-menu\"]')", 'generator bar');
+  await cdp.eval("document.querySelector('#prompt-body [data-action=\"count-menu\"]').click()");
+  await cdp.until("!document.getElementById('popover').hidden", 'menu');
+  await cdp.viewport(1300, 900);
+  await sleep(100);
+  assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true);
+  await cdp.viewport(1440, 900);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('U6 a failed result shows a one-line error summary with the full text, retry, and cancel while running', { skip, timeout: 30_000 }, async () => {
+  mock.mode = 'fail';
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/u6/${boardSeed}`);
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"generate\"]').click()");
+  await cdp.until("document.querySelector('.node.output .node-error')", 'error summary');
+  assert.equal(await cdp.eval("document.querySelector('.node.output .node-error').textContent"), '失败：模型额度不足：请稍后再试');
+  assert.match(await cdp.eval("document.querySelector('.node.output .node-error').title"), /第二行细节/);
+  assert.equal(await cdp.eval("getComputedStyle(document.querySelector('.node.output .node-error')).textOverflow"), 'ellipsis');
+  assert.ok(await cdp.eval("Boolean(document.querySelector('.node.output [data-action=\"retry\"]'))"), 'retry button');
+  mock.mode = 'hang';
+  await cdp.eval("document.querySelector('.node.output [data-action=\"retry\"]').click()");
+  await cdp.until("document.querySelector('.node.output [data-action=\"cancel-run\"]')", 'cancel while running');
+  await cdp.eval("document.querySelector('.node.output [data-action=\"cancel-run\"]').click()");
+  await sleep(100);
+  mock.mode = 'ok';
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('F11 the first local generation of a tab session asks for confirmation', { skip, timeout: 30_000 }, async () => {
+  mock.mode = 'ok';
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/f11/${boardSeed}`);
+  await cdp.eval("sessionStorage.removeItem('canvas-local-generation-confirmed')");
+  const before = mock.requests;
+  const generate = "document.querySelector('#prompt-bar [data-action=\"generate\"]').click()";
+  await cdp.eval(generate);
+  await cdp.until("document.getElementById('dialog').open", 'confirmation');
+  assert.match(await cdp.eval("document.getElementById('dialog-content').textContent"), /将调用本机生图模型，可能消耗积分/);
+  assert.equal(mock.requests, before);
+  await cdp.eval("document.querySelector('#dialog [data-action=\"close-dialog\"]').click()");
+  await sleep(100);
+  assert.equal(mock.requests, before, 'cancel sends nothing');
+  assert.equal((await cdp.nodes()).filter((node) => node.type === 'output').length, 0);
+  await cdp.eval(generate);
+  await cdp.until("document.getElementById('dialog').open", 'confirmation again');
+  await cdp.eval("document.getElementById('confirm-remember').click(); document.querySelector('#dialog [data-action=\"confirm-generate\"]').click()");
+  await cdp.until("[...document.querySelectorAll('.node.output .node-foot span')].some((item) => item.textContent==='1 × 1')", 'generated result');
+  assert.equal(mock.requests, before + 1);
+  assert.equal(await cdp.eval("sessionStorage.getItem('canvas-local-generation-confirmed')"), '1');
+  await selectNode('gen');
+  await cdp.eval(generate);
+  await sleep(150);
+  assert.equal(await cdp.eval("document.getElementById('dialog').open"), false, 'no second prompt in this session');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('F1 a draft saved at 768px refits at 375px, and crossing a layout tier refits while same-tier resizes keep the centre', { skip, timeout: 40_000 }, async () => {
+  const allInView = () => cdp.eval(`(() => { const canvas = document.getElementById('canvas').getBoundingClientRect();
+    const cards = [...document.querySelectorAll('.node')]; const box = (card) => card.getBoundingClientRect();
+    return cards.length > 0 && cards.filter((card) => box(card).left >= canvas.left - 1 && box(card).right <= canvas.right + 1).length === cards.length; })()`);
+  await cdp.viewport(768, 900);
+  await cdp.open(`${origin}/f1b/${boardSeed}`);
+  await cdp.until("document.getElementById('save-status').textContent==='已保存到本机'", 'saved', 8000);
+  await cdp.viewport(375, 800);
+  await cdp.reload();
+  assert.equal(await allInView(), true, 'every node is on screen after restoring on a much narrower screen');
+
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/f1c/${boardSeed}`);
+  await sleep(400);
+  await cdp.viewport(1300, 900); // same tier: centre kept
+  await sleep(150);
+  const offset = () => cdp.eval(`(() => { const canvas = document.getElementById('canvas').getBoundingClientRect(); const card = document.querySelector('.node.ref').getBoundingClientRect();
+    return {x:Math.round(card.left + card.width/2 - (canvas.left + canvas.width/2)), y:Math.round(card.top + card.height/2 - (canvas.top + canvas.height/2))}; })()`);
+  const kept = await offset();
+  await cdp.viewport(1200, 900);
+  await sleep(150);
+  assert.deepEqual(await offset(), kept, 'same tier keeps the centre');
+  await cdp.viewport(375, 800); // side -> sheet
+  await sleep(250);
+  assert.equal(await allInView(), true, 'crossing to the phone tier refits');
+  await cdp.viewport(1440, 900);
+  assert.deepEqual(cdp.errors, []);
+});
+
+// ---- TapNow style canvas ----
+const nodeCount = () => cdp.eval("document.querySelectorAll('.node').length");
+const graphCount = () => cdp.eval("document.getElementById('graph-count').textContent");
+const clickCenter = async (selector) => {
+  const box = await rectOf(selector);
+  await cdp.mouse('mousePressed', box.left + box.width / 2, box.top + box.height / 2);
+  await cdp.mouse('mouseReleased', box.left + box.width / 2, box.top + box.height / 2);
+  await sleep(80);
+};
+
+test('E1 the right ⊕ menu "图片生成" creates a connected node and the prompt bar shows the reference thumbnail', { skip, timeout: 30_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/e1/${boardSeed}`);
+  await selectNode('ref');
+  assert.equal(await graphCount(), '2 节点 · 1 连线');
+  await clickCenter('.node.ref .port.out');
+  await cdp.until("!document.getElementById('popover').hidden", 'port menu');
+  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /引用该节点生成/);
+  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /图片生成/);
+  await cdp.eval("document.querySelector('#popover [data-action=\"wire-create\"][data-value=\"generate\"]').click()");
+  await sleep(100);
+  assert.equal(await nodeCount(), 3);
+  assert.equal(await graphCount(), '3 节点 · 2 连线', 'the new node is connected');
+  assert.equal(await cdp.eval(visible('#prompt-bar')), true, 'the new generate node is selected, so its bar shows');
+  assert.equal(await cdp.eval("document.querySelectorAll('#prompt-bar .ref-thumb').length"), 1, 'one reference thumbnail');
+  assert.equal(await cdp.eval("document.querySelectorAll('#prompt-bar .ref-thumb img[data-image-node]').length >= 1"), true);
+  // × disconnects the reference again.
+  await cdp.eval("document.querySelector('#prompt-bar .thumb-x').click()");
+  await sleep(80);
+  assert.equal(await graphCount(), '3 节点 · 1 连线');
+  assert.equal(await cdp.eval("document.querySelectorAll('#prompt-bar .ref-thumb').length"), 0);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('E2 reference picking mode: a click on a node adds one connection, Esc leaves the mode', { skip, timeout: 30_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/e2/${boardSeed}`);
+  // Create a text node from the ⊕ menu in the dock (it opens in edit mode; Esc ends that).
+  await cdp.eval("document.querySelector('[data-action=\"new-menu\"]').click()");
+  await cdp.until("!document.getElementById('popover').hidden", 'new menu');
+  await cdp.eval("document.querySelector('#popover [data-action=\"new-text\"]').click()");
+  await sleep(150);
+  await cdp.key('Escape', 'Escape', 27);
+  assert.equal(await nodeCount(), 3);
+  assert.equal(await graphCount(), '3 节点 · 1 连线');
+  await selectNode('gen');
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"pick-refs\"]').click()");
+  await cdp.until("!document.getElementById('mode-banner').hidden", 'banner');
+  assert.match(await cdp.eval("document.getElementById('mode-banner').textContent"), /从画布选择参考\s*1\/20\s*完成/);
+  // Click the text node: pointerdown on its card (the bar may cover its title on small canvases).
+  await cdp.eval(`(() => { const card = document.querySelector('.node.text .node-card'); const box = card.getBoundingClientRect();
+    card.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, cancelable:true, button:0, pointerId:9, pointerType:'mouse', clientX:box.left + 40, clientY:box.top + 40})); })()`);
+  await sleep(100);
+  assert.equal(await graphCount(), '3 节点 · 2 连线', 'one more connection');
+  // A text node feeds the prompt text, so the reference counter (images with a role) stays at 1.
+  assert.match(await cdp.eval("document.getElementById('mode-banner').textContent"), /1\/20/);
+  // The generator stays selected and the mode continues until Esc.
+  assert.equal(await cdp.eval(visible('#prompt-bar')), true);
+  await cdp.key('Escape', 'Escape', 27);
+  assert.equal(await cdp.eval("document.getElementById('mode-banner').hidden"), true, 'Esc leaves the mode');
+  assert.equal(await graphCount(), '3 节点 · 2 连线');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('E3 2× generates two result nodes after one confirmation (mock endpoint)', { skip, timeout: 30_000 }, async () => {
+  mock.mode = 'ok';
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/e3/${boardSeed}`);
+  const before = mock.requests;
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"count-menu\"]').click()");
+  await cdp.until("!document.getElementById('popover').hidden", 'count menu');
+  await cdp.eval("document.querySelector('#popover [data-action=\"set-variants\"][data-value=\"2\"]').click()");
+  await sleep(80);
+  assert.equal(await cdp.eval("document.querySelector('#prompt-bar .count-pill').textContent.trim()"), '2×');
+  await cdp.eval(generateClick);
+  await cdp.until("document.getElementById('dialog').open", 'batch confirmation');
+  assert.match(await cdp.eval("document.getElementById('dialog-content').textContent"), /2 次/);
+  assert.equal(mock.requests, before, 'nothing is sent before the confirmation');
+  await cdp.eval("document.querySelector('#dialog [data-action=\"confirm-generate\"]').click()");
+  await cdp.until("[...document.querySelectorAll('.node.output .node-foot span')].filter((item) => item.textContent==='1 × 1').length===2", 'two generated results', 8000);
+  assert.equal((await cdp.nodes()).filter((node) => node.type === 'output').length, 2);
+  assert.equal(mock.requests, before + 2, 'one request per picture');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('E4 Agent panel: a reply with an action card, 应用 creates a text node without generating, Cmd+Z undoes it', { skip, timeout: 30_000 }, async () => {
+  mock.mode = 'ok';
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/e4/${boardSeed}`);
+  const generations = mock.requests;
+  const before = mock.agentRequests;
+  assert.equal(await cdp.eval(visible('#agent-panel')), false, 'collapsed by default');
+  await cdp.eval("document.querySelector('[data-action=\"agent-toggle\"]').click()");
+  await cdp.until(visible('#agent-panel'), 'agent panel');
+  assert.equal(await cdp.eval("document.querySelectorAll('#agent-panel .suggest-card').length"), 2, 'two suggestion cards');
+  assert.equal(await cdp.eval("document.getElementById('canvas').clientWidth"), 1440 - 360, 'the canvas gives up the panel column');
+  await cdp.eval("(() => { const input = document.getElementById('agent-input'); input.value = '帮我记一条笔记'; })()");
+  await cdp.eval("document.getElementById('agent-send').click()");
+  await cdp.until("document.querySelector('#agent-panel .agent-action')", 'action card');
+  assert.equal(mock.agentRequests, before + 1);
+  assert.equal(mock.agentBody.messages.at(-1).text, '帮我记一条笔记');
+  assert.ok(Array.isArray(mock.agentBody.canvas.nodes) && mock.agentBody.canvas.nodes.length === 2, 'canvas context is sent');
+  assert.equal(await nodeCount(), 2, 'nothing is created before 应用');
+  await cdp.eval("document.querySelector('#agent-panel [data-action=\"agent-apply\"]').click()");
+  await sleep(120);
+  assert.equal(await nodeCount(), 3);
+  assert.equal(await cdp.eval("document.querySelectorAll('.node.text').length"), 1);
+  assert.match(await cdp.eval("document.querySelector('.node.text .note-preview').textContent"), /来自 Agent 的固定文字/);
+  assert.equal(await cdp.eval("document.querySelector('#agent-panel .aa-apply').disabled"), true);
+  assert.equal(mock.requests, generations, 'applying an action never triggers a generation');
+  await cdp.key('z', 'KeyZ', 90, 4);
+  await sleep(100);
+  assert.equal(await nodeCount(), 2, 'Cmd+Z removed the node again');
+  assert.equal(mock.requests, generations);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('E5 node menu marks OK/NG, canvas menu creates a node, panels open and degrade without the kernel interfaces', { skip, timeout: 30_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/e5/${boardSeed}`);
+  await cdp.eval("document.querySelector('.node.ref .node-card').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:500, clientY:400}))");
+  await cdp.until("!document.getElementById('popover').hidden", 'node menu');
+  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /标为 OK[\s\S]*标为 NG[\s\S]*复制[\s\S]*副本[\s\S]*删除/);
+  await cdp.eval("document.querySelector('#popover [data-action=\"node-mark\"][data-value=\"ok\"]').click()");
+  await sleep(80);
+  assert.equal(await cdp.eval("Boolean(document.querySelector('.node.ref .mark-badge.ok'))"), true);
+  await cdp.key('z', 'KeyZ', 90, 4);
+  await sleep(80);
+  assert.equal(await cdp.eval("Boolean(document.querySelector('.mark-badge'))"), false, 'the mark is undoable');
+
+  // Right-clicking empty canvas offers upload, new nodes, undo / redo and paste.
+  await cdp.eval("document.getElementById('canvas').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:300, clientY:700}))");
+  await cdp.until("!document.getElementById('popover').hidden", 'canvas menu');
+  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /上传[\s\S]*图片生成[\s\S]*文字[\s\S]*撤销[\s\S]*重做[\s\S]*粘贴/);
+  await cdp.eval("document.querySelector('#popover [data-action=\"new-text\"]').click()");
+  await sleep(100);
+  assert.equal(await nodeCount(), 3);
+  await cdp.key('Escape', 'Escape', 27);
+
+  // Dock panels.
+  await cdp.eval("document.querySelector('[data-action=\"panel-templates\"]').click()");
+  assert.equal(await cdp.eval(visible('#side-panel')), true);
+  assert.match(await cdp.eval("document.getElementById('side-panel').textContent"), /雨夜信使/);
+  await cdp.eval("document.querySelector('[data-action=\"panel-library\"]').click()");
+  assert.match(await cdp.eval("document.getElementById('side-panel').textContent"), /素材库/);
+  await cdp.until("document.querySelector('#side-panel .panel-note')", 'library state');
+  await cdp.eval("document.querySelector('[data-action=\"panel-close\"]').click()");
+  assert.equal(await cdp.eval(visible('#side-panel')), false);
+  assert.deepEqual(cdp.errors, []);
+});

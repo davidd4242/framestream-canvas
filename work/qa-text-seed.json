@@ -1,0 +1,5 @@
+{
+  "title": "拖线与文字验收",
+  "fields": {"subject":"工作台验收"},
+  "references": [{"name":"识别验收图","path":"text-backend-check/ocr-sample.png"}]
+}

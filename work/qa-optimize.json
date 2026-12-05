@@ -1,0 +1,13 @@
+{
+  "title": "提示词改写验收",
+  "fields": {
+    "subject": "请帮我画一张在画面中可以看到 @站台参考 的图，银幕上写着“末班车”，站台只有 2 盏灯，人物别看镜头。",
+    "style": "水彩纸质感",
+    "expression": "淡淡的笑容",
+    "composition": "正俯拍",
+    "action": "轻轻挥手"
+  },
+  "ratio": "9:16",
+  "resolution": "4K",
+  "references": [{"name":"站台参考","role":"构图参考","path":"demo-scene.webp"}]
+}

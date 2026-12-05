@@ -1,0 +1,7 @@
+{
+  "title": "预填与端点验收",
+  "fields": {"subject": "低机位中的 @站台测试", "style": "电影胶片", "expression": "自信浅笑", "composition": "纵深", "action": "回眸"},
+  "ratio": "9:16",
+  "resolution": "2K",
+  "references": [{"name": "站台测试", "role": "构图参考", "path": "demo-scene.webp"}]
+}

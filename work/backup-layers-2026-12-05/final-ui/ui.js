@@ -1,0 +1,3832 @@
+(() => {
+  'use strict';
+  const G = CanvasGraph;
+  const R = CanvasRuntime;
+  const $ = (selector, scope = document) => scope.querySelector(selector);
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const icons = {
+    plus:'M12 5v14M5 12h14',minus:'M5 12h14',upload:'M12 15V3m-4 4 4-4 4 4M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5',
+    close:'m6 6 12 12M18 6 6 18',
+    fit:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',help:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9a3 3 0 1 1 4.7 2.5c-1 .7-1.7 1.3-1.7 2.5m0 3h.01',
+    map:'m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2V6zm6-2v14m6-12v14',network:'M3 5h6v6H3zm12 8h6v6h-6zm-6-5h2a3 3 0 0 1 3 3v2a3 3 0 0 0 1 2',
+    image:'M3 5h18v14H3zm0 11 5-5 5 5 3-3 5 5m-6-9h.01',spark:'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zm7 12 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z',
+    output:'M3 7h18v13H3zM8 4h8m-9 11 3 3 6-6',copy:'M9 8h11v12H9zM5 16H4V4h11v1',preview:'M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
+    trash:'M4 6h16m-14 0 1 14h10l1-14M9 6V3h6v3m-5 4v6m4-6v6',chevron:'m7 10 5 5 5-5',
+    link:'m9 15 6-6M8 17l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 8a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-1 1',
+    unlink:'m4 4 16 16M4 13l-1 1a4 4 0 0 0 6 6l3-3m0-10 3-3a4 4 0 0 1 6 6l-1 1',arrow:'M4 12h15m-6-6 6 6-6 6',
+    edit:'m5 16-1 4 4-1 11-11-3-3L5 16zm9-9 3 3',download:'M12 3v12m-4-4 4 4 4-4M4 17v4h16v-4',clock:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zm0-15v5l3 2',
+    document:'M6 3h8l4 4v14H6V3zm8 0v5h4M9 12h6m-6 4h6',scan:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5M8 10h8m-8 4h8',
+    search:'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zm9 3-4.2-4.2',menu:'M4 7h16M4 12h16M4 17h10',share:'M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm12 7a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4',
+    bolt:'M13 2 4 14h7l-1 8 9-12h-7l1-8z',library:'M4 8h16v12H4zM7 8V5h10v3M8 12h8',template:'M4 4h16v6H4zM4 14h7v6H4zM15 14h5v6h-5z',
+    history:'M3 12a9 9 0 1 0 3-6.7L3 8m0-4v4h4M12 8v5l3 2',panel:'M4 5h16v14H4zM15 5v14',expand:'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7',
+    route:'M5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm14-10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 17h6a3 3 0 0 0 0-6h-2a3 3 0 0 1 0-6h6',
+    grid:'M4 4h16v16H4zM4 12h16M12 4v16',mic:'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm-6-3a6 6 0 0 0 12 0m-6 6v3',
+    camera:'M4 7h4l2-2h4l2 2h4v12H4zM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',style:'M12 3a9 9 0 1 0 0 18c1.4 0 2-1 1.5-2-.6-1.2.2-2.5 1.6-2.5H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3zM7.5 12h.01M10 8h.01M15 8h.01',
+    arrowup:'M12 19V5m-6 6 6-6 6 6',stop:'M7 7h10v10H7z',check:'m5 12 5 5 9-10',focus:'M4 8V4h4m8 0h4v4m0 8v4h-4M8 20H4v-4M12 9v6M9 12h6',
+    chat:'M4 5h16v11H9l-5 4V5z',palette:'M12 3a9 9 0 1 0 0 18c1.4 0 2-1 1.5-2-.6-1.2.2-2.5 1.6-2.5H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z',
+    paste:'M9 4h6v3H9zM7 6H5v15h14V6h-2m-8 7h6m-6 4h6',undo:'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',redo:'m15 14 5-5-5-5m5 5H10a6 6 0 0 0 0 12h3',
+    folder:'M3 6h7l2 2h9v11H3z',save:'M5 4h12l3 3v13H5zM8 4v5h7V4M8 20v-7h8v7',
+  };
+  const icon = (name) => '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="' + (icons[name] || icons.image) + '"></path></svg>';
+  document.querySelectorAll('[data-icon]').forEach((item) => { item.innerHTML = icon(item.dataset.icon); });
+  const canvas = $('#canvas');
+  const stage = $('#stage');
+  const nodesLayer = $('#nodes');
+  const edgesLayer = $('#edges');
+  const labelsLayer = $('#edge-labels');
+  const promptBar = $('#prompt-bar');
+  const details = $('#prompt-body');
+  const sidePanel = $('#side-panel');
+  const agentPanel = $('#agent-panel');
+  const banner = $('#mode-banner');
+  const popover = $('#popover');
+  const dialog = $('#dialog');
+  const fileInput = $('#file-input');
+  const documentInput = $('#document-input');
+  const draftInput = $('#draft-input');
+  const referenceFileTypes = fileInput.accept;
+  const zoomSlider = $('#zoom-slider');
+  const nodeSelector = '.node[data-node]';
+
+  const pins = [['琥珀','#e2b275'],['青玉','#72d2bf'],['雾蓝','#84b4e8'],['淡紫','#bfa1e8'],['珊瑚','#ea929b'],['苔绿','#a1be89']];
+  const roleColors = {'角色参考':'#72d2bf','画风参考':'#bfa1e8','构图参考':'#e2b275','动作参考':'#84b4e8','生成结果':'#9aa8b8','图片转文字':'#d2a7e8','文档上下文':'#bfa1e8','识别参考图':'#84b4e8','识别文本':'#c7a5e8','Agent 参考图':'#84b4e8','Agent 上下文':'#a1be89','Agent 输出':'#a1be89','局部重绘':'#72d2bf'};
+  const fields = [
+    ['subject','主体与总览','主体','描述核心画面，可用 @ 引用已连接的参考图'],
+    ['style','画风','画风','例如电影胶片质感、冷青与琥珀色、柔和边缘光'],
+    ['expression','表情','表情','例如眉梢微挑、神情自信、直视镜头'],
+    ['composition','构图','构图','例如低机位三分构图、浅景深背景虚化'],
+    ['action','肢体动作','动作','例如单手插兜、侧身回眸、衣角微扬'],
+  ];
+  const ratioBoxes = {'1:1':[14,14],'16:9':[18,10],'9:16':[10,18],'4:3':[16,12],'3:4':[12,16],'21:9':[20,9],'custom':[14,14]};
+  const resHints = {'1K':'1024px','2K':'1920px','4K':'3840px'};
+  const formatTitles = {'png-transparent':'透明 PNG','png-opaque':'不透明 PNG','svg':'SVG'};
+  const transparencyTitles = {native:'原生透明 PNG',matte:'本地去底 PNG'};
+  const correctionFields = [['saturation','饱和度'],['brightness','明度'],['contrast','对比度']];
+  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent']};
+  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点'};
+
+  const jobsInFlight = new Map();
+  const optimizingPrompts = new Set();
+  const recognizingNodes = new Set();
+  const visionRuns = new Map();
+  const agentRuns = new Map();
+  const repaintRuns = new Map();
+  const renderedCards = new Map();
+  const incidentEdges = new Map();
+  const miniMarks = new Map();
+  // K1: edits are saved after a short debounce (bounded by a maximum wait);
+  // finished generation/repaint/import results are written immediately.
+  const saveDebounceMs = 1500;
+  const saveMaxWaitMs = 5000;
+  // K8: graph snapshots for undo/redo (limit G.historyLimit).
+  const history = G.createHistory();
+  const userCancel = new Error('已取消');
+  const maxReferences = 20;
+  const gridStep = 24;
+  const cardSize = 248;
+  const referenceRoles = ['角色参考','构图参考','动作参考'];
+  const libraryCategories = ['角色','场景','道具','风格','其他'];
+  const cameraOptions = {
+    body:['ARRI Alexa 35','Sony Venice','RED V-Raptor','Canon C70','Blackmagic URSA'],
+    lens:['Cooke S4','Zeiss Supreme Prime','Panavision C 系列','Leica Summilux-C','Atlas Orion 变形宽银幕'],
+    focal:['16mm','24mm','35mm','50mm','85mm','135mm'],
+    aperture:['f/1.4','f/2.8','f/4','f/5.6','f/8'],
+  };
+  const cameraTitles = {body:'机身',lens:'镜头',focal:'焦段',aperture:'光圈'};
+  let dirtySince = 0;
+  let state, storage, selected, fileTarget, documentTarget, drag, toastTimer, saveTimer, hoverRef, currentMenu, miniTransform;
+  let spaceHeld = false;
+  let panTool = false;
+  let endpoint = '';
+  let example = false;
+  let restoreFit = true;
+  let dragDepth = 0;
+  let miniPointer = null;
+  let dialogJob = null;
+  let videoPreview = null;
+  let repaintEditor = null;
+  let fieldsOpen = false;
+  let agentCatalog, agentCatalogRequest, agentCatalogError;
+  let saveRevision = 0;
+  let savedRevision = 0;
+  let writingRevision = 0;
+  let pendingEdge, wireHover, pointerFrame, lastPointer;
+  // Modes: picking references from the canvas, or picking a picture for focused repainting.
+  let refPick = null;
+  let focusEdit = null;
+  let editingNote = null;
+  let snapGrid = false;
+  let hideEdges = false;
+  let nodeClip = null;
+  let panelKind = null;
+  let libraryCategory = '全部';
+  let librarySearch = '';
+  let historySearch = '';
+  let libraryItems = null;
+  let historyItems = null;
+  let panelError = '';
+  let agentOpen = false;
+  let agentFull = false;
+  let agentMessages = [];
+  let agentChatRun = null;
+  let agentContextOff = false;
+  let recognition = null;
+  let voiceTarget = null;
+  const assetUrls = new Map();
+
+  const lookup = (id) => state.nodes.find((node) => node.id === id);
+  const localGenerationEndpoint = location.protocol === 'http:' && location.hostname === '127.0.0.1'
+    ? new URL('/generate',location.origin).href : '';
+  const generationTarget = () => endpoint || localGenerationEndpoint;
+  const canSeeImage = (node) => Boolean(node?.dataUrl && /^data:image\/(?!svg)[\w.+-]+[;,]/i.test(node.dataUrl));
+  const canRepaint = (node) => canSeeImage(node) && !node.svgSource && !hasVideo(node) && node.status==='ready' && node.width>0 && node.height>0;
+  const hasVideo = (node) => node?.media?.kind === 'video' && node.media.blob instanceof Blob;
+  const pin = (node) => /^#[\da-f]{6}$/i.test(node.pin) ? node.pin : '#e2b275';
+  const narrow = () => matchMedia('(max-width: 720px)').matches;
+  // >=1100: the Agent panel takes a column of its own; below that it overlays the canvas.
+  const wide = () => matchMedia('(min-width: 1100px)').matches;
+  const editableTypes = ['generate','text','vision','agent'];
+  const localPoint = (x, y) => { const box = canvas.getBoundingClientRect(); return {x:x-box.left,y:y-box.top}; };
+  const worldPoint = ({x,y}) => ({x:(x-state.view.x)/state.view.scale,y:(y-state.view.y)/state.view.scale});
+  const visibleHeight = () => Math.max(120,canvas.clientHeight);
+  const center = () => worldPoint({x:canvas.clientWidth/2,y:visibleHeight()/2});
+  const referenceName = (node) => node.type === 'reference' ? '@' + node.name : node.name;
+  const shownRatio = (ratio) => ratio === 'custom' ? '自定义' : ratio;
+  const shownSize = (width,height) => width && height ? width + ' × ' + height : '尺寸待定';
+  const variantsOf = (node) => Math.max(1,Math.min(4,Math.round(Number(node?.variants)) || 1));
+  const hasFn = (owner,name) => typeof owner?.[name] === 'function';
+  const modeText = () => endpoint ? '端点' : localGenerationEndpoint ? '本机' : '离线';
+  const delay = (ms) => new Promise((done) => setTimeout(done,ms));
+
+  // Upstream nodes feeding a generator, in connection order (prefers the kernel's own helper).
+  function referencesOf(generator) {
+    if (hasFn(G,'referencesOf')) {
+      try { return G.referencesOf(state,generator.id); } catch { /* fall back to the edges below */ }
+    }
+    return state.edges.filter((edge) => edge.target===generator.id).map((edge) => ({edgeId:edge.id,node:lookup(edge.source),role:edge.role})).filter((item) => item.node);
+  }
+
+  // Next free spot to the right of the current content (or the view centre when empty).
+  function freeSpot(size = {width:cardSize,height:cardSize}) {
+    const base = center();
+    let x = base.x - size.width/2, y = base.y - size.height/2;
+    const busy = () => state.nodes.some((node) => Math.abs(node.x-x)<size.width+24 && Math.abs(node.y-y)<size.height+24);
+    for (let attempt = 0; attempt < 40 && busy(); attempt++) y += size.height + 48;
+    return {x,y};
+  }
+  let lastSize = {w:0,h:0};
+  let lastNarrow = false;
+  function sizeText(node) {
+    try {
+      const size = G.dimensions(node);
+      return shownSize(size.width,size.height) + ' · ' + size.resolution;
+    } catch {
+      return '请输入有效宽高';
+    }
+  }
+
+  function toast(message) {
+    const item = $('#toast');
+    clearTimeout(toastTimer);
+    item.textContent = message;
+    item.hidden = false;
+    toastTimer = setTimeout(() => { item.hidden = true; }, 3200);
+  }
+
+  // A toast with buttons stays until a choice is made (or the delay runs out).
+  function actionToast(message,choices,delay=15000) {
+    const item = $('#toast');
+    clearTimeout(toastTimer);
+    item.replaceChildren(message + ' ');
+    for (const [label,run] of choices) {
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      choice.className = 'toast-action';
+      choice.textContent = label;
+      choice.addEventListener('click',() => { item.hidden = true; run(); });
+      item.append(choice);
+    }
+    item.hidden = false;
+    toastTimer = setTimeout(() => { item.hidden = true; },delay);
+  }
+
+  function report(error) { toast(error?.message || '操作失败，请重试'); }
+  // F1: besides the pixel offset, remember the viewport size and its centre in world coordinates.
+  function viewportInfo() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!state || !w || !h) return undefined;
+    const middle = worldPoint({x:w/2,y:h/2});
+    return {w,h,cx:middle.x,cy:middle.y};
+  }
+  function snapshot() { return {state, selected, endpoint, example, viewport:viewportInfo()}; }
+
+  // U4: saved (green) / saving or pending (grey) / failed (red, click to retry).
+  const saveButton = $('#save-button');
+  function setSaveState(kind,text) {
+    const label = $('#save-status');
+    if (label.textContent!==text) label.textContent = text;
+    if (saveButton.dataset.state!==kind) saveButton.dataset.state = kind;
+    saveButton.title = kind==='failed' ? '保存失败，点击立即重试' : text;
+  }
+
+
+  function queueAutosave() {
+    const now = Date.now();
+    if (!dirtySince) dirtySince = now;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveDraft,Math.max(0,Math.min(saveDebounceMs,dirtySince+saveMaxWaitMs-now)));
+  }
+
+  function markUnsaved() {
+    if (!storage || !state) return false;
+    saveRevision++;
+    setSaveState('pending','待自动保存');
+    return true;
+  }
+
+  function persist() {
+    if (markUnsaved()) queueAutosave();
+  }
+
+  // Results that cost a model call (generation, repaint, imports) are written right away.
+  function persistNow() {
+    if (markUnsaved()) saveDraft();
+  }
+
+  function saveDraft(leaving=false) {
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    dirtySince = 0;
+    if (!storage || !state || saveRevision<=Math.max(savedRevision,writingRevision)) return;
+    const revision = saveRevision;
+    writingRevision = revision;
+    setSaveState('pending','正在保存');
+    storage.save(snapshot(),{leaving}).then(() => {
+      savedRevision = Math.max(savedRevision,revision);
+      if (revision===saveRevision) setSaveState('saved','已保存到本机');
+      else if (!leaving) queueAutosave();
+    }).catch(() => {
+      // A failed write is retried on the next edit, when the page becomes visible again, or by clicking the status.
+      if (revision===saveRevision) setSaveState('failed','保存失败，点击重试');
+    }).finally(() => {
+      if (writingRevision===revision) writingRevision = 0;
+    });
+  }
+
+  // ---- K8 undo / redo ----
+  function checkpoint(key=null) {
+    if (state) history.record(state,key);
+  }
+
+  function step(mutate) {
+    const before = G.snapshotGraph(state);
+    const result = mutate();
+    history.push(before);
+    persist();
+    return result;
+  }
+
+  const jobCovers = (job,id) => job.resultId===id || Boolean(job.resultIds?.includes(id));
+
+  function runIsActive(id) {
+    if (repaintRuns.has(id) || visionRuns.has(id) || agentRuns.has(id)) return true;
+    for (const job of jobsInFlight.values()) if (jobCovers(job,id) && !job.offline) return true;
+    return false;
+  }
+
+  // Background work whose node disappeared is stopped; nodes that say "running"
+  // without any request behind them are marked interrupted.
+  function settleRuns() {
+    for (const [source,job] of jobsInFlight) {
+      const ids = job.resultIds || [job.resultId];
+      if (ids.some((id) => lookup(id))) continue;
+      job.controller.abort();
+      jobsInFlight.delete(source);
+    }
+    for (const runs of [repaintRuns,visionRuns,agentRuns]) {
+      for (const [id,controller] of runs) if (!lookup(id)) { controller.abort(); runs.delete(id); }
+    }
+    for (const node of state.nodes) {
+      if (node.status==='running' && !runIsActive(node.id)) {
+        node.status = 'error';
+        node.error = '上次请求中断，可以重试。';
+      }
+    }
+  }
+
+  function applyHistory(direction) {
+    if (!state || drag) return;
+    const changed = direction<0 ? history.undo(state) : history.redo(state);
+    if (!changed) return toast(direction<0 ? '没有可撤销的操作' : '没有可重做的操作');
+    closePopover();
+    settleRuns();
+    if (selected && !(selected.kind==='node' ? lookup(selected.id) : state.edges.some((edge) => edge.id===selected.id))) selected = null;
+    if (editingNote && !lookup(editingNote)) editingNote = null;
+    if (refPick && !lookup(refPick.gen)) exitMode();
+    $('#project-name').textContent = state.title;
+    renderGraph();
+    renderBar();
+    renderPanel();
+    updateBanner();
+    persist();
+  }
+
+  function dimensionsOf(node) {
+    const element = renderedCards.get(node.id)?.element;
+    if (element && element.offsetWidth) return {w:element.offsetWidth,h:element.offsetHeight};
+    return {w:cardSize,h:cardSize};
+  }
+
+  function graphBounds() {
+    if (!state.nodes.length) return null;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const node of state.nodes) {
+      const {w,h} = dimensionsOf(node);
+      left = Math.min(left,node.x);
+      top = Math.min(top,node.y - 30);
+      right = Math.max(right,node.x+w);
+      bottom = Math.max(bottom,node.y+h);
+    }
+    return {x:left,y:top,w:right-left,h:bottom-top};
+  }
+
+  function fit(save=true) {
+    const bounds = graphBounds();
+    const w = canvas.clientWidth;
+    const h = visibleHeight();
+    if (!bounds) {
+      state.view = {x:w/2,y:h/2,scale:1};
+    } else {
+      const padLeft = w < 720 ? 58 : 110;
+      const padRight = w < 720 ? 28 : 90;
+      const padTop = h < 600 ? 70 : 96;
+      const padBottom = h < 600 ? 80 : 118;
+      const scale = Math.min(1, Math.max(0.08, Math.min((w - padLeft - padRight) / bounds.w, (h - padTop - padBottom) / bounds.h)));
+      state.view = {
+        scale,
+        x: padLeft + (w - padLeft - padRight - bounds.w * scale) / 2 - bounds.x * scale,
+        y: padTop + (h - padTop - padBottom - bounds.h * scale) / 2 - bounds.y * scale,
+      };
+    }
+    closePopover();
+    showView();
+    if (save) persist();
+  }
+
+
+  function iconButton(name, actionName, label, id='', classes='') {
+    return '<button type="button" class="icon-button ' + classes + '" data-action="' + actionName + '" data-id="' + esc(id) + '" aria-label="' + label + '" title="' + label + '">' + icon(name) + '</button>';
+  }
+
+  function button(name, actionName, label, id='', classes='') {
+    return '<button type="button" class="button ' + classes + '" data-action="' + actionName + '" data-id="' + esc(id) + '">' + (name?icon(name):'') + esc(label) + '</button>';
+  }
+
+  function pill(node,key,label,name) {
+    return '<button type="button" class="pill" data-action="option" data-key="' + key + '" data-id="' + esc(node.id) + '">' + (name?icon(name):'') + esc(label) + icon('chevron') + '</button>';
+  }
+
+  function outputFormatPill(node) {
+    const label = formatTitles[node.outputFormat];
+    return '<button type="button" class="pill" data-action="option" data-key="outputFormat" data-id="' + esc(node.id) +
+      '" aria-label="输出格式' + (label?'：' + esc(label):'') + '">' + icon('output') + esc(label || '格式') + icon('chevron') + '</button>';
+  }
+
+  function processingPill(node) {
+    return '<button type="button" class="pill" data-action="processing" data-id="' + esc(node.id) +
+      '" aria-label="色彩校正与降噪">' + icon('sliders') + '处理' + icon('chevron') + '</button>';
+  }
+
+  function showView(panning=false) {
+    const {x,y,scale} = state.view;
+    stage.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')';
+    const pct = Math.round(scale * 100);
+    $('#zoom-value').textContent = pct + '%';
+    if (zoomSlider) zoomSlider.value = String(Math.max(15, Math.min(250, pct)));
+    const spacing = (scale < .25 ? 80 : scale < .5 ? 48 : 24) * scale;
+    $('#grid').style.backgroundSize = spacing + 'px ' + spacing + 'px';
+    $('#grid').style.backgroundPosition = (x % spacing) + 'px ' + (y % spacing) + 'px';
+    positionBar();
+    if (panning) updateMiniViewport();
+    else drawMini();
+  }
+
+  function centerAt(point) {
+    state.view.x = canvas.clientWidth/2 - point.x*state.view.scale;
+    state.view.y = visibleHeight()/2 - point.y*state.view.scale;
+    showView();
+  }
+
+  function zoomAt(value, point = {x:canvas.clientWidth/2,y:visibleHeight()/2}) {
+    closePopover();
+    const prior = worldPoint(point);
+    const scale = Math.max(.08,Math.min(4,value));
+    state.view = {x:point.x-prior.x*scale,y:point.y-prior.y*scale,scale};
+    showView();
+    persist();
+  }
+
+  function svg(name, attributes) {
+    const child = document.createElementNS('http://www.w3.org/2000/svg',name);
+    Object.entries(attributes).forEach(([key,value]) => child.setAttribute(key,value));
+    return child;
+  }
+
+  function drawMini() {
+    const mini = $('#mini-map');
+    miniMarks.clear();
+    if ($('#mini').hidden || !state.nodes.length) { mini.replaceChildren(); return; }
+    const bounds = graphBounds();
+    const vw = canvas.clientWidth/state.view.scale;
+    const vh = visibleHeight()/state.view.scale;
+    const w = Math.max(bounds.w + 140, vw * .72);
+    const h = Math.max(bounds.h + 140, vh * .72);
+    const s = Math.min(152/w,80/h);
+    const x = 83-(bounds.x+bounds.w/2)*s;
+    const y = 47-(bounds.y+bounds.h/2)*s;
+    miniTransform = {x,y,s};
+    const visible = svg('rect',{'data-mini-view':'',width:vw*s,height:vh*s,rx:3,fill:'rgba(255,255,255,0.06)',stroke:'rgba(226,178,117,0.45)','stroke-width':0.9});
+    const items = state.nodes.map((node) => {
+      const size = dimensionsOf(node);
+      const mark = svg('rect',{x:x+node.x*s,y:y+node.y*s,width:size.w*s,height:size.h*s,rx:2,fill:pin(node),opacity:node.id===selected?.id ? 1 : .52});
+      miniMarks.set(node.id,mark);
+      return mark;
+    });
+    mini.replaceChildren(visible,...items);
+    updateMiniViewport();
+  }
+
+  function moveMiniMark(node) {
+    const mark = miniMarks.get(node.id);
+    if (!mark) return;
+    const {x,y,s} = miniTransform;
+    mark.setAttribute('x',x+node.x*s);
+    mark.setAttribute('y',y+node.y*s);
+  }
+
+  function updateMiniViewport() {
+    const rect = $('[data-mini-view]');
+    if (!rect || !miniTransform) return;
+    const point = worldPoint({x:0,y:0});
+    const {x,y,s} = miniTransform;
+    rect.setAttribute('x',x+point.x*s);
+    rect.setAttribute('y',y+point.y*s);
+  }
+
+  function portPoint(node, direction) {
+    const {w,h} = dimensionsOf(node);
+    return {x:node.x+(direction==='out' ? w : 0),y:node.y+h/2};
+  }
+
+  function bezier(a,b) {
+    const c = Math.max(46,Math.min(260,Math.abs(b.x-a.x)*.52 + Math.abs(b.y-a.y)*.04));
+    return 'M ' + a.x + ' ' + a.y + ' C ' + (a.x+c) + ' ' + a.y + ', ' + (b.x-c) + ' ' + b.y + ', ' + b.x + ' ' + b.y;
+  }
+
+  function positionEdge({source,target,sourceSize,targetSize,hit,line,label}) {
+    const a = {x:source.x+sourceSize.w,y:source.y+sourceSize.h/2};
+    const b = {x:target.x,y:target.y+targetSize.h/2};
+    const path = bezier(a,b);
+    hit.setAttribute('d',path);
+    line.setAttribute('d',path);
+    label.style.left = ((a.x+b.x)/2) + 'px';
+    label.style.top = ((a.y+b.y)/2) + 'px';
+  }
+
+  function drawEdges() {
+    const lines = document.createDocumentFragment();
+    const labels = document.createDocumentFragment();
+    incidentEdges.clear();
+    const nodes = new Map(state.nodes.map((node) => [node.id,node]));
+    const geometry = new Map();
+    const sizeOf = (node) => {
+      if (!geometry.has(node.id)) geometry.set(node.id,dimensionsOf(node));
+      return geometry.get(node.id);
+    };
+    for (const edge of state.edges) {
+      const source = nodes.get(edge.source), target = nodes.get(edge.target);
+      if (!source || !target) continue;
+      const color = roleColors[edge.role] || '#9aa8b8';
+      const active = hoverRef === source.id || currentMenu?.id === edge.id || selected?.id === target.id || selected?.id === source.id || selected?.id === edge.id;
+      const hit = svg('path',{class:'edge-hit','data-action':'edge','data-id':edge.id});
+      const line = svg('path',{class:'edge-line' + (active?' emphasized':'')});
+      line.style.setProperty('--edge-color',color);
+      lines.append(hit,line);
+      const label = document.createElement('button');
+      label.type = 'button';
+      label.className = 'edge-label' + (active?' is-active':'');
+      label.style.setProperty('--edge-color',color);
+      label.dataset.action = 'disconnect';
+      label.dataset.id = edge.id;
+      label.innerHTML = icon('close');
+      label.setAttribute('aria-label','断开连线');
+      label.title = '断开连线';
+      let hideTimer = 0;
+      const show = () => { clearTimeout(hideTimer); label.classList.add('show'); };
+      const hide = () => { hideTimer = setTimeout(() => label.classList.remove('show'),250); };
+      hit.addEventListener('pointerenter',show); hit.addEventListener('pointerleave',hide);
+      label.addEventListener('pointerenter',show); label.addEventListener('pointerleave',hide);
+      const view = {source,target,sourceSize:sizeOf(source),targetSize:sizeOf(target),hit,line,label};
+      positionEdge(view);
+      for (const id of [source.id,target.id]) {
+        if (!incidentEdges.has(id)) incidentEdges.set(id,[]);
+        incidentEdges.get(id).push(view);
+      }
+      labels.append(label);
+    }
+    edgesLayer.replaceChildren(lines);
+    labelsLayer.replaceChildren(labels);
+    drawPendingEdge();
+  }
+
+  function drawPendingEdge() {
+    if (drag?.kind!=='wire') { pendingEdge?.remove(); return; }
+    if (!pendingEdge) {
+      pendingEdge = svg('path',{class:'edge-line pending emphasized'});
+      pendingEdge.style.setProperty('--edge-color','#e2b275');
+    }
+    const {fixed,point,direction} = drag;
+    pendingEdge.setAttribute('d',direction==='out' ? bezier(fixed,point) : bezier(point,fixed));
+    if (!pendingEdge.isConnected) edgesLayer.append(pendingEdge);
+  }
+
+  function floatTool(name,actionName,label,id,classes='') {
+    return '<button type="button" class="float-btn ' + classes + '" data-action="' + actionName + '" data-id="' + esc(id) + '" aria-label="' + label + '" title="' + label + '">' + icon(name) + '</button>';
+  }
+
+  // TapNow style floating toolbar: pictures get preview / repaint / download / read text / copy,
+  // text nodes get colour / copy / full-screen editing.
+  function toolbar(node) {
+    const id = node.id;
+    let tools = '';
+    if (node.type==='text') {
+      tools = floatTool('palette','color-menu','文字卡片颜色',id) + floatTool('copy','node-copy','复制',id) + floatTool('expand','edit-note-full','全屏编辑',id);
+    } else if (node.type==='reference' || node.type==='result') {
+      const image = canSeeImage(node);
+      tools = (image ? floatTool('preview','preview','预览',id) : '') +
+        (canRepaint(node) ? floatTool('edit','repaint-open','局部重绘',id) : '') +
+        (image ? floatTool('download','download-result','下载',id) : '') +
+        (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
+        floatTool('copy','node-copy','复制',id);
+    } else if (node.type==='generate') {
+      tools = floatTool('spark','optimize-prompt','优化提示词',id) + floatTool('copy','node-copy','复制',id);
+    } else if (node.type==='vision') {
+      tools = floatTool('scan','describe-image','识别图像',id) + floatTool('copy','node-copy','复制',id);
+    } else {
+      tools = floatTool('edit','edit-agent','编辑 Agent 指令',id) + floatTool('copy','node-copy','复制',id);
+    }
+    return '<div class="toolbar" aria-label="节点快捷工具">' + tools + '</div>';
+  }
+
+  // The "上传" float above an empty picture node.
+  function uploadFloat(node) {
+    if (node.status==='running') return '';
+    if (node.type==='generate') return '<button type="button" class="float-upload" data-action="upload-node" data-id="' + esc(node.id) + '">' + icon('upload') + '上传</button>';
+    if ((node.type==='reference' || node.type==='result') && !canSeeImage(node)) {
+      return '<button type="button" class="float-upload" data-action="fill" data-id="' + esc(node.id) + '">' + icon('upload') + '上传</button>';
+    }
+    return '';
+  }
+
+  const selectedExtras = (node) => toolbar(node) + uploadFloat(node);
+
+  function bindingChip(binding,generatorId,insert=false) {
+    const label = '@' + binding.name;
+    return '<button type="button" class="ref-chip" data-action="' + (insert?'mention':'focus-ref') + '" data-id="' + esc(binding.id) + '" data-gen="' + esc(generatorId) + '" title="' + esc((insert?'插入 ':'定位 ') + label + ' · ' + binding.role) + '">' +
+      (canSeeImage(binding)?'<img alt="" data-image-node="' + esc(binding.id) + '">':icon(binding.role==='文档上下文'?'document':'link')) +
+      '<span class="ref-label">' + esc(label) + '</span></button>';
+  }
+
+  function promptBindings(node) {
+    return [...G.refBindings(state,node.id), ...G.textBindings(state,node.id).map((ref) => ({...ref,role:'文档上下文'}))];
+  }
+
+  function formatMentions(text, bindings) {
+    let cursor = 0;
+    let result = '';
+    for (const item of G.mentionRanges(text,bindings)) {
+      result += esc(text.slice(cursor,item.start));
+      result += '<span class="mention" data-ref="' + esc(item.id) + '">' + esc(text.slice(item.start,item.end)) + '</span>';
+      cursor = item.end;
+    }
+    return result + esc(text.slice(cursor));
+  }
+
+  function media(node) {
+    if (canSeeImage(node)) {
+      return '<div class="node-media has-image" title="' + (hasVideo(node)?'双击预览视频':'双击查看大图') +
+        '" data-preview="true" data-id="' + esc(node.id) + '"><img data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '" draggable="false"></div>';
+    }
+    const status = node.type === 'reference' ? '导入参考素材' : ({running:'正在生成…',waiting:'等待载入结果图',error:'生成失败'})[node.status] || '载入结果图';
+    return '<button type="button" class="node-media is-empty" data-action="' + (node.status === 'running'?'ignore':'fill') + '" data-id="' + esc(node.id) + '">' + icon(node.status==='running'?'clock':'image') + '<span>' + esc(status) + '</span></button>';
+  }
+
+  function port(node,direction) {
+    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口'};
+    const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口'};
+    const label = direction === 'in' ? inputs[node.type] : outputs[node.type] || '输出端口';
+    return '<button type="button" class="port ' + direction + '" data-port="' + direction + '" aria-label="' + esc(node.name + ' ' + label) + '" aria-haspopup="menu" title="' +
+      (direction==='out' ? '引用该节点生成' : '添加上游') + '（也可拖出连线；聚焦后按 Enter 打开菜单）">' + icon('plus') + '</button>';
+  }
+
+  function recognizeButton(node) {
+    const busy = recognizingNodes.has(node.id);
+    return '<button type="button" class="button subtle" data-action="ocr" data-id="' + esc(node.id) + '"' + (busy?' disabled':'') + '>' +
+      icon('scan') + (busy?'正在识别…':'识别图片文字') + '</button>';
+  }
+
+  function describeButton(node) {
+    const busy = visionRuns.has(node.id);
+    const label = busy ? '正在识别…' : node.text ? '重新识别' : '识别图像';
+    return '<button type="button" class="button generate-button" data-action="describe-image" data-id="' + esc(node.id) +
+      '"' + (busy?' disabled':'') + '>' + icon('scan') + label + '</button>';
+  }
+
+  function agentButton(node) {
+    const busy = agentRuns.has(node.id);
+    return '<button type="button" class="button generate-button" data-action="run-agent" data-id="' + esc(node.id) +
+      '"' + (busy?' disabled':'') + '>' + icon('spark') + (busy?'运行中…':'运行 Agent') + '</button>';
+  }
+
+  function agentInstruction(node) {
+    return node.instruction ? esc(node.instruction.slice(0,500)) : '<span class="placeholder">点击输入 Agent 指令</span>';
+  }
+
+  function effectiveAgentModel(node) {
+    return agentCatalog?.models.find(({id}) => id===(node.agentModel || agentCatalog.defaultModel));
+  }
+
+  const agentEffortTitles = {minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大',ultra:'Ultra'};
+
+  function agentPicker(node) {
+    const model = effectiveAgentModel(node);
+    const catalog = agentCatalog?.models || [];
+    const availableModel = catalog.some(({id}) => id===node.agentModel);
+    const automaticModel = agentCatalog?.defaultModel;
+    const automaticEffort = model?.defaultEffort;
+    const option = (value,label,selectedValue) => '<option value="' + esc(value) + '"' +
+      (value===selectedValue?' selected':'') + '>' + esc(label) + '</option>';
+    return '<label class="field"><span>Codex 模型</span><select aria-label="Codex 模型" class="form-input" data-agent-setting="agentModel">' +
+      option('',automaticModel?'自动 · ' + automaticModel:'自动',node.agentModel) +
+      (node.agentModel && !availableModel ? option(node.agentModel,node.agentModel,node.agentModel) : '') +
+      catalog.map(({id,label}) => option(id,label || id,node.agentModel)).join('') + '</select></label>' +
+      '<label class="field"><span>推理强度</span><select aria-label="推理强度" class="form-input" data-agent-setting="agentEffort">' +
+      option('',automaticEffort?'自动 · ' + (agentEffortTitles[automaticEffort] || automaticEffort):'自动',node.agentEffort) +
+      (node.agentEffort && !model?.efforts.includes(node.agentEffort) ? option(node.agentEffort,node.agentEffort,node.agentEffort) : '') +
+      (model?.efforts || []).map((effort) => option(effort,agentEffortTitles[effort] || effort,node.agentEffort)).join('') + '</select></label>' +
+      (agentCatalogError ? '<p class="item-note">' + esc(agentCatalogError) + '</p>' + button(null,'reload-agent-models','重试加载') : '');
+  }
+
+  function refreshAgentPicker() {
+    const node = lookup($('[data-agent-id]',dialog)?.dataset.agentId);
+    const picker = $('#agent-picker',dialog);
+    if (dialog.open && node?.type==='agent' && picker) picker.innerHTML = agentPicker(node);
+  }
+
+  function loadAgentCatalog(retry=false) {
+    if (agentCatalogRequest || (!retry && (agentCatalog || agentCatalogError))) return;
+    if (!localGenerationEndpoint) {
+      agentCatalogError = '请在本机预览中使用 Agent。';
+      refreshAgentPicker();
+      return;
+    }
+    agentCatalogError = '';
+    agentCatalogRequest = R.agentModels().then((catalog) => { agentCatalog = catalog; }).catch((error) => {
+      agentCatalogError = error.message || '无法读取 Codex 模型列表。';
+    }).finally(() => {
+      agentCatalogRequest = null;
+      refreshAgentPicker();
+    });
+  }
+
+  function visionStatus(node) {
+    if (node.status==='error') return node.error;
+    const sources = G.visionSources(state,node.id);
+    return sources.length ? sources.map((source) => '@' + source.name).join('、') : '连接参考图或结果图';
+  }
+
+  function notePreview(node) {
+    const text = G.textContent(state,node.id);
+    return text ? esc(text.slice(0,700)) : '<span class="placeholder">双击开始编辑</span>';
+  }
+
+  function loadCardImages(element, original=false) {
+    for (const image of element.querySelectorAll('img[data-image-node]:not([src]):not([data-loading])')) {
+      const node = lookup(image.dataset.imageNode);
+      if (!canSeeImage(node)) continue;
+      const {dataUrl,width,height,id} = node;
+      if (original) {
+        image.src = dataUrl;
+        continue;
+      }
+      image.dataset.loading = '';
+      const load = (source) => {
+        delete image.dataset.loading;
+        if (image.isConnected && lookup(id)?.dataUrl===dataUrl) image.src = source;
+      };
+      R.previewImage(dataUrl,width,height).then(load,() => load(dataUrl));
+    }
+  }
+
+  function promptPreview(node, bindings) {
+    return node.fields.subject ? formatMentions(node.fields.subject.slice(0,700),bindings) : '';
+  }
+
+  const formatShort = {'png-transparent':'透明 PNG','png-opaque':'PNG','svg':'SVG'};
+
+  // The card only shows a read-only summary of the output settings.
+  function paramSummary(node) {
+    return [shownRatio(node.ratio),node.resolution,formatShort[node.outputFormat]].filter(Boolean).join(' · ');
+  }
+
+  function nodeVisualKey(node) {
+    const common = [node.name,node.type,node.pin,node.mark || '',node.color || ''];
+    if (node.type==='generate') {
+      return common.concat(node.fields.subject,node.ratio,node.resolution,node.outputFormat,variantsOf(node),
+        promptBindings(node).flatMap(({id,name,role}) => [id,name,role]));
+    }
+    if (node.type==='text') return common.concat(G.textContent(state,node.id),node.document?.name,Boolean(node.document),editingNote===node.id);
+    if (node.type==='vision') return common.concat(visionStatus(node),node.text,visionRuns.has(node.id));
+    if (node.type==='agent') return common.concat(node.instruction,node.agentModel,node.agentEffort,node.text,node.error,agentRuns.has(node.id));
+    return common.concat(node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),
+      node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id));
+  }
+
+  function visionAnchors(node) {
+    const sources = [
+      ...G.visionTextBindings(state,node.id).map((source) => ({...source,label:'识别文本'})),
+      ...G.agentTextBindings(state,node.id).map((source) => ({...source,label:'Agent 输出'})),
+    ];
+    return sources.map(({name,text,label}) =>
+      '<details class="vision-anchor"><summary>' + icon('link') + '<span>' + label + ' · ' + esc(name) + '</span>' +
+        icon('chevron') + '</summary><div>' + esc(text) + '</div></details>'
+    ).join('');
+  }
+
+  function resultSource(node) {
+    const link = state.edges.find((edge) => edge.target===node.id && edge.role==='生成结果');
+    return link && lookup(link.source);
+  }
+
+  function resultRunLabel(node) {
+    if (node.type!=='result') return '';
+    if (node.repaint && node.status==='error' && localGenerationEndpoint) return '重试重绘';
+    if (!generationTarget() || !resultSource(node)) return '';
+    if (node.status==='error') return '重试生成';
+    return node.status==='waiting' && node.job ? '生成' : '';
+  }
+
+  function renderNode(node) {
+    const [label,mark,type] = typeInfo[node.type];
+    const id = esc(node.id);
+    const active = selected?.id === node.id && selected.kind === 'node';
+    const nodeElement = document.createElement('article');
+    nodeElement.dataset.node = node.id;
+    nodeElement.setAttribute('aria-label',node.name + ' · ' + label);
+    nodeElement.className = 'node ' + type + (active?' selected':'') + (hoverRef===node.id?' mentioned':'');
+    nodeElement.tabIndex = 0;
+    nodeElement.style.cssText = 'left:' + node.x + 'px;top:' + node.y + 'px;--pin:' + pin(node) + (node.type==='text' && node.color ? ';--note-color:' + node.color : '');
+
+    let content;
+    let cardClass = '';
+    if (node.type === 'generate') {
+      content = '<div class="gen-body"><span class="empty-mark">' + icon('image') + '</span></div>';
+    } else if (node.type === 'vision') {
+      content = '<div class="note-body"><p class="item-note vision-status">' + esc(visionStatus(node)) + '</p>' +
+        '<div class="gen-brief note-preview">' + (node.text ? esc(node.text.slice(0,700)) :
+          '<span class="placeholder">识别画面内容，自动连出文本节点</span>') + '</div>' +
+        '<div class="note-actions">' + describeButton(node) + '</div></div>';
+    } else if (node.type === 'text') {
+      const editing = editingNote===node.id;
+      content = '<div class="note-body">' +
+        (editing ? '<textarea class="note-editor in-card" data-note-id="' + id + '" placeholder="输入文字，或连接识别结果" aria-label="文本内容">\n' + esc(node.text) + '</textarea>' :
+          '<div class="gen-brief note-preview" data-id="' + id + '" aria-label="文本内容">' + notePreview(node) + '</div>') +
+        (node.document ? '<div class="note-attachment" title="' + esc(node.document.name) + '">' + icon('document') + '<span>' + esc(node.document.name) + '</span></div>' : '') + '</div>';
+    } else if (node.type==='agent') {
+      const setting = [node.agentModel || '自动模型',node.agentEffort && (agentEffortTitles[node.agentEffort] || node.agentEffort)].filter(Boolean).join(' · ');
+      content = '<div class="note-body"><p class="item-note vision-status">' + esc(setting) + '</p>' +
+        '<button type="button" class="gen-brief note-preview agent-instruction" data-action="edit-agent" data-id="' + id + '" aria-label="编辑 Agent 指令">' + agentInstruction(node) + '</button>' +
+        (node.error || node.text ? '<p class="item-note agent-result-preview">' + esc((node.error || node.text).slice(0,140)) + '</p>' : '') +
+        '<div class="note-actions">' + agentButton(node) + '</div></div>';
+    } else {
+      const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
+      const meta = failure ? '失败：' + failure : node.status === 'running' ? '生成中' : shownSize(node.width,node.height);
+      const runLabel = resultRunLabel(node);
+      let footBtn = '';
+      if (runLabel) {
+        footBtn = '<button type="button" data-action="retry" data-id="' + id + '">' + icon('spark') + runLabel + '</button>';
+      } else if (node.status==='running' && runIsActive(node.id)) {
+        footBtn = '<button type="button" data-action="cancel-run" data-id="' + id + '">' + icon('close') + '取消</button>';
+      } else if (node.status!=='running') {
+        const handoff = node.type==='result' && node.job && !canSeeImage(node);
+        const action = handoff ? 'handoff' : canSeeImage(node) ? 'preview' : 'fill';
+        const text = handoff ? '交接指令' : hasVideo(node) ? '选帧' : canSeeImage(node) ? '预览' : '载入';
+        footBtn = '<button type="button" data-action="' + action + '" data-id="' + id + '">' +
+          icon(handoff ? 'copy' : canSeeImage(node) ? 'preview' : 'upload') + text + '</button>';
+      }
+      const alwaysShown = failure || node.status==='running' || runLabel ? ' persist' : '';
+      content = media(node) + '<footer class="node-foot' + (failure?' has-error':'') + alwaysShown + '"><span' + (failure ? ' class="node-error" title="' + esc(node.error) + '"' : '') + '>' + esc(meta) + '</span>' + footBtn + '</footer>';
+    }
+
+    nodeElement.innerHTML =
+      '<header class="node-header" data-role="node-header">' +
+        '<span class="node-icon">' + icon(mark) + '</span>' +
+        '<strong class="node-title" title="' + esc(referenceName(node)) + '">' + esc(referenceName(node)) + '</strong>' +
+      '</header>' +
+      '<div class="node-card' + cardClass + '">' + content + '</div>' +
+      (node.mark ? '<span class="mark-badge ' + (node.mark==='ok' ? 'ok' : 'ng') + '" title="' + (node.mark==='ok' ? '已标为 OK' : '已标为 NG') + '">' + icon(node.mark==='ok' ? 'check' : 'close') + '</span>' : '') +
+      (node.type!=='reference'?port(node,'in'):'') +
+      (node.type==='result' && !canSeeImage(node)?'':port(node,'out')) +
+      (active?selectedExtras(node):'');
+    loadCardImages(nodeElement);
+    return nodeElement;
+  }
+
+  function renderGraph() {
+    if (!state) return;
+    const live = new Set();
+    for (const node of state.nodes) {
+      live.add(node.id);
+      const view = renderedCards.get(node.id);
+      const key = nodeVisualKey(node);
+      const active = selected?.kind==='node' && selected.id===node.id;
+      if (!view || view.key.length!==key.length || key.some((value,index) => value!==view.key[index])) {
+        const element = renderNode(node);
+        if (view) view.element.replaceWith(element);
+        else nodesLayer.append(element);
+        renderedCards.set(node.id,{element,key,active});
+        if (editingNote===node.id && node.type==='text') {
+          const field = $('textarea[data-note-id]',element);
+          if (field && !field.dataset.focused) { field.dataset.focused = '1'; requestAnimationFrame(() => { field.focus({preventScroll:true}); field.setSelectionRange(field.value.length,field.value.length); }); }
+        }
+      } else {
+        const {element} = view;
+        if (view.active!==active) {
+          element.classList.toggle('selected',active);
+          $('.toolbar',element)?.remove();
+          $('.float-upload',element)?.remove();
+          if (active) element.insertAdjacentHTML('beforeend',selectedExtras(node));
+          view.active = active;
+        }
+        element.classList.toggle('mentioned',hoverRef===node.id);
+        if (element.style.left!==node.x+'px') element.style.left = node.x+'px';
+        if (element.style.top!==node.y+'px') element.style.top = node.y+'px';
+      }
+    }
+    for (const [id,view] of renderedCards) if (!live.has(id)) {
+      view.element.remove();
+      renderedCards.delete(id);
+    }
+    R.prunePreviewImages(state.nodes.map(({dataUrl}) => dataUrl));
+    $('#graph-count').textContent = state.nodes.length + ' 节点 · ' + state.edges.length + ' 连线';
+    $('#empty').hidden = Boolean(state.nodes.length);
+    drawEdges();
+    drawMini();
+    positionBar();
+  }
+
+  function customSize(node) {
+    if (node.ratio!=='custom') return '';
+    const input = (key,label) => '<label class="field"><span>' + label + '</span><input type="number" min="1" step="1" data-setting="' + key + '" data-id="' +
+      esc(node.id) + '" value="' + esc(node[key]) + '"></label>';
+    return '<div class="custom-size">' + input('customWidth','宽度 px') + '<span aria-hidden="true">×</span>' + input('customHeight','高度 px') + '</div>';
+  }
+
+  // F6: while a text field in the panel has focus, patch the panel in place instead of rebuilding it,
+  // so IME composition, the caret and the field's own undo history survive background refreshes.
+  function sameField(a,b) {
+    return ['field','noteId','agentId','id','setting','processing','agentSetting'].every((key) => a.dataset[key]===b.dataset[key]);
+  }
+
+  function morph(from,to) {
+    const active = document.activeElement;
+    const target = [...to.childNodes];
+    target.forEach((next,index) => {
+      const current = from.childNodes[index];
+      if (!current) return from.append(next);
+      if (current.nodeType!==next.nodeType || current.nodeName!==next.nodeName ||
+          (current.nodeType===1 && /^(?:TEXTAREA|INPUT|SELECT)$/.test(current.nodeName) && !sameField(current,next))) {
+        return current.replaceWith(next);
+      }
+      if (current.nodeType===3) {
+        if (current.data!==next.data) current.data = next.data;
+        return;
+      }
+      if (current.nodeType!==1) return;
+      for (const {name,value} of [...next.attributes]) if (current.getAttribute(name)!==value) current.setAttribute(name,value);
+      for (const {name} of [...current.attributes]) if (!next.hasAttribute(name) && !(current.nodeName==='IMG' && name==='src')) current.removeAttribute(name);
+      if (current===active && /^(?:TEXTAREA|INPUT)$/.test(current.nodeName)) return;
+      if (current.nodeName==='TEXTAREA') { if (current.value!==next.value) current.value = next.value; return; }
+      if (current.nodeName==='INPUT') {
+        if (current.value!==next.value) current.value = next.value;
+        if (current.checked!==next.checked) current.checked = next.checked;
+        return;
+      }
+      if (current.nodeName==='SELECT') {
+        morph(current,next);
+        current.value = next.querySelector('option[selected]')?.value ?? current.value;
+        return;
+      }
+      morph(current,next);
+    });
+    while (from.childNodes.length>target.length) from.lastChild.remove();
+  }
+
+  function setDetails(html) {
+    const active = document.activeElement;
+    if (!(active instanceof Element) || !details.contains(active) || !active.matches('textarea,input')) {
+      details.innerHTML = html;
+      return;
+    }
+    const next = document.createElement('div');
+    next.innerHTML = html;
+    morph(details,next);
+  }
+
+  function optimizeButton(node) {
+    const busy = optimizingPrompts.has(node.id);
+    const label = '优化提示词';
+    return '<button type="button" class="bar-icon optimize-button" data-action="optimize-prompt" data-id="' + esc(node.id) +
+      '" aria-label="优化提示词" title="优化提示词"' + (busy ? ' disabled' : '') + '>' + icon('spark') +
+      '<span class="optimize-label sr-only" data-idle-label="' + label + '">' + (busy ? '优化中…' : label) + '</span></button>';
+  }
+
+  function promptEditor(node,[key,label,,hint],main=false) {
+    return '<label class="field ' + key + (main?' main-prompt':'') + '">' + (main ? '' : '<span>' + esc(label) + '</span>') +
+      '<textarea aria-label="' + esc(label) + '" data-field="' + key + '" data-id="' + esc(node.id) + '" placeholder="' + esc(main ? '描述任何你想要生成的内容' : hint) +
+      '" spellcheck="false">\n' + esc(node.fields[key]) + '</textarea></label>';
+  }
+
+  // ---- camera control: only splices wording into the 构图 field ----
+  const cameraPattern = /(?:^|；)(shot on [^；]*)$/;
+  function cameraOf(node) {
+    const found = cameraPattern.exec(node.fields.composition || '');
+    if (!found) return null;
+    const parts = found[1].replace(/^shot on /,'').split(', ');
+    return {
+      body:parts[0]==='cinema camera' ? '' : parts[0],
+      lens:(parts.find((part) => / lens$/.test(part)) || '').replace(/ lens$/,''),
+      focal:parts.find((part) => /^\d+mm$/.test(part)) || '',
+      aperture:parts.find((part) => /^f\/[\d.]+$/.test(part)) || '',
+    };
+  }
+
+  function cameraSentence(camera) {
+    if (!camera || !(camera.body || camera.lens || camera.focal || camera.aperture)) return '';
+    return ['shot on ' + (camera.body || 'cinema camera'),camera.lens && camera.lens + ' lens',camera.focal,camera.aperture].filter(Boolean).join(', ');
+  }
+
+  function cameraLabel(camera) {
+    const short = (text) => text.length>10 ? text.slice(0,9) + '…' : text;
+    return short([camera?.body,camera?.focal,camera?.aperture].filter(Boolean).join(' ') || camera?.lens || '');
+  }
+
+  function setCamera(node,camera) {
+    checkpoint();
+    const text = node.fields.composition || '';
+    const found = cameraPattern.exec(text);
+    const base = (found ? text.slice(0,found.index) : text).trimEnd();
+    const sentence = cameraSentence(camera);
+    node.fields.composition = sentence ? (base ? base + '；' + sentence : sentence) : base;
+    queueInputPreview(node);
+    persist();
+  }
+
+  function cameraHtml(node) {
+    const current = cameraOf(node) || {};
+    return '<div class="camera-pop"><div class="menu-title">摄影机控制</div>' + Object.keys(cameraOptions).map((key) =>
+      '<div class="cam-row"><span>' + cameraTitles[key] + '</span><div class="cam-chips">' +
+      cameraOptions[key].map((value) => '<button type="button" role="menuitem" class="chip" data-action="camera-pick" data-id="' + esc(node.id) + '" data-key="' + key +
+        '" data-value="' + esc(value) + '" aria-current="' + (current[key]===value) + '">' + esc(value) + '</button>').join('') + '</div></div>').join('') +
+      '<p class="item-note">选项会作为英文摄影描述拼进「构图」字段，不会改动后端。</p></div>';
+  }
+
+  function paramsHtml(node) {
+    const id = esc(node.id);
+    const resolutions = G.resolutions.map((value) =>
+      '<button type="button" role="menuitem" class="menu-item" data-action="set-resolution" data-id="' + id + '" data-value="' + esc(value) + '" aria-current="' + (value===node.resolution) + '">' +
+        '<span>' + esc(value) + '</span><small>' + esc(resHints[value] || '') + '</small></button>').join('');
+    const ratios = G.ratios.map((value) => {
+      const [bw,bh] = ratioBoxes[value] || [14,14];
+      return '<button type="button" role="menuitem" class="menu-item ratio-item" data-action="set-ratio" data-id="' + id + '" data-value="' + esc(value) + '" aria-current="' + (value===node.ratio) + '">' +
+        '<span class="ratio-box" style="width:' + bw + 'px;height:' + bh + 'px"></span><span>' + esc(shownRatio(value)) + '</span></button>';
+    }).join('');
+    const formats = ['',...G.outputFormats].map((value) =>
+      '<button type="button" role="menuitem" class="menu-item" data-action="set-output-format" data-id="' + id + '" data-value="' + esc(value) + '" aria-current="' + ((node.outputFormat || '')===value) + '">' +
+        '<span>' + (value ? formatTitles[value] : '默认') + '</span></button>').join('');
+    let processing = '';
+    if (node.processing) {
+      const input = (key,label) => '<label class="processing-toggle"><input type="checkbox" data-processing="' + key + '"' + (node.processing[key]?' checked':'') + '><span>' + label + '</span></label>';
+      const sliders = correctionFields.map(([key,label]) => '<label class="processing-row"><span>' + label + '</span>' +
+        '<input type="range" aria-label="' + label + '" min="-100" max="100" step="1" value="' + node.processing[key] +
+        '" data-processing="' + key + '"' + (node.processing.colorCorrection?'':' disabled') + '><output data-correction-value="' +
+        key + '">' + correctionValue(node.processing[key]) + '</output></label>').join('');
+      processing = '<div class="menu-title">图像处理</div><div class="processing-menu">' + input('colorCorrection','生成前提取色板并校正') + sliders + input('denoise','出图后自动降噪（位图）') + '</div>';
+    }
+    return '<div class="params-pop"><div class="menu-title">分辨率</div><div class="menu-seg">' + resolutions + '</div>' +
+      '<div class="menu-title">比例</div><div class="menu-grid ratio-grid">' + ratios + '</div>' + customSize(node) +
+      '<div class="menu-title">输出格式</div><div class="menu-seg formats">' + formats + '</div>' + processing +
+      '<output class="inspector-size">' + esc(sizeText(node)) + '</output></div>';
+  }
+
+  function correctionValue(value) { return value>0 ? '+' + value : String(value); }
+
+  function refThumb(item,generator) {
+    const {node,role,edgeId} = item;
+    const label = '@' + node.name + ' · ' + role;
+    const style = role==='画风参考';
+    return '<div class="ref-thumb' + (style?' is-style':'') + '" data-ref="' + esc(node.id) + '">' +
+      '<button type="button" class="thumb-img" data-action="ref-role" data-id="' + esc(edgeId) + '" data-gen="' + esc(generator.id) + '" aria-label="' + esc(label + '，点击更改用途') + '" title="' + esc(label) + '">' +
+        (canSeeImage(node) ? '<img alt="" data-image-node="' + esc(node.id) + '">' : icon(node.type==='text' ? 'document' : 'link')) +
+        (style ? '<small>风格</small>' : '') + '</button>' +
+      '<button type="button" class="thumb-x" data-action="unref" data-id="' + esc(edgeId) + '" aria-label="断开 ' + esc(node.name) + '" title="断开">' + icon('close') + '</button>' +
+      '<div class="ref-preview">' + (canSeeImage(node) ? '<img alt="" data-image-node="' + esc(node.id) + '">' : '') + '<span>' + esc(label) + '</span></div></div>';
+  }
+
+  function barHtml(node) {
+    const id = esc(node.id);
+    const refs = referencesOf(node);
+    const busy = jobsInFlight.has(node.id) && !jobsInFlight.get(node.id).offline;
+    const camera = cameraOf(node);
+    const cameraText = cameraLabel(camera);
+    const styleCount = refs.filter((item) => item.role==='画风参考').length;
+    const voice = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    return '<div class="bar-top">' +
+        '<button type="button" class="bar-icon" data-action="focus-edit" data-id="' + id + '" aria-pressed="' + Boolean(focusEdit) + '" aria-label="焦点编辑" title="焦点编辑：点选一张图进行局部重绘">' + icon('focus') + '</button><i class="bar-sep"></i>' +
+        '<div class="ref-strip">' + refs.map((item) => refThumb(item,node)).join('') + '</div>' +
+        '<button type="button" class="bar-icon" data-action="pick-refs" data-id="' + id + '" aria-pressed="' + Boolean(refPick && !refPick.role) + '" aria-label="从画布选参考" title="从画布选参考">' + icon('plus') + '</button>' +
+      '</div>' +
+      promptEditor(node,fields[0],true) +
+      '<button type="button" class="fields-toggle" data-action="toggle-fields" aria-expanded="' + fieldsOpen + '">字段' + icon('chevron') + '</button>' +
+      (fieldsOpen ? '<div class="fields-grid">' + fields.slice(1).map((meta) => promptEditor(node,meta)).join('') + '</div>' : '') +
+      '<div class="bar-bottom">' +
+        '<button type="button" class="bar-pill" data-action="settings" title="生成方式与端点">' + icon('bolt') + '<span>' + (endpoint ? '自定义端点' : localGenerationEndpoint ? '本机生图' : '离线编排') + '</span></button><i class="bar-sep"></i>' +
+        '<button type="button" class="bar-pill" data-action="open-params" data-id="' + id + '" aria-haspopup="menu" aria-label="比例与分辨率：' + esc(paramSummary(node)) + '">' + icon('fit') + '<span>' + esc(shownRatio(node.ratio) + ' · ' + node.resolution) + '</span></button>' +
+        '<button type="button" class="bar-pill' + (styleCount?' on':'') + '" data-action="style-menu" data-id="' + id + '" aria-haspopup="menu">' + icon('style') + '<span>风格' + (styleCount ? ' · ' + styleCount : '') + '</span></button>' +
+        '<span class="pill-group' + (camera ? ' on' : '') + '"><button type="button" class="bar-pill" data-action="camera-menu" data-id="' + id + '" aria-haspopup="menu">' + icon('camera') + '<span>' + esc(cameraText || '摄影机控制') + '</span></button>' +
+          (camera ? '<button type="button" class="pill-x" data-action="camera-clear" data-id="' + id + '" aria-label="清除摄影机控制" title="清除">' + icon('close') + '</button>' : '') + '</span>' +
+        '<span class="bar-spacer"></span>' +
+        (voice ? '<button type="button" class="bar-icon" data-action="voice" data-id="' + id + '" aria-pressed="' + Boolean(recognition) + '" aria-label="语音输入" title="语音输入">' + icon('mic') + '</button>' : '') +
+        optimizeButton(node) +
+        '<button type="button" class="bar-pill count-pill" data-action="count-menu" data-id="' + id + '" aria-haspopup="menu" aria-label="生成数量 ' + variantsOf(node) + '×" title="一次生成几张">' + variantsOf(node) + '×</button>' +
+        (busy ? '<button type="button" class="send-pill running" data-action="cancel-gen" data-id="' + id + '" aria-label="取消生成">' + icon('stop') + '<span>取消</span></button>' :
+          '<button type="button" class="send-pill" data-action="generate" data-id="' + id + '" aria-label="生成">' + '<span class="send-mode">' + modeText() + '</span><span class="send-arrow">' + icon('arrowup') + '</span></button>') +
+      '</div>';
+  }
+
+  function renderBar() {
+    if (!state) return;
+    const node = selected?.kind === 'node' ? lookup(selected.id) : null;
+    const show = node?.type === 'generate';
+    promptBar.hidden = !show;
+    if (!show) {
+      details.innerHTML = '';
+      return;
+    }
+    setDetails(barHtml(node));
+    loadCardImages(details);
+    positionBar();
+  }
+
+  const renderDetails = renderBar;
+
+  // The bar hugs the selected node's bottom edge at its on-screen position and stays inside the canvas.
+  function positionBar() {
+    if (!state || promptBar.hidden) return;
+    const node = lookup(selected?.id);
+    if (!node) return;
+    const canvasW = canvas.clientWidth;
+    const barW = Math.max(280,Math.min(680,canvasW - 16));
+    promptBar.style.width = barW + 'px';
+    const {w,h} = dimensionsOf(node);
+    const {x,y,scale} = state.view;
+    const barH = promptBar.offsetHeight;
+    let left = (node.x + w/2)*scale + x - barW/2;
+    const minLeft = canvasW > 820 ? 72 : 8;
+    left = Math.max(minLeft,Math.min(canvasW - barW - 8,left));
+    let top = (node.y + h)*scale + y + 18;
+    top = Math.max(64,Math.min(visibleHeight() - barH - (narrow() ? 58 : 56),top));
+    promptBar.style.left = left + 'px';
+    promptBar.style.top = top + 'px';
+  }
+
+  function updateBanner() {
+    if (refPick) {
+      const generator = lookup(refPick.gen);
+      const count = generator ? referencesOf(generator).length : 0;
+      banner.innerHTML = '<span>' + (refPick.role ? '从画布选择风格图' : '从画布选择参考') + '</span><b>' + count + '/' + maxReferences + '</b><button type="button" data-action="exit-mode">完成</button>';
+      banner.hidden = false;
+    } else if (focusEdit) {
+      banner.innerHTML = '<span>焦点编辑：点选一张图片进行局部重绘</span><button type="button" data-action="exit-mode">退出</button>';
+      banner.hidden = false;
+    } else {
+      banner.hidden = true;
+      banner.innerHTML = '';
+    }
+    document.body.classList.toggle('is-picking',Boolean(refPick || focusEdit));
+  }
+
+  function enterMode(kind,generatorId,role=null) {
+    closePopover();
+    refPick = kind==='refs' ? {gen:generatorId,role} : null;
+    focusEdit = kind==='focus' ? {gen:generatorId} : null;
+    updateBanner();
+    renderBar();
+    canvas.focus({preventScroll:true});
+  }
+
+  function exitMode() {
+    if (!refPick && !focusEdit) return;
+    refPick = null;
+    focusEdit = null;
+    updateBanner();
+    renderBar();
+  }
+
+  // Clicking a node in reference-picking mode wires it into the generator without changing the selection.
+  function pickReference(node) {
+    const generator = lookup(refPick?.gen);
+    if (!generator) return exitMode();
+    if (node.id===generator.id) return toast('不能引用节点自己');
+    if (state.edges.some((edge) => edge.source===node.id && edge.target===generator.id)) return toast('「' + node.name + '」已经是参考');
+    if (referencesOf(generator).length>=maxReferences) return toast('最多引用 ' + maxReferences + ' 个参考');
+    if (!G.canConnect(state,node.id,generator.id)) return toast('「' + node.name + '」不能作为参考');
+    const role = refPick.role || undefined;
+    step(() => G.connect(state,node.id,generator.id,role));
+    renderGraph();
+    renderBar();
+    updateBanner();
+    toast('已添加参考「' + node.name + '」');
+  }
+
+  function setSelection(kind,id) {
+    selected = id ? {kind,id} : null;
+    if (editingNote && editingNote!==selected?.id) editingNote = null;
+    closePopover();
+    renderGraph();
+    renderBar();
+  }
+
+  function closePopover() {
+    const previous = currentMenu;
+    currentMenu = null;
+    popover.hidden = true;
+    if (previous?.kind === 'edge' && state) drawEdges();
+  }
+
+  // U5: Esc closes the menu and hands focus back to whatever opened it.
+  function dismissMenu() {
+    const anchor = currentMenu?.anchor;
+    closePopover();
+    if (anchor?.isConnected) anchor.focus({preventScroll:true});
+    else if (!typing(document.activeElement)) canvas.focus({preventScroll:true});
+  }
+
+  function placeMenu(anchor, html, data) {
+    currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
+    popover.innerHTML = html;
+    popover.className = 'glass' + (data.className ? ' ' + data.className : '');
+    const dialogLike = ['params','camera','processing','search'].includes(data.kind);
+    popover.setAttribute('role',dialogLike ? 'dialog' : 'menu');
+    popover.setAttribute('aria-label',data.kind==='params' ? '比例与分辨率' : data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : '操作菜单');
+    popover.hidden = false;
+    const box = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
+    const width = popover.offsetWidth, height = popover.offsetHeight;
+    let left = data.side==='right' ? box.right + 10 : data.align==='right' ? box.right - width : box.left;
+    left = Math.max(8,Math.min(innerWidth - width - 8,left));
+    let y = data.side==='right' ? box.top : data.up ? box.top - height - 8 : box.bottom + 6;
+    if (!data.up && !data.side && y + height + 8 > innerHeight) y = box.top - height - 6;
+    if (data.up && y < 8) y = box.bottom + 6;
+    y = Math.max(8,Math.min(innerHeight - height - 8,y));
+    popover.style.left = left + 'px';
+    popover.style.top = y + 'px';
+    // The @-mention list belongs to the text field and must not take focus from it.
+    if (data.kind!=='mention') popover.querySelector('[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
+  }
+
+  popover.addEventListener('keydown',(event) => {
+    if (!currentMenu || currentMenu.kind==='mention') return;
+    const onInput = event.target instanceof HTMLInputElement;
+    const forward = event.key==='ArrowDown' || (!onInput && event.key==='ArrowRight') || (event.key==='Tab' && !event.shiftKey);
+    const backward = event.key==='ArrowUp' || (!onInput && event.key==='ArrowLeft') || (event.key==='Tab' && event.shiftKey);
+    const edge = !onInput && (event.key==='Home' || event.key==='End');
+    if (!forward && !backward && !edge) return;
+    if (onInput && event.key!=='Tab' && event.target.type==='range') return;
+    const items = [...popover.querySelectorAll('[role="menuitem"],input:not(:disabled)')];
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement);
+    const next = edge ? (event.key==='Home' ? 0 : items.length-1) :
+      forward ? (index+1)%items.length : (index<=0 ? items.length-1 : index-1);
+    event.preventDefault();
+    items[next].focus({preventScroll:true});
+  });
+
+  function menuItem(actionName,label,id='',value='',active=false,name='',extraClass='') {
+    return '<button type="button" role="menuitem" class="menu-item ' + extraClass + (actionName==='disconnect'||actionName==='delete'?' danger':'') +
+      '" data-action="' + actionName + '" data-id="' + esc(id) + '" data-value="' + esc(value) + '" aria-current="' + active + '">' +
+      (name?icon(name):'') + esc(label) + '</button>';
+  }
+
+  function openNewMenu(anchor) {
+    if (currentMenu?.kind==='new-node') return closePopover();
+    const row = (actionName,label,mark,hint='') => menuItem(actionName,label,'','',false,mark) .replace('</button>',hint ? '<small class="menu-hint">' + hint + '</small></button>' : '</button>');
+    placeMenu(anchor,'<div class="menu-title">上传</div>' + row('upload','上传','upload','图片 / PSD / 视频 / 文档') +
+      '<div class="menu-title">新增节点</div>' + row('new-text','文字','document') + row('new','图片生成','image') +
+      row('new-vision','图像识别','scan') + row('new-agent','Agent 节点','network') +
+      '<div class="menu-title">辅助工具</div>' + row('focus-edit-any','图片编辑器（局部重绘）','edit'),{kind:'new-node',side:'right'});
+  }
+
+  function openWireMenu(wire,event,point) {
+    const choices = G.wireChoices(state,wire.id,wire.direction);
+    if (!choices.length) return;
+    const menuPoint = {left:event.clientX,top:event.clientY,bottom:event.clientY};
+    const items = choices.map((type) => menuItem('wire-create',nodeMenuLabels[type],'',type,false,typeInfo[type][1])).join('');
+    const drop = {x:event.clientX,y:event.clientY,time:event.timeStamp};
+    placeMenu(menuPoint,'<div class="menu-title">连接到新节点</div>' + items,{kind:'wire-new',wire,point,drop,anchor:event.anchor});
+  }
+
+  // TapNow style port menu: the right ⊕ generates from this node, the left ⊕ adds an upstream.
+  function openPortMenu(portElement,event) {
+    const node = lookup(portElement.closest(nodeSelector)?.dataset.node);
+    if (!node) return;
+    const direction = portElement.dataset.port;
+    if (currentMenu?.kind==='port-menu' && currentMenu.wire.id===node.id && currentMenu.wire.direction===direction) return closePopover();
+    const choices = G.wireChoices(state,node.id,direction);
+    const {w,h} = dimensionsOf(node);
+    const world = {x:direction==='out' ? node.x+w+110 : node.x-110,y:node.y+h/2};
+    const out = {generate:['图片生成','image'],vision:['文字生成','scan'],text:['文字','document'],agent:['Agent 节点','network'],result:['生成结果','output']};
+    const inbound = {reference:['上传参考','upload'],text:['文字','document'],vision:['图像识别','scan'],agent:['Agent 节点','network'],generate:['图片生成','image']};
+    const labels = direction==='out' ? out : inbound;
+    const order = direction==='out' ? ['generate','vision','text','agent','result'] : ['reference','text','vision','agent','generate'];
+    const items = order.filter((type) => choices.includes(type)).map((type) =>
+      menuItem(direction==='in' && type==='reference' ? 'wire-upload' : 'wire-create',labels[type][0],'',type,false,labels[type][1])).join('');
+    if (!items) return toast(direction==='out' ? '结果完成后才能引用' : '此节点没有可添加的上游');
+    placeMenu(portElement,'<div class="menu-title">' + (direction==='out' ? '引用该节点生成' : '添加上游') + '</div>' + items,
+      {kind:'port-menu',wire:{id:node.id,direction},point:world,anchor:portElement,drop:event ? {x:event.clientX,y:event.clientY,time:event.timeStamp} : undefined,side:direction==='out' ? 'right' : undefined,align:direction==='in' ? 'right' : undefined});
+  }
+
+  function openEdgeMenu(id,anchor) {
+    const edge = state.edges.find((item) => item.id===id);
+    if (!edge) return;
+    const bounds = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
+    const wasOpen = currentMenu?.kind==='edge' && currentMenu.id===id;
+    setSelection('edge',id);
+    if (wasOpen) return closePopover();
+    const options = G.roles.includes(edge.role) ? '<div class="menu-title">参考用途</div>' +
+      G.roles.map((role) => menuItem('set-role',role,id,role,role===edge.role)).join('') : '<div class="menu-title">' + esc(edge.role) + '</div>';
+    placeMenu(bounds,options + '<div class="menu-sep"></div>' + menuItem('disconnect','断开连线',id,'',false,'unlink'),{kind:'edge',id});
+    drawEdges();
+  }
+
+  function openParams(anchor,node) {
+    if (currentMenu?.kind==='params' && currentMenu.id===node.id) return closePopover();
+    placeMenu(anchor,paramsHtml(node),{kind:'params',id:node.id,up:true,className:'params-wrap'});
+  }
+
+  function openRoleMenu(anchor,edgeId) {
+    const edge = state.edges.find((item) => item.id===edgeId);
+    if (!edge) return;
+    if (currentMenu?.kind==='edge' && currentMenu.id===edgeId) return closePopover();
+    const roles = G.roles.filter((role) => referenceRoles.includes(role) || role===edge.role);
+    placeMenu(anchor,'<div class="menu-title">参考用途</div>' + roles.map((role) => menuItem('set-role',role,edgeId,role,role===edge.role)).join(''),{kind:'edge',id:edgeId,up:true});
+  }
+
+  function openStyleMenu(anchor,node) {
+    if (currentMenu?.kind==='style' && currentMenu.id===node.id) return closePopover();
+    placeMenu(anchor,'<div class="menu-title">风格参考图</div>' +
+      menuItem('style-canvas','从画布选择',node.id,'',false,'focus') +
+      menuItem('style-library','从素材库选择',node.id,'',false,'library') +
+      menuItem('style-upload','上传图片',node.id,'',false,'upload'),{kind:'style',id:node.id,up:true});
+  }
+
+  function openCountMenu(anchor,node) {
+    if (currentMenu?.kind==='count' && currentMenu.id===node.id) return closePopover();
+    placeMenu(anchor,'<div class="menu-title">一次生成几张</div><div class="menu-seg count-seg">' +
+      [1,2,3,4].map((n) => menuItem('set-variants',n + '×',node.id,String(n),n===variantsOf(node))).join('') + '</div>',{kind:'count',id:node.id,up:true,align:'right'});
+  }
+
+  function openCameraMenu(anchor,node) {
+    if (currentMenu?.kind==='camera' && currentMenu.id===node.id) return closePopover();
+    placeMenu(anchor,cameraHtml(node),{kind:'camera',id:node.id,up:true,className:'camera-wrap'});
+  }
+
+  function openColorMenu(anchor,node) {
+    if (currentMenu?.kind==='color' && currentMenu.id===node.id) return closePopover();
+    const swatches = [['默认',''],...pins].map(([name,color]) => '<button type="button" role="menuitem" class="swatch' + (color ? '' : ' none') + '" style="--pin:' + (color || 'transparent') + '" data-action="set-color" data-id="' + esc(node.id) +
+      '" data-value="' + color + '" aria-label="' + name + '" aria-current="' + ((node.color || '')===color) + '"></button>').join('');
+    placeMenu(anchor,'<div class="menu-title">文字卡片颜色</div><div class="swatch-row">' + swatches + '</div>',{kind:'color',id:node.id});
+  }
+
+  function openNodeMenu(node,point) {
+    const id = node.id;
+    const image = canSeeImage(node);
+    const kbd = (text) => '<small class="menu-hint">' + text + '</small>';
+    const row = (actionName,label,mark,hint='',extra='') => menuItem(actionName,label,id,'',false,mark,extra).replace('</button>',(hint ? kbd(hint) : '') + '</button>');
+    const markItem = (value,label) => menuItem('node-mark',node.mark===value ? '取消' + label : label,id,node.mark===value ? '' : value,false,value==='ok' ? 'check' : 'close');
+    const textTools = node.type==='text' ? '<div class="menu-sep"></div>' +
+      row('anchor-document',node.document ? '更换文档' : '导入文档','document') +
+      (node.document?.text && node.text!==node.document.text ? row('insert-document','插入文档正文','plus') : '') +
+      (node.document ? row('detach-document','取消锚定文档','unlink') : '') +
+      (node.document?.blob instanceof Blob ? row('download-document','下载原文档','download') : '') : '';
+    const kindTools = (node.type==='vision' ? row('describe-image','识别图像','scan') : '') +
+      (node.type==='agent' ? row('edit-agent','编辑 Agent 指令','edit') + row('run-agent','运行 Agent','spark') : '') +
+      (image ? row('new-vision-from','连接图像识别','scan') : '');
+    const html = '<div class="menu-title">' + esc(referenceName(node)) + '</div>' +
+      (image && hasFn(R.library,'add') ? row('library-save','存到素材库','library') : '') +
+      markItem('ok','标为 OK') + markItem('ng','标为 NG') + '<div class="menu-sep"></div>' +
+      row('node-copy','复制','copy','⌘C') +
+      menuItem('node-paste','粘贴',id,'',false,'paste','') .replace('</button>',kbd('⌘V') + '</button>').replace('class="menu-item ','class="menu-item ' + (nodeClip ? '' : 'is-disabled ')) +
+      row('duplicate','副本','copy') + row('delete','删除','trash','⌫') +
+      (image ? row('copy-image','复制图片到剪贴板','image') : '') +
+      kindTools + textTools + '<div class="menu-sep"></div>' + row('rename','重命名','edit');
+    placeMenu({left:point.x,top:point.y,bottom:point.y},html,{kind:'node-menu',id,world:worldPoint(localPoint(point.x,point.y))});
+  }
+
+  function openCanvasMenu(point) {
+    const world = worldPoint(localPoint(point.x,point.y));
+    const kbd = (text) => '<small class="menu-hint">' + text + '</small>';
+    const row = (actionName,label,mark,hint='',disabled=false) => menuItem(actionName,label,'','',false,mark,disabled?'is-disabled':'').replace('</button>',(hint ? kbd(hint) : '') + '</button>');
+    placeMenu({left:point.x,top:point.y,bottom:point.y},
+      row('upload','上传','upload') + '<div class="menu-sep"></div><div class="menu-title">新增节点</div>' +
+      row('new','图片生成','image') + row('new-text','文字','document') + row('new-vision','图像识别','scan') + row('new-agent','Agent 节点','network') + '<div class="menu-sep"></div>' +
+      row('undo','撤销','undo','⌘Z',!history.canUndo) + row('redo','重做','redo','⇧⌘Z',!history.canRedo) + row('node-paste','粘贴','paste','⌘V',!nodeClip),
+      {kind:'canvas-menu',world});
+  }
+
+  function openCanvasNameMenu(anchor) {
+    if (currentMenu?.kind==='canvas-name') return closePopover();
+    placeMenu(anchor,'<div class="menu-title">画布</div>' + menuItem('canvas-rename','重命名画布','','',false,'edit') +
+      menuItem('canvas-new','新建画布（清空当前内容）','','',false,'plus') + menuItem('draft-import','导入草稿','','',false,'upload') +
+      menuItem('draft-export','导出草稿','','',false,'download'),{kind:'canvas-name'});
+  }
+
+  function openMoreMenu(anchor) {
+    if (currentMenu?.kind==='more') return closePopover();
+    placeMenu(anchor,menuItem('panel-history','历史生成','','',false,'history') + menuItem('settings','生成方式与端点','','',false,'bolt') +
+      menuItem('help','操作说明','','',false,'help'),{kind:'more',align:'right'});
+  }
+
+  function openShareMenu(anchor) {
+    if (currentMenu?.kind==='share') return closePopover();
+    placeMenu(anchor,menuItem('export-handoff','导出交接 JSON','','',false,'download') + menuItem('copy-handoff','复制交接指令','','',false,'copy') +
+      menuItem('download-all','下载全部结果','','',false,'image'),{kind:'share',align:'right'});
+  }
+
+  function searchResults(term) {
+    const needle = term.trim().toLowerCase();
+    const hits = state.nodes.filter((node) => !needle || [node.name,node.fields?.subject,node.text,node.instruction].some((value) => String(value || '').toLowerCase().includes(needle))).slice(0,30);
+    return hits.length ? hits.map((node) => menuItem('goto-node',node.name,node.id,'',false,typeInfo[node.type][1])).join('') : '<p class="item-note search-empty">没有匹配的节点</p>';
+  }
+
+  function openSearch(anchor) {
+    if (currentMenu?.kind==='search') return closePopover();
+    placeMenu(anchor,'<div class="search-pop"><input id="node-search" class="form-input" placeholder="按名称、提示词或文字搜索节点" autocomplete="off"><div id="search-results" class="search-results">' + searchResults('') + '</div></div>',
+      {kind:'search',align:'right',className:'search-wrap'});
+  }
+
+  function showDialog(title,content,kind='') {
+    closePopover();
+    closeVideoPreview();
+    repaintEditor = null;
+    dialog.className = kind;
+    $('#dialog-content').innerHTML = '<header class="dialog-head"><strong>' + esc(title) + '</strong>' +
+      iconButton('close','close-dialog','关闭') + '</header><div class="dialog-body">' + content + '</div>';
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function openSettings() {
+    const defaultMode = localGenerationEndpoint ? '留空时通过本机 Magpie 调用 Codex 的生图模型，结果会直接显示在画布上。' :
+      '留空时可导出生成指令并载入结果图。在本机预览中打开画布即可使用 Codex 生图。';
+    showDialog('生成方式','<p>' + defaultMode + '</p>' +
+      '<form id="endpoint-form" class="field"><span>自定义生图端点 URL（可选）</span><input type="url" id="endpoint" class="form-input" placeholder="http://127.0.0.1:8180/generate" value="' +
+      esc(endpoint) + '"><button class="button generate-button" type="submit">保存设置</button></form>' +
+      '<p>端点接受 JSON POST，返回图片、imageDataUrl 或 imageUrl。跨域端点需允许当前预览来源。</p>');
+  }
+
+  function openHelp() {
+    showDialog('操作说明','<ul class="help-list"><li>中键拖动或按住空格拖动平移画布；滚轮、左下角滑条与小地图均可缩放导航。</li>' +
+      '<li>可拖入或上传图片、PSD 和视频，也可用 ⌘ / Ctrl + V 粘贴素材。左侧 ⊕ 菜单里还有上传入口。</li>' +
+      '<li>选中节点，悬停出现左右 ⊕：右侧 ⊕ 用「引用该节点生成」，左侧 ⊕ 添加上游（上传参考、文字）。也可以直接从 ⊕ 拖出连线。</li>' +
+      '<li>选中图片生成节点后，提示词栏会贴在它下方：左上 ✦ 进入焦点编辑（点一张图做局部重绘），⊕ 从画布点选参考，缩略图可悬停预览、点击改用途、× 断开。</li>' +
+      '<li>提示词栏底部可设置比例和分辨率、输出格式、风格参考图、摄影机控制和一次生成张数。数量大于 1 时发送前会确认一次。</li>' +
+      '<li>双击图片查看大图；预览或节点工具条里可以进入「局部重绘」「识别文字」。双击文字节点开始编辑。</li>' +
+      '<li>右键节点可标为 OK / NG、复制粘贴、存到素材库；右键画布可上传、新增节点、撤销重做。</li>' +
+      '<li>右侧 Agent 面板可读取画布并给出建议卡片，点「应用」才会改动画布，且永远不会自动生图。</li>' +
+      '<li>离线编排时，点发送会弹出交接面板，可复制指令或导出含参考图的 JSON。</li></ul>');
+  }
+
+  function openImage(node) {
+    if (!canSeeImage(node)) return fileForNode(node);
+    if (hasVideo(node)) return openVideoPreview(node);
+    const format = node.svgSource ? 'SVG' : transparencyTitles[node.transparency] || '';
+    const meta = format ? format + ' · ' : node.media?.kind === 'document' ? node.media.format + ' 合成图 · ' :
+      (node.media?.kind === 'video' ? '已保存参考帧 · ' : '');
+    const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':'下载图片',node.id) : '';
+    const repaint = canRepaint(node) ? button('edit','repaint-open','局部重绘',node.id) : '';
+    showDialog(referenceName(node),'<img class="dialog-image" data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '"><p>' +
+      esc(meta + shownSize(node.width,node.height)) + '</p>' + (download || repaint ? '<div class="inline-actions">' + repaint + download + '</div>':''),'preview');
+    if (node.svgSource) $('.dialog-image',dialog).src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(node.svgSource);
+    loadCardImages(dialog,true);
+  }
+
+  function openRepaint(node) {
+    if (!canRepaint(node)) return;
+    if (!localGenerationEndpoint) return toast('请在本机预览中使用局部重绘');
+    const id = esc(node.id);
+    showDialog('局部重绘 · ' + node.name,
+      '<div class="inline-actions repaint-tools">' +
+      '<button type="button" class="button" data-action="repaint-mode" data-value="brush" aria-pressed="true">画笔</button>' +
+      '<button type="button" class="button" data-action="repaint-mode" data-value="rectangle" aria-pressed="false">框选</button>' +
+      '<label class="repaint-size"><span>笔刷大小</span><input type="range" aria-label="笔刷大小" data-repaint-size min="8" max="120" value="36"></label>' +
+      button(null,'repaint-clear','清空选区') + '</div>' +
+      '<div class="repaint-stage" style="--paint-ratio:' + node.width/node.height + '">' +
+      '<img data-image-node="' + id + '" alt="' + esc(node.name) + '" draggable="false">' +
+      '<canvas class="repaint-overlay" aria-label="涂抹或框选需要修改的区域"></canvas><span class="repaint-rectangle" hidden></span></div>' +
+      '<label class="field"><span>重绘指令</span><textarea class="note-editor repaint-instruction" data-repaint-prompt ' +
+      'maxlength="4000" placeholder="描述选区内需要修改的内容"></textarea></label>' +
+      '<div class="inline-actions"><button type="button" class="button generate-button" data-action="repaint-submit" disabled>' +
+      icon('spark') + '重绘选区</button></div>', 'repaint');
+    const editor = CanvasRepaint.mount($('.repaint-overlay',dialog),$('.repaint-rectangle',dialog),node.width,node.height,(selectedArea) => {
+      const submit = $('[data-action="repaint-submit"]',dialog);
+      if (submit) submit.disabled = !selectedArea;
+    });
+    repaintEditor = {node,editor};
+    loadCardImages(dialog);
+  }
+
+  function setRepaintMode(mode) {
+    if (!repaintEditor) return;
+    repaintEditor.editor.setMode(mode);
+    for (const control of dialog.querySelectorAll('[data-action="repaint-mode"]')) {
+      control.setAttribute('aria-pressed',String(control.dataset.value===mode));
+    }
+    $('[data-repaint-size]',dialog).disabled = mode!=='brush';
+  }
+
+  function submitRepaint() {
+    if (!repaintEditor) return;
+    const promptField = $('[data-repaint-prompt]',dialog);
+    const prompt = promptField.value.trim();
+    if (!prompt) {
+      promptField.focus();
+      return toast('请输入重绘指令');
+    }
+    const {node,editor} = repaintEditor;
+    const mask = editor.dataUrl();
+    if (!mask) return toast('请先涂抹或框选需要重绘的区域');
+    const result = step(() => G.makeRepaintResult(state,node.id,{prompt,source:{dataUrl:node.dataUrl},mask:{dataUrl:mask}}));
+    dialog.close();
+    return runRepaint(result);
+  }
+
+  async function runRepaint(result) {
+    if (!result?.repaint || repaintRuns.has(result.id)) return;
+    const controller = new AbortController();
+    repaintRuns.set(result.id,controller);
+    result.status = 'running';
+    result.error = '';
+    setSelection('node',result.id);
+    reveal(result);
+    persist();
+    let finished = false;
+    try {
+      const image = await R.repaintImage({...result.repaint,processing:{denoise:true}},{signal:controller.signal});
+      if (lookup(result.id)!==result || controller.signal.aborted) return;
+      Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',repaint:null});
+      finished = true;
+      toast('局部重绘完成，结果已连回原图');
+    } catch (error) {
+      if (lookup(result.id)!==result) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason!==userCancel) return;
+        result.status = 'error';
+        result.error = '已取消重绘，可以重试。';
+        return;
+      }
+      result.status = 'error';
+      result.error = error.message || '局部重绘失败，请重试';
+      report(error);
+    } finally {
+      if (repaintRuns.get(result.id)===controller) repaintRuns.delete(result.id);
+      renderGraph();
+      if (selected?.id===result.id) renderDetails();
+      if (finished) persistNow();
+      else persist();
+    }
+  }
+
+  function downloadResult(node) {
+    if (!['result','reference'].includes(node?.type) || !canSeeImage(node)) return;
+    const imageType = /^data:image\/([a-z0-9.+-]+);/iu.exec(node.dataUrl)?.[1] || 'png';
+    const extension = node.svgSource ? 'svg' : imageType==='jpeg' ? 'jpg' : imageType;
+    const name = node.name.replace(/[\\/:*?"<>|\x00-\x1f]/gu,'-').trim() || '结果';
+    const link = document.createElement('a');
+    const svgUrl = node.svgSource && URL.createObjectURL(new Blob([node.svgSource],{type:'image/svg+xml'}));
+    link.href = svgUrl || node.dataUrl;
+    link.download = name + '.' + extension;
+    document.body.append(link);
+    try { link.click(); }
+    finally {
+      link.remove();
+      if (svgUrl) setTimeout(() => URL.revokeObjectURL(svgUrl),30_000);
+    }
+  }
+
+  function closeVideoPreview() {
+    if (!videoPreview) return;
+    const {video,url} = videoPreview;
+    videoPreview = null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    URL.revokeObjectURL(url);
+  }
+
+  function openVideoPreview(node) {
+    showDialog(referenceName(node),'<video class="dialog-image dialog-video" controls playsinline preload="auto" aria-label="原视频"></video>' +
+      '<label class="frame-controls"><span>视频位置</span><input type="range" min="0" max="0" step="0.01" value="0" disabled><output></output></label>' +
+      '<div class="inline-actions"><button class="button generate-button" type="button" data-action="capture-video" data-id="' + esc(node.id) +
+      '" disabled>' + icon('image') + '用当前帧作为参考</button></div>', 'preview');
+    const video = $('.dialog-video',dialog);
+    const url = URL.createObjectURL(node.media.blob);
+    const slider = $('.frame-controls input',dialog);
+    const time = $('.frame-controls output',dialog);
+    const capture = $('[data-action="capture-video"]',dialog);
+    videoPreview = {video,url,nodeId:node.id};
+    function refresh() {
+      slider.value = video.currentTime;
+      time.textContent = video.currentTime.toFixed(2) + ' 秒 / ' + CanvasMedia.durationText(video.duration);
+      capture.disabled = video.readyState < 2 || video.seeking;
+    }
+    video.addEventListener('loadedmetadata',() => {
+      if (Number.isFinite(video.duration) && video.duration > 0) {
+        slider.max = Math.max(0,video.duration - .01);
+        slider.disabled = false;
+        if (node.media.time > 0) video.currentTime = Math.min(node.media.time,Number(slider.max));
+      }
+      refresh();
+    });
+    for (const event of ['loadeddata','timeupdate','seeking','seeked','pause']) video.addEventListener(event,refresh);
+    video.addEventListener('error',() => { if (videoPreview?.video === video) toast('无法播放此视频，已保存的参考帧仍可使用'); });
+    slider.addEventListener('input',() => {
+      video.pause();
+      video.currentTime = Number(slider.value);
+    });
+    video.src = url;
+  }
+
+  function applyVideoFrame(node) {
+    if (videoPreview?.nodeId !== node?.id) return;
+    const {video} = videoPreview;
+    video.pause();
+    const frame = CanvasMedia.captureVideoFrame(video);
+    const {time,...image} = frame;
+    checkpoint();
+    Object.assign(node,image);
+    node.media.time = time;
+    dialog.close();
+    renderGraph();
+    renderDetails();
+    persist();
+    toast('已更新视频参考帧');
+  }
+
+  dialog.addEventListener('close',() => {
+    if (!dialog.open) {
+      answerGeneration(false);
+      closeVideoPreview();
+      repaintEditor = null;
+      if ([...jobsInFlight.values()].some((job) => job.offline)) releaseOfflineJobs();
+    }
+  });
+
+  dialog.addEventListener('input',(event) => {
+    if (event.target.hasAttribute('data-repaint-size')) repaintEditor?.editor.setSize(Number(event.target.value));
+  });
+
+  function showJob(job,result) {
+    dialogJob = job;
+    const hint = result && result.status==='waiting' && !generationTarget() ? '<p>可将交接指令交给生图工具，再将结果载入此节点。</p>' :
+      '<p>导出的 JSON 包含完整结构化指令、绑定清单与内嵌参考图。</p>';
+    const bindings = [job.references.length ? job.references.length + ' 张参考图' : '', job.textReferences?.length ? job.textReferences.length + ' 个文本节点' : ''].filter(Boolean);
+    const inputs = bindings.length ? '<p>已绑定 ' + bindings.join('、') + '。</p>' : '';
+    showDialog('生成交接',hint + '<pre>' + esc(job.prompt) + '</pre>' + inputs +
+      '<div class="inline-actions">' + button('copy','copy-job','复制指令') + button('download','export-job','导出交接 JSON') +
+      (result && result.status!=='running'?button('upload','fill','载入结果图片',result.id):'') + '</div>');
+  }
+
+  function reveal(node,always=false) {
+    const {x,y,scale} = state.view;
+    const {w,h} = dimensionsOf(node);
+    const left = node.x*scale+x, top = node.y*scale+y;
+    if (always || left < 84 || top < 76 || left+w*scale>canvas.clientWidth-20 || top+h*scale>visibleHeight()-90) {
+      centerAt({x:node.x+w/2,y:node.y+h/2});
+      persist();
+    }
+  }
+
+  function fileForNode(node) {
+    if (!node || node.status==='running') return;
+    if (dialog.open) dialog.close();
+    fileTarget = {id:node.id};
+    fileInput.accept = referenceFileTypes;
+    fileInput.multiple = false;
+    fileInput.click();
+  }
+
+  // `connect` wires every imported picture into an existing node as it arrives.
+  function chooseImage(point = center(),connect = null) {
+    fileTarget = {point,connect};
+    fileInput.accept = referenceFileTypes + ',' + documentInput.accept;
+    fileInput.multiple = true;
+    fileInput.click();
+  }
+
+  async function importReferences(files,target={point:center()}) {
+    if (!files.length) return;
+    toast('正在读取素材…');
+    const loaded = await Promise.allSettled([...files].map(async (file) => {
+      if (target.point && isTextDocument(file)) return { document:await R.readDocument(file),name:file.name };
+      return R.readReference(file);
+    }));
+    const images = loaded.filter((record) => record.status==='fulfilled').map((record) => record.value);
+    let chosen;
+    if (target.id && images.length) {
+      const node = lookup(target.id);
+      if (!node || node.status==='running') return;
+      checkpoint();
+      const {dataUrl,width,height,media=null} = images[0];
+      Object.assign(node,{dataUrl,width,height,media,status:'ready',error:'',example:false});
+      if (node.type==='result') { node.svgSource = ''; node.repaint = null; node.transparency = ''; }
+      chosen = node;
+    } else if (target.point && images.length) {
+      checkpoint();
+      const anchor = target.connect && lookup(target.connect.id);
+      // Pictures that feed a node are stacked to its left.
+      let x = anchor ? anchor.x - cardSize - 110 : target.point.x;
+      let y = anchor ? anchor.y : target.point.y;
+      if (anchor) {
+        const taken = state.edges.filter((edge) => edge.target===anchor.id).length;
+        y += taken * (cardSize + 40);
+      }
+      let connected = 0;
+      images.forEach((image) => {
+        const data = {...image,name:image.name.replace(/\.[^.]+$/,'').trim() || '参考素材',x,y};
+        chosen = image.document ? G.addNode(state,'text',{...data,text:image.document.text}) : G.addNode(state,'reference',data);
+        if (anchor) {
+          try { G.connect(state,chosen.id,anchor.id,target.connect.role); connected++; }
+          catch (error) { report(error); }
+        }
+        y += cardSize + 40;
+      });
+      if (anchor && connected) toast('已导入并连接 ' + connected + ' 个参考');
+    }
+    if (chosen) {
+      setSelection('node',target.connect && lookup(target.connect.id) ? target.connect.id : chosen.id);
+      persistNow();
+      if (!(target.connect && lookup(target.connect.id))) toast(target.id?'素材已载入':'已导入 ' + images.length + ' 个参考素材');
+    }
+    const invalid = loaded.find((record) => record.status==='rejected');
+    if (invalid) report(invalid.reason);
+  }
+
+  function isTextDocument(file) {
+    return /\.(?:txt|md|markdown|pdf|docx)$/iu.test(file?.name || '') || /^(?:text\/(?:plain|markdown)|application\/(?:pdf|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))$/iu.test(file?.type || '');
+  }
+
+  // F6: renderDetails patches the panel in place while a field has focus, so the editor survives.
+  function refreshNote(node) {
+    renderGraph();
+    if (selected?.id === node.id) renderDetails();
+  }
+
+  async function anchorDocument(node,file) {
+    const attachment = await R.readDocument(file);
+    if (lookup(node.id) !== node) return;
+    checkpoint();
+    if (!node.text.trim() || node.text === node.document?.text) node.text = attachment.text;
+    node.document = attachment;
+    refreshNote(node);
+    persistNow();
+    toast('已锚定 ' + attachment.name);
+  }
+
+  function chooseDocument(node) {
+    documentTarget = node.id;
+    documentInput.click();
+  }
+
+  function downloadDocument(node) {
+    const doc = node.document;
+    if (!(doc?.blob instanceof Blob)) return toast('请重新锚定原文档');
+    const url = URL.createObjectURL(doc.blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = doc.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
+  }
+
+  function appendNoteText(node,text) {
+    const content = text.trim();
+    if (!content || node.text.includes(content)) return;
+    node.text = [node.text.trimEnd(),content].filter(Boolean).join('\n\n');
+  }
+
+  async function recognizeNote(node) {
+    if (recognizingNodes.has(node.id)) return;
+    const sources = G.ocrSources(state,node.id);
+    if (!sources.length) return toast('请先将已载入的图片连到文本节点');
+    recognizingNodes.add(node.id);
+    refreshNote(node);
+    const recognized = [];
+    const errors = [];
+    try {
+      for (const source of sources) {
+        if (lookup(node.id) !== node) return;
+        try {
+          const text = (await R.recognizeText(source.dataUrl)).trim();
+          if (text) recognized.push({source,text});
+        } catch (error) { errors.push(error); }
+      }
+      if (lookup(node.id) !== node) return;
+      const current = new Map(G.ocrSources(state,node.id).map((source) => [source.id,source.dataUrl]));
+      const results = recognized.filter(({source}) => current.get(source.id) === source.dataUrl);
+      if (results.length) checkpoint();
+      for (const {source,text} of results) appendNoteText(node,sources.length > 1 ? source.name + '\n' + text : text);
+      if (results.length) {
+        persist();
+        toast(errors.length ? '已识别部分图片，' + errors.length + ' 张读取失败' : '已识别图片文字');
+      } else if (errors.length) report(errors[0]);
+      else toast('未从当前连入的图片找到可识别的文字');
+    } finally {
+      recognizingNodes.delete(node.id);
+      if (lookup(node.id) === node) refreshNote(node);
+    }
+  }
+
+  async function describeNode(node) {
+    if (node?.type!=='vision' || visionRuns.has(node.id)) return;
+    const sources = G.visionSources(state,node.id);
+    if (!sources.length) return toast('请先连入参考图或已完成的结果图');
+    const controller = new AbortController();
+    const { signal } = controller;
+    visionRuns.set(node.id,controller);
+    node.status = 'running';
+    node.error = '';
+    renderGraph();
+    if (selected?.id===node.id) renderDetails();
+    let destination;
+    try {
+      const descriptions = [];
+      for (const source of sources) {
+        descriptions.push(await R.describeImage(source.dataUrl,{signal}));
+        if (signal.aborted || lookup(node.id)!==node) return;
+        const current = G.visionSources(state,node.id);
+        if (current.length!==sources.length || current.some((item,index) =>
+          item.id!==sources[index].id || item.dataUrl!==sources[index].dataUrl)) {
+          throw new Error('连入的图片已变化，请重新识别。');
+        }
+      }
+      node.text = descriptions.map((description,index) => descriptions.length===1 ? description :
+        '@' + lookup(sources[index].id).name + '\n' + description).join('\n\n');
+      node.status = 'ready';
+      destination = step(() => G.ensureVisionText(state,node.id));
+      toast('已将识别描述锚定到文本节点');
+    } catch (error) {
+      if (signal.aborted || lookup(node.id)!==node) return;
+      node.status = 'error';
+      node.error = error.message || '图像识别失败，请重试。';
+      report(error);
+    } finally {
+      visionRuns.delete(node.id);
+      if (lookup(node.id)===node) {
+        if (destination && selected?.id===node.id) {
+          setSelection('node',destination.id);
+          reveal(destination);
+        } else {
+          renderGraph();
+          if (selected?.id===node.id) renderDetails();
+          else refreshSelectedAnchors();
+        }
+        if (node.status==='ready') persistNow();
+        else persist();
+      }
+    }
+  }
+
+  // Anchors from connected recognition / Agent outputs refresh inside an open text editor.
+  function refreshSelectedAnchors() {
+    const node = lookup($('[data-note-id]',dialog)?.dataset.noteId);
+    const anchors = $('#vision-anchors',dialog);
+    if (dialog.open && node?.type==='text' && anchors) anchors.innerHTML = visionAnchors(node);
+  }
+
+  function openAgentDialog(node) {
+    showDialog('Agent · ' + node.name,'<label class="field"><span>Agent 指令</span><textarea class="note-editor" data-agent-id="' + esc(node.id) +
+      '" placeholder="输入要 Codex 处理的任务">\n' + esc(node.instruction) + '</textarea></label>' +
+      '<div class="agent-picker" id="agent-picker">' + agentPicker(node) + '</div>' +
+      (node.error ? '<p class="item-note">' + esc(node.error) + '</p>' : '') +
+      (node.text ? '<label class="field"><span>Agent 输出</span><textarea aria-label="Agent 输出" class="note-editor" readonly>\n' + esc(node.text) + '</textarea></label>' : '') +
+      '<div class="inline-actions">' + agentButton(node) + '</div>');
+    loadAgentCatalog();
+  }
+
+  // Full-screen editing of a text node.
+  function openNoteDialog(node) {
+    const doc = node.document;
+    showDialog(node.name,'<label class="field"><span>文本内容</span><textarea class="note-editor big" data-note-id="' + esc(node.id) +
+      '" placeholder="可编辑文字或整理识别结果">\n' + esc(node.text) + '</textarea></label>' +
+      '<div id="vision-anchors">' + visionAnchors(node) + '</div>' +
+      (doc ? '<div class="note-attachment" title="' + esc(doc.name) + '">' + icon('document') + '<span>' + esc(doc.name) + '</span></div>' : '') +
+      '<div class="inline-actions note-actions">' + recognizeButton(node) + button('link','anchor-document',doc?'更换文档':'导入文档',node.id,'subtle') +
+        (doc?.text && node.text !== doc.text ? button('plus','insert-document','插入正文',node.id,'subtle') : '') + '</div>','note');
+  }
+
+  function startNoteEdit(node) {
+    if (!node || node.type!=='text' || editingNote===node.id) return;
+    selected = {kind:'node',id:node.id};
+    editingNote = node.id;
+    closePopover();
+    renderGraph();
+    renderBar();
+  }
+
+  function endNoteEdit() {
+    if (!editingNote) return;
+    editingNote = null;
+    history.seal();
+    renderGraph();
+  }
+
+  async function runCanvasAgent(node) {
+    if (node?.type!=='agent' || agentRuns.has(node.id)) return;
+    if (!node.instruction.trim()) {
+      openAgentDialog(node);
+      return toast('请先输入 Agent 指令');
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    const inputs = G.agentInputs(state,node.id);
+    const job = {instruction:node.instruction,model:node.agentModel,effort:node.agentEffort,...inputs};
+    agentRuns.set(node.id,controller);
+    node.status = 'running';
+    node.error = '';
+    refreshNote(node);
+    try {
+      const text = await R.runAgent(job,{signal});
+      if (signal.aborted || lookup(node.id)!==node) return;
+      node.text = text;
+      node.status = 'ready';
+      toast('Agent 已返回文本');
+    } catch (error) {
+      if (signal.aborted || lookup(node.id)!==node) return;
+      node.status = 'error';
+      node.error = error.message || 'Agent 运行失败，请重试。';
+      report(error);
+    } finally {
+      agentRuns.delete(node.id);
+      if (lookup(node.id)===node) {
+        refreshNote(node);
+        if (node.status==='ready') persistNow();
+        else persist();
+      }
+    }
+  }
+
+  function rename(node) {
+    showDialog('重命名节点','<form id="name-form" data-id="' + esc(node.id) + '" class="field"><span>节点名称</span><input id="node-name" class="form-input" maxlength="72" required value="' +
+      esc(node.name) + '"><button type="submit" class="button generate-button">保存名称</button></form>');
+    $('#node-name').select();
+  }
+
+  // F11: the local generator calls a paid model, so the first generation in a tab session is confirmed.
+  const generationConfirmKey = 'canvas-local-generation-confirmed';
+  let generationConfirm = null;
+  const sessionFlag = (write) => {
+    try {
+      if (write) sessionStorage.setItem(generationConfirmKey,'1');
+      return sessionStorage.getItem(generationConfirmKey)==='1';
+    } catch { return false; }
+  };
+
+  const needsGenerationConfirm = () => !endpoint && Boolean(localGenerationEndpoint) && !sessionFlag(false);
+
+  // More than one picture per send is always confirmed once; a single one only on the first local run of the session.
+  function confirmGeneration(count=1) {
+    if (generationConfirm) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const text = count>1 ?
+        '<p>将依次请求 <strong>' + count + '</strong> 次，生成 ' + count + ' 张图片，每张单独计费。</p>' :
+        '<p>将调用本机生图模型，可能消耗积分。</p><label class="processing-toggle"><input type="checkbox" id="confirm-remember"><span>本次会话不再提示</span></label>';
+      showDialog(count>1 ? '确认批量生成' : '确认生成',text +
+        '<div class="inline-actions"><button type="button" class="button generate-button" data-action="confirm-generate">' + icon('spark') + '继续生成</button>' +
+        button(null,'close-dialog','取消') + '</div>');
+      generationConfirm = resolve;
+    });
+  }
+
+  function answerGeneration(accepted) {
+    const resolve = generationConfirm;
+    if (!resolve) return;
+    generationConfirm = null;
+    if (accepted && $('#confirm-remember')?.checked) sessionFlag(true);
+    if (dialog.open) dialog.close();
+    resolve(accepted);
+  }
+
+  function recordHistory(result,job) {
+    if (!hasFn(R.history,'add') || !canSeeImage(result)) return;
+    try {
+      Promise.resolve(R.history.add({nodeId:result.id,name:result.name,dataUrl:result.dataUrl,prompt:String(job?.prompt || '').slice(0,600),createdAt:Date.now()})).then(() => {
+        if (panelKind==='history') loadPanelData();
+      }).catch(() => {});
+    } catch { /* history is best effort */ }
+  }
+
+  async function generate(node, retryResult) {
+    if (!node || jobsInFlight.has(node.id)) return;
+    const job = retryResult?.job ?? G.buildJob(state,node.id);
+    if (!job.references.length && !job.textReferences?.length && !Object.values(job.fields).some((value) => value.trim())) throw new Error('请先填写提示词或连接参考素材');
+    const count = retryResult ? 1 : variantsOf(node);
+    const confirmed = count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
+    if (!confirmed || lookup(node.id)!==node || jobsInFlight.has(node.id)) return;
+    const results = retryResult ? [retryResult] : step(() => Array.from({length:count},() => G.makeResult(state,node.id,job)));
+    const target = generationTarget();
+    const controller = new AbortController();
+    const resultIds = results.map((item) => item.id);
+    for (const item of results) { item.job = job; item.error = ''; }
+    if (!target) {
+      // K6: the hand-off dialog holds the in-flight slot, so a double click creates one set of results.
+      jobsInFlight.set(node.id,{controller,resultId:results[0].id,resultIds,offline:true});
+      for (const item of results) item.status = 'waiting';
+      setSelection('node',results[0].id);
+      reveal(results[0]);
+      persist();
+      showJob(job,results[0]);
+      if (!dialog.open) releaseOfflineJobs();
+      return;
+    }
+    jobsInFlight.set(node.id,{controller,resultId:results[0].id,resultIds});
+    for (const item of results) item.status = 'running';
+    setSelection('node',results[0].id);
+    reveal(results[0]);
+    persist();
+    let done = 0;
+    let lastError = null;
+    const apply = (result,image) => {
+      if (lookup(result.id)!==result) return;
+      Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,svgSource:G.normalizeSvgSource(image.svgSource),
+        transparency:image.transparency || '',media:null,status:'ready',error:''});
+      done++;
+      recordHistory(result,job);
+      renderGraph();
+      persistNow();
+    };
+    const fail = (result,error) => {
+      if (lookup(result.id)!==result || controller.signal.aborted) return;
+      result.status = 'error';
+      result.error = error?.message || String(error || '生成失败');
+      lastError = error;
+      renderGraph();
+    };
+    try {
+      if (results.length>1 && hasFn(R,'generateVariants')) {
+        await R.generateVariants(target,{...job,variants:results.length},{count:results.length,signal:controller.signal,onEach:(index,outcome) => {
+          const result = results[index];
+          if (!result) return;
+          if (outcome instanceof Error || (outcome && outcome.error && !outcome.dataUrl)) fail(result,outcome instanceof Error ? outcome : new Error(outcome.error));
+          else apply(result,outcome);
+        }});
+      } else {
+        for (const result of results) {
+          if (controller.signal.aborted) break;
+          try { apply(result,await R.execute(target,job,{signal:controller.signal})); }
+          catch (error) { fail(result,error); }
+        }
+      }
+      const failed = results.length - done;
+      if (!controller.signal.aborted) {
+        if (results.length===1 && done) {
+          const first = results[0];
+          toast(first.svgSource?'SVG 已生成并连接':first.transparency ? transparencyTitles[first.transparency] + ' 已生成' : '生成完成，结果图已连接');
+        } else if (results.length>1) toast('已生成 ' + done + '/' + results.length + ' 张' + (failed ? '，' + failed + ' 张失败' : ''));
+        else if (lastError) report(lastError);
+      }
+    } catch (error) {
+      for (const result of results) fail(result,error);
+      if (!controller.signal.aborted) report(error);
+    } finally {
+      for (const result of results) {
+        if (lookup(result.id)===result && result.status==='running' && controller.signal.aborted && controller.signal.reason===userCancel) {
+          result.status = 'error';
+          result.error = '已取消生成，可以重试。';
+        }
+      }
+      if (jobsInFlight.get(node.id)?.controller===controller) jobsInFlight.delete(node.id);
+      renderGraph();
+      renderBar();
+      if (done) persistNow();
+      else persist();
+    }
+  }
+
+  function releaseOfflineJobs() {
+    for (const [source,job] of jobsInFlight) if (job.offline) jobsInFlight.delete(source);
+    renderGraph();
+    renderBar();
+  }
+
+  // Cancels the whole batch a result belongs to (or a single repaint).
+  function cancelRun(node) {
+    if (!node) return;
+    let cancelled = false;
+    for (const job of jobsInFlight.values()) {
+      if (!jobCovers(job,node.id) || job.offline) continue;
+      job.controller.abort(userCancel);
+      cancelled = true;
+    }
+    const repaint = repaintRuns.get(node.id);
+    if (repaint) { repaint.abort(userCancel); cancelled = true; }
+    if (cancelled) toast('已取消生成');
+  }
+
+  function cancelGeneration(node) {
+    const job = jobsInFlight.get(node?.id);
+    if (!job || job.offline) return;
+    job.controller.abort(userCancel);
+    toast('已取消生成');
+  }
+
+  function removeNode(node) {
+    closePopover();
+    if (!node || !lookup(node.id)) return;
+    if (drag?.id===node.id) endPointer({pointerId:drag.pointer},true);
+    checkpoint();
+    visionRuns.get(node.id)?.abort();
+    agentRuns.get(node.id)?.abort();
+    repaintRuns.get(node.id)?.abort();
+    for (const [source,job] of jobsInFlight) {
+      if (source!==node.id && !jobCovers(job,node.id)) continue;
+      job.controller.abort();
+      for (const id of job.resultIds || [job.resultId]) {
+        const result = lookup(id);
+        if (result && result.id!==node.id) { result.status = 'waiting'; result.error = ''; }
+      }
+    }
+    G.removeNode(state,node.id);
+    if (selected?.id===node.id) selected = null;
+    if (editingNote===node.id) editingNote = null;
+    if (refPick?.gen===node.id) exitMode();
+    renderGraph();
+    renderBar();
+    updateBanner();
+    persist();
+  }
+
+  function putMention(node,binding,field,range) {
+    if (!field) {
+      setSelection('node',node.id);
+      field = $('textarea[data-field="subject"]',details) || $('textarea',details);
+    }
+    if (!field) return;
+    const start = range?.start ?? field.selectionStart ?? field.value.length;
+    const end = range?.end ?? field.selectionEnd ?? field.value.length;
+    const buffer = field.value.slice(0,start);
+    const prefix = buffer && !/[\s\p{P}]$/u.test(buffer) ? ' ' : '';
+    checkpoint();
+    field.setRangeText(prefix+'@'+binding.name+' ',start,end,'end');
+    node.fields[field.dataset.field] = field.value;
+    closePopover();
+    field.focus();
+    queueInputPreview(node);
+    persist();
+    highlight(binding.id);
+  }
+
+  function mentionOptions(field,node) {
+    const end = field.selectionStart;
+    const text = field.value.slice(0,end);
+    const start = text.lastIndexOf('@');
+    if (start < 0 || /[\n,，。:：]/.test(text.slice(start+1)) || /[A-Za-z0-9_.+%@-]/.test(text[start-1] || '')) {
+      if (currentMenu?.kind==='mention') closePopover();
+      return;
+    }
+    const term = text.slice(start+1).trim().toLowerCase();
+    const possible = promptBindings(node).filter((ref) => ref.name.toLowerCase().includes(term));
+    if (!possible.length) { if (currentMenu?.kind==='mention') closePopover(); return; }
+    placeMenu(field,'<div class="menu-title">插入已绑定参考</div>' +
+      possible.map((ref) => menuItem('choose-mention','@'+ref.name,ref.id,'',false,'link')).join(''),
+    {kind:'mention',id:node.id,field,start,end});
+  }
+
+  function highlight(id) {
+    if (hoverRef===id) return;
+    hoverRef=id;
+    for (const element of nodesLayer.querySelectorAll(nodeSelector)) element.classList.toggle('mentioned',element.dataset.node===id);
+    drawEdges();
+  }
+
+  async function optimizeNodePrompt(node) {
+    if (!node || node.type!=='generate' || optimizingPrompts.has(node.id)) return;
+    const source = node.fields.subject;
+    if (source.trim()) optimizingPrompts.add(node.id);
+    setSelection('node',node.id);
+    $('textarea[data-field="subject"]',details)?.focus({preventScroll:true});
+    if (!source.trim()) return toast('请先输入要优化的提示词');
+
+    try {
+      const revised = await R.optimizePrompt(source);
+      if (lookup(node.id)!==node) return;
+      const bindings = promptBindings(node);
+      const mentions = (text) => G.mentionRanges(text,bindings).map((ref) => ref.id).sort().join('\n');
+      if (mentions(revised.prompt) !== mentions(source)) throw new Error('参考图引用校验未通过，请重试');
+      const applyRevised = () => {
+        if (lookup(node.id)!==node) return;
+        checkpoint();
+        node.fields.subject = revised.prompt;
+        if (selected?.id===node.id) {
+          const editor = $('textarea[data-field="subject"]',details);
+          if (editor) editor.value = revised.prompt;
+        }
+        renderGraph();
+        persist();
+      };
+      // F8: the subject was edited while the request was running; let the user choose.
+      if (node.fields.subject!==source) {
+        if (node.fields.subject===revised.prompt) return;
+        actionToast('优化结果已返回，但主体内容在此期间已被修改。',[['替换',applyRevised],['放弃',() => {}]]);
+        return;
+      }
+      applyRevised();
+      toast(revised.mode==='model'?'提示词已优化':(revised.prompt===source?'当前提示词已简洁':'已完成本地文字润色'));
+    } finally {
+      optimizingPrompts.delete(node.id);
+      const selector = '[data-action="optimize-prompt"][data-id="' + CSS.escape(node.id) + '"]';
+      for (const control of document.querySelectorAll(selector)) {
+        control.disabled = false;
+        const label = $('.optimize-label',control);
+        if (label) label.textContent = label.dataset.idleLabel;
+      }
+    }
+  }
+
+  // ---- copy / paste / marks ----
+  function copyNode(node) {
+    if (!hasFn(G,'copyNodes')) {
+      toast('当前内核不支持复制粘贴，已创建副本');
+      const copy = step(() => G.duplicateNode(state,node.id));
+      setSelection('node',copy.id);
+      return reveal(copy);
+    }
+    nodeClip = G.copyNodes(state,[node.id]);
+    toast('已复制「' + node.name + '」，按 ⌘V 粘贴');
+  }
+
+  function pasteClip(at) {
+    if (!nodeClip) return toast('还没有复制的节点');
+    if (!hasFn(G,'pasteNodes')) return toast('需要更新内核后才能粘贴');
+    const spot = at ? {x:at.x - cardSize/2,y:at.y - cardSize/2} : freeSpot();
+    let ids;
+    try { ids = step(() => G.pasteNodes(state,nodeClip,spot)); }
+    catch (error) { return report(error); }
+    const first = lookup(ids?.[0]);
+    if (first) { setSelection('node',first.id); reveal(first); }
+    else renderGraph();
+    toast('已粘贴 ' + (ids?.length || 0) + ' 个节点');
+  }
+
+  async function copyImageToClipboard(node) {
+    if (!canSeeImage(node)) return;
+    if (!navigator.clipboard?.write || typeof ClipboardItem==='undefined') return toast('当前浏览器不支持复制图片');
+    let blob = await (await fetch(node.dataUrl)).blob();
+    if (blob.type!=='image/png') {
+      const bitmap = await createImageBitmap(blob);
+      const surface = Object.assign(document.createElement('canvas'),{width:bitmap.width,height:bitmap.height});
+      surface.getContext('2d').drawImage(bitmap,0,0);
+      blob = await new Promise((done) => surface.toBlob(done,'image/png'));
+    }
+    await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);
+    toast('图片已复制到剪贴板');
+  }
+
+  // Image nodes read their text through a downstream text node (created on demand).
+  async function recognizeImageNode(node) {
+    if (!canSeeImage(node)) return toast('请先载入图片');
+    let text = state.edges.filter((edge) => edge.source===node.id && edge.role==='图片转文字').map((edge) => lookup(edge.target)).find((item) => item?.type==='text');
+    if (!text) {
+      const {w} = dimensionsOf(node);
+      ({node:text} = step(() => G.createAtWireEnd(state,node.id,'out',{x:node.x+w+110,y:node.y+cardSize/2},'text')));
+      text.y = node.y;
+      renderGraph();
+    }
+    await recognizeNote(text);
+  }
+
+  function clearCanvas() {
+    checkpoint();
+    for (const job of jobsInFlight.values()) job.controller.abort();
+    jobsInFlight.clear();
+    for (const runs of [repaintRuns,visionRuns,agentRuns]) { for (const controller of runs.values()) controller.abort(); runs.clear(); }
+    for (const node of [...state.nodes]) G.removeNode(state,node.id);
+    selected = null;
+    editingNote = null;
+    exitMode();
+    renderGraph();
+    renderBar();
+    persist();
+  }
+
+  function exportDraft() {
+    const data = {kind:'canvas-draft',title:state.title,graph:G.snapshotGraph(state)};
+    const blob = new Blob([JSON.stringify(data,(name,value) => value instanceof Blob ? undefined : value)],{type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const link = Object.assign(document.createElement('a'),{href:url,download:'帧流-' + (state.title || '画布').replace(/[\\/:*?"<>|]/g,'-') + '.json'});
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url),30_000);
+    toast('已导出草稿（视频和文档原文件不含在内）');
+  }
+
+  async function importDraft(file) {
+    const data = JSON.parse(await file.text());
+    const graph = data?.graph;
+    if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) throw new Error('这不是有效的画布草稿文件');
+    step(() => { G.restoreGraph(state,graph); if (typeof data.title==='string' && data.title.trim()) state.title = data.title.trim(); });
+    $('#project-name').textContent = state.title;
+    selected = null;
+    settleRuns();
+    renderGraph();
+    renderBar();
+    fit();
+    toast('已导入草稿');
+  }
+
+  function handoffJobs() {
+    return state.nodes.filter((node) => node.type==='result' && node.job).map((node) => node.job);
+  }
+
+  function toggleVoice(node) {
+    const Recognizer = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognizer) return;
+    if (recognition) { recognition.stop(); return; }
+    const session = new Recognizer();
+    session.lang = 'zh-CN';
+    session.continuous = true;
+    session.interimResults = false;
+    voiceTarget = node.id;
+    session.onresult = (event) => {
+      let spoken = '';
+      for (let index = event.resultIndex; index < event.results.length; index++) if (event.results[index].isFinal) spoken += event.results[index][0].transcript;
+      const target = lookup(voiceTarget);
+      if (!spoken || !target) return;
+      checkpoint('field:' + target.id + ':subject');
+      target.fields.subject = (target.fields.subject ? target.fields.subject.trimEnd() + ' ' : '') + spoken;
+      renderGraph();
+      renderBar();
+      persist();
+    };
+    session.onerror = (event) => { toast('语音输入不可用' + (event.error ? '：' + event.error : '')); };
+    session.onend = () => { recognition = null; renderBar(); };
+    recognition = session;
+    try { session.start(); } catch (error) { recognition = null; report(error); }
+    renderBar();
+  }
+
+  const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
+    'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-pick','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
+    'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','run-agent','edit-agent','anchor-document','download-document','detach-document',
+    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','focus-ref','mention','edit-prompt','upload-node',
+    'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit']);
+  // Openers toggle themselves and in-place updaters keep their popover on screen, so these do not close it first.
+  const keepMenuOpen = new Set(['edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
+    'share-menu','search-open','ref-role','set-ratio','set-resolution','set-output-format','camera-pick']);
+
+  function focusPrompt() {
+    const field = $('textarea[data-field="subject"]',details);
+    field?.focus({preventScroll:true});
+    return field;
+  }
+
+  function refreshParams(node) {
+    if (currentMenu?.kind==='params' && currentMenu.id===node.id) popover.innerHTML = paramsHtml(node);
+  }
+
+  async function action(event,control) {
+    const {action:command,id,value,key,gen} = control.dataset;
+    if (!state) return;
+    const node = lookup(id);
+    const menu = currentMenu;
+    const wireMenu = command.startsWith('wire-') && ['wire-new','port-menu'].includes(menu?.kind) ? menu : null;
+    const at = menu?.kind==='canvas-menu' ? menu.world : null;
+    if (!keepMenuOpen.has(command)) closePopover();
+    // K4: a menu can outlive its node (deleted, undone); node actions then do nothing.
+    if (nodeActions.has(command) && !node) { closePopover(); return; }
+    switch (command) {
+      case 'new-menu': return openNewMenu(control);
+      case 'new':
+      case 'new-text':
+      case 'new-vision':
+      case 'new-agent': {
+        const type = command==='new' ? 'generate' : command.slice(4);
+        const spot = at ? {x:at.x-cardSize/2,y:at.y-cardSize/2} : freeSpot();
+        const created = step(() => G.addNode(state,type,spot));
+        setSelection('node',created.id);
+        if (type==='text') startNoteEdit(created);
+        else if (type==='generate') focusPrompt();
+        else if (type==='agent') openAgentDialog(created);
+        return reveal(created);
+      }
+      case 'wire-create': {
+        if (!wireMenu) return;
+        const {wire,point} = wireMenu;
+        const {node:created} = step(() => G.createAtWireEnd(state,wire.id,wire.direction,point,value));
+        // Cards are 248 square: line the new card up with the one it was created from.
+        created.x = wire.direction==='out' ? point.x : point.x - cardSize;
+        created.y = wireMenu.kind==='port-menu' ? lookup(wire.id).y : point.y - cardSize/2;
+        setSelection('node',created.id);
+        if (created.type==='text') startNoteEdit(created);
+        else if (created.type==='generate') focusPrompt();
+        persist();
+        toast('已新建并连接' + typeInfo[created.type][0] + '节点');
+        return reveal(created);
+      }
+      case 'wire-upload': {
+        if (!wireMenu) return;
+        return chooseImage(center(),{id:wireMenu.wire.id});
+      }
+      case 'new-vision-from': {
+        const point = {x:node.x+dimensionsOf(node).w+110,y:node.y+cardSize/2};
+        const {node:vision} = step(() => G.createAtWireEnd(state,node.id,'out',point,'vision'));
+        vision.y = node.y;
+        setSelection('node',vision.id);
+        return reveal(vision);
+      }
+      case 'upload': return chooseImage(at || center());
+      case 'upload-node': return chooseImage(center(),{id:node.id});
+      case 'fill': return fileForNode(node);
+      case 'settings': return openSettings();
+      case 'help': return openHelp();
+      case 'retry-save':
+        if (saveButton.dataset.state==='failed') saveDraft();
+        return;
+      case 'confirm-generate': return answerGeneration(true);
+      case 'toggle-fields':
+        fieldsOpen = !fieldsOpen;
+        renderBar();
+        return;
+      case 'focus-edit':
+        if (focusEdit) return exitMode();
+        return enterMode('focus',id);
+      case 'focus-edit-any': {
+        const target = lookup(selected?.id);
+        if (canRepaint(target)) return openRepaint(target);
+        toast('点选一张已生成的图片，进入局部重绘');
+        return enterMode('focus',null);
+      }
+      case 'pick-refs':
+        if (refPick && !refPick.role) return exitMode();
+        return enterMode('refs',id);
+      case 'exit-mode': return exitMode();
+      case 'unref':
+        if (!state.edges.some((edge) => edge.id===id)) return;
+        step(() => G.removeEdge(state,id));
+        renderGraph();
+        renderBar();
+        updateBanner();
+        return;
+      case 'ref-role': return openRoleMenu(control,id);
+      case 'minimap':
+        $('#mini').hidden = !$('#mini').hidden;
+        control.setAttribute('aria-pressed',String(!$('#mini').hidden));
+        return drawMini();
+      case 'hide-edges':
+        hideEdges = !hideEdges;
+        document.body.classList.toggle('edges-hidden',hideEdges);
+        control.setAttribute('aria-pressed',String(hideEdges));
+        return;
+      case 'snap-grid':
+        snapGrid = !snapGrid;
+        control.setAttribute('aria-pressed',String(snapGrid));
+        return toast(snapGrid ? '已开启网格吸附（24px）' : '已关闭网格吸附');
+      case 'fit': return fit();
+      case 'edge':
+        return openEdgeMenu(id, control instanceof SVGElement ? {left:event.clientX,top:event.clientY,bottom:event.clientY} : control);
+      case 'set-role':
+        if (!state.edges.some((edge) => edge.id===id)) return;
+        step(() => { if (hasFn(G,'setReferenceRole')) G.setReferenceRole(state,id,value); else G.setRole(state,id,value); });
+        renderGraph();
+        renderBar();
+        return;
+      case 'disconnect':
+        if (!state.edges.some((edge) => edge.id===id)) return;
+        step(() => G.removeEdge(state,id));
+        setSelection(null,null);
+        return;
+      case 'open-params': return openParams(control,node);
+      case 'set-output-format':
+        if (value && !G.outputFormats.includes(value)) return;
+        if ((node.outputFormat || '')===value) return;
+        checkpoint();
+        node.outputFormat = value;
+        renderGraph();
+        renderBar();
+        refreshParams(node);
+        return persist();
+      case 'set-ratio':
+      case 'set-resolution':
+        if (node[command.slice(4)]===value) return;
+        checkpoint();
+        node[command.slice(4)] = value;
+        renderGraph();
+        renderBar();
+        refreshParams(node);
+        return persist();
+      case 'count-menu': return openCountMenu(control,node);
+      case 'set-variants':
+        checkpoint();
+        node.variants = Math.max(1,Math.min(4,Number(value) || 1));
+        renderGraph();
+        renderBar();
+        return persist();
+      case 'style-menu': return openStyleMenu(control,node);
+      case 'style-canvas': return enterMode('refs',id,'画风参考');
+      case 'style-library':
+        libraryPickFor = id;
+        panelKind = 'library';
+        renderPanel();
+        loadPanelData();
+        return toast('在素材库点选一张图作为风格参考');
+      case 'style-upload': return chooseImage(center(),{id,role:'画风参考'});
+      case 'camera-menu': return openCameraMenu(control,node);
+      case 'camera-pick': {
+        const camera = {...(cameraOf(node) || {})};
+        camera[key] = camera[key]===value ? '' : value;
+        setCamera(node,camera);
+        popover.innerHTML = cameraHtml(node);
+        renderBar();
+        return;
+      }
+      case 'camera-clear':
+        setCamera(node,null);
+        renderBar();
+        return;
+      case 'voice': return toggleVoice(node);
+      case 'color-menu': return openColorMenu(control,node);
+      case 'set-color':
+        if ((node.color || '')===value) return;
+        checkpoint();
+        node.color = value || null;
+        renderGraph();
+        return persist();
+      case 'node-mark':
+        checkpoint();
+        node.mark = value || null;
+        renderGraph();
+        return persist();
+      case 'node-copy': return copyNode(node);
+      case 'node-paste': return pasteClip(menu?.kind==='canvas-menu' ? menu.world : menu?.kind==='node-menu' ? null : null);
+      case 'copy-image': return copyImageToClipboard(node);
+      case 'delete': return removeNode(node);
+      case 'rename': return rename(node);
+      case 'duplicate': {
+        const copy = step(() => G.duplicateNode(state,id));
+        setSelection('node',copy.id);
+        return reveal(copy);
+      }
+      case 'derive': {
+        const next = step(() => G.derive(state,id));
+        setSelection('node',next.id);
+        return reveal(next);
+      }
+      case 'preview': return openImage(node);
+      case 'repaint-open': return openRepaint(node);
+      case 'repaint-mode': return setRepaintMode(value);
+      case 'repaint-clear': return repaintEditor?.editor.clear();
+      case 'repaint-submit': return submitRepaint();
+      case 'download-result': return downloadResult(node);
+      case 'edit-note': return startNoteEdit(node);
+      case 'edit-note-full': return openNoteDialog(node);
+      case 'ocr': return recognizeNote(node);
+      case 'ocr-image': return recognizeImageNode(node);
+      case 'describe-image': return describeNode(node);
+      case 'run-agent':
+        if (dialog.open) dialog.close();
+        return runCanvasAgent(node);
+      case 'reload-agent-models': return loadAgentCatalog(true);
+      case 'edit-agent': return openAgentDialog(node);
+      case 'anchor-document': return chooseDocument(node);
+      case 'download-document': return downloadDocument(node);
+      case 'detach-document':
+        checkpoint();
+        node.document = null;
+        refreshNote(node);
+        if (dialog.open) dialog.close();
+        return persist();
+      case 'insert-document':
+        if (!node.document) return;
+        checkpoint();
+        appendNoteText(node,node.document.text);
+        refreshNote(node);
+        if (dialog.open) dialog.close();
+        return persist();
+      case 'capture-video': return applyVideoFrame(node);
+      case 'optimize-prompt': return optimizeNodePrompt(node);
+      case 'handoff': return node.job ? showJob(node.job,node) : undefined;
+      case 'generate': return generate(node);
+      case 'cancel-gen': return cancelGeneration(node);
+      case 'cancel-run': return cancelRun(node);
+      case 'retry': return node?.repaint ? runRepaint(node) : generate(resultSource(node),node);
+      case 'close-dialog': return dialog.close();
+      case 'copy-job':
+        await R.copyText(dialogJob.prompt);
+        return toast('结构化指令已复制');
+      case 'export-job':
+        R.downloadJson(dialogJob,'帧流-生图交接.json');
+        return toast('已导出指令与参考图');
+      case 'edit-prompt':
+        setSelection('node',id);
+        focusPrompt();
+        return;
+      case 'focus-ref':
+        highlight(id);
+        return reveal(node);
+      case 'mention':
+        if (!lookup(gen)) return;
+        return putMention(lookup(gen),node);
+      case 'choose-mention': {
+        if (menu?.kind==='mention' && lookup(menu.id)) putMention(lookup(menu.id),lookup(id),menu.field,menu);
+        return;
+      }
+      // ---- panels ----
+      case 'panel-library':
+      case 'panel-templates':
+      case 'panel-history': return togglePanel(command.slice(6));
+      case 'panel-close':
+        panelKind = null;
+        libraryPickFor = null;
+        return renderPanel();
+      case 'library-tab':
+        libraryCategory = value;
+        renderPanel();
+        return loadPanelData();
+      case 'library-upload':
+        fileTarget = {library:true};
+        fileInput.accept = 'image/*';
+        fileInput.multiple = true;
+        return fileInput.click();
+      case 'library-add': {
+        const asset = libraryItems?.[Number(control.dataset.index)];
+        if (!asset) return;
+        const generator = libraryPickFor && lookup(libraryPickFor);
+        const options = generator ? {connect:{id:generator.id,role:'画风参考'},point:{x:generator.x - cardSize - 110,y:generator.y + state.edges.filter((edge) => edge.target===generator.id).length * (cardSize + 40)}} : {};
+        await nodeFromAsset(asset,options);
+        if (generator) { libraryPickFor = null; renderPanel(); loadPanelData(); setSelection('node',generator.id); toast('已添加风格参考'); }
+        return;
+      }
+      case 'library-delete': {
+        if (!hasFn(R.library,'remove')) return;
+        await R.library.remove(id);
+        return loadPanelData();
+      }
+      case 'library-save': {
+        const point = {left:event.clientX,top:event.clientY,bottom:event.clientY};
+        return placeMenu(point,'<div class="menu-title">存到素材库</div>' + libraryCategories.map((name) => menuItem('save-lib-cat',name,node.id,name,false,'library')).join(''),{kind:'save-library',id:node.id});
+      }
+      case 'save-lib-cat': return saveToLibrary(node,value);
+      case 'history-item': {
+        const item = historyItems?.[Number(control.dataset.index)];
+        if (!item) return;
+        const target = item.nodeId && lookup(item.nodeId);
+        if (target) { setSelection('node',target.id); return reveal(target,true); }
+        return nodeFromAsset(item);
+      }
+      case 'template-load': return loadTemplate();
+      // ---- Agent panel ----
+      case 'agent-toggle': return setAgent(!agentOpen);
+      case 'agent-close': return setAgent(false);
+      case 'agent-new':
+        agentChatRun?.controller.abort();
+        agentChatRun = null;
+        agentMessages = [];
+        return renderAgent();
+      case 'agent-full':
+        agentFull = !agentFull;
+        return renderAgent();
+      case 'agent-suggest': return agentSend(value);
+      case 'agent-apply': return applyAgentAction(Number(control.dataset.msg),Number(control.dataset.index));
+      case 'agent-context':
+        agentContextOff = !agentContextOff;
+        return renderAgent();
+      // ---- top bar ----
+      case 'canvas-menu': return openCanvasNameMenu(control);
+      case 'more-menu': return openMoreMenu(control);
+      case 'share-menu': return openShareMenu(control);
+      case 'search-open': return openSearch(control);
+      case 'goto-node': {
+        setSelection('node',id);
+        return reveal(lookup(id),true);
+      }
+      case 'canvas-rename':
+        showDialog('重命名画布','<form id="canvas-form" class="field"><span>画布名称</span><input id="canvas-title" class="form-input" maxlength="48" required value="' + esc(state.title) +
+          '"><button type="submit" class="button generate-button">保存名称</button></form>');
+        return $('#canvas-title').select();
+      case 'canvas-new':
+        if (state.nodes.length && !confirm('清空当前画布上的全部节点？可以用 ⌘Z 撤销。')) return;
+        return clearCanvas();
+      case 'draft-import': return draftInput.click();
+      case 'draft-export': return exportDraft();
+      case 'export-handoff': {
+        const jobs = handoffJobs();
+        if (!jobs.length) return toast('还没有可交接的生成指令');
+        R.downloadJson({version:1,title:state.title,jobs},'帧流-画布交接.json');
+        return toast('已导出 ' + jobs.length + ' 条交接指令');
+      }
+      case 'copy-handoff': {
+        const jobs = handoffJobs();
+        if (!jobs.length) return toast('还没有可交接的生成指令');
+        await R.copyText(jobs.map((job) => job.prompt).join('\n\n---\n\n'));
+        return toast('交接指令已复制');
+      }
+      case 'download-all': {
+        const results = state.nodes.filter((item) => item.type==='result' && canSeeImage(item));
+        if (!results.length) return toast('还没有可下载的结果');
+        for (const result of results) { downloadResult(result); await delay(180); }
+        return toast('已下载 ' + results.length + ' 个结果');
+      }
+      case 'undo': return applyHistory(-1);
+      case 'redo': return applyHistory(1);
+    }
+  }
+
+  // ---- left panels: 素材库 / 模板 / 历史 ----
+  const panelTitles = {library:'素材库',templates:'模板',history:'历史生成'};
+  let libraryPickFor = null;
+
+  function assetSource(asset) {
+    if (!asset) return '';
+    if (assetUrls.has(asset.id)) return assetUrls.get(asset.id);
+    const direct = asset.dataUrl || asset.thumbnail || asset.thumb || asset.url || '';
+    if (direct) return direct;
+    const blob = asset.blob || asset.thumbBlob;
+    if (blob instanceof Blob) {
+      const url = URL.createObjectURL(blob);
+      assetUrls.set(asset.id,url);
+      return url;
+    }
+    return '';
+  }
+
+  async function assetDataUrl(asset) {
+    let full = asset;
+    if (!asset.dataUrl && !(asset.blob instanceof Blob) && hasFn(R.library,'get') && asset.id && !asset.nodeId) full = await R.library.get(asset.id) || asset;
+    if (full.dataUrl) return full.dataUrl;
+    if (full.blob instanceof Blob) {
+      return new Promise((done,fail) => {
+        const reader = new FileReader();
+        reader.onload = () => done(String(reader.result));
+        reader.onerror = () => fail(new Error('素材读取失败'));
+        reader.readAsDataURL(full.blob);
+      });
+    }
+    throw new Error('素材读取失败');
+  }
+
+  function assetCard(asset,index,kind) {
+    const src = assetSource(asset);
+    const name = asset.name || '未命名';
+    const remove = kind==='library' ? '<button type="button" class="asset-del" data-action="library-delete" data-id="' + esc(asset.id) + '" aria-label="删除素材" title="删除">' + icon('trash') + '</button>' : '';
+    return '<div class="asset" draggable="true" data-kind="' + kind + '" data-index="' + index + '" title="' + esc(name + (asset.prompt ? ' · ' + asset.prompt : '')) + '">' +
+      '<button type="button" class="asset-img" data-action="' + (kind==='library' ? 'library-add' : 'history-item') + '" data-index="' + index + '" aria-label="' + esc(name) + '">' +
+      (src ? '<img alt="" src="' + esc(src) + '" data-asset="' + index + '" draggable="false">' : '<span class="asset-wait" data-asset-wait="' + index + '">' + icon('image') + '</span>') + '</button>' +
+      '<span class="asset-name">' + esc(name) + '</span>' + remove + '</div>';
+  }
+
+  function filteredAssets(kind) {
+    const items = (kind==='library' ? libraryItems : historyItems) || [];
+    const needle = (kind==='library' ? librarySearch : historySearch).trim().toLowerCase();
+    return items.map((asset,index) => ({asset,index})).filter(({asset}) => !needle || [asset.name,asset.prompt].some((value) => String(value || '').toLowerCase().includes(needle)));
+  }
+
+  function renderAssetGrid() {
+    const grid = $('#panel-grid',sidePanel);
+    if (!grid || !['library','history'].includes(panelKind)) return;
+    const loaded = panelKind==='library' ? libraryItems : historyItems;
+    if (panelError) { grid.innerHTML = '<p class="item-note panel-note">' + esc(panelError) + '</p>'; return; }
+    if (!loaded) { grid.innerHTML = '<p class="item-note panel-note">正在读取…</p>'; return; }
+    const shown = filteredAssets(panelKind);
+    grid.innerHTML = shown.length ? shown.map(({asset,index}) => assetCard(asset,index,panelKind)).join('') :
+      '<p class="item-note panel-note">' + (panelKind==='library' ? '还没有素材。上传图片，或在节点右键菜单选「存到素材库」。' : '还没有生成记录。生成完成的图片会出现在这里。') + '</p>';
+    resolveAssetImages();
+  }
+
+  // Assets that only carry an id get their picture lazily.
+  function resolveAssetImages() {
+    const items = panelKind==='library' ? libraryItems : historyItems;
+    for (const wait of sidePanel.querySelectorAll('[data-asset-wait]')) {
+      const index = Number(wait.dataset.assetWait);
+      const asset = items?.[index];
+      if (!asset || wait.dataset.requested) continue;
+      wait.dataset.requested = '1';
+      assetDataUrl(asset).then((url) => {
+        if (!wait.isConnected) return;
+        wait.replaceWith(Object.assign(document.createElement('img'),{src:url,alt:'',draggable:false}));
+      }).catch(() => {});
+    }
+  }
+
+  async function loadPanelData() {
+    panelError = '';
+    const kind = panelKind;
+    if (kind==='library') {
+      if (!hasFn(R.library,'list')) { panelError = '需要更新内核后才能使用素材库。'; libraryItems = []; return renderAssetGrid(); }
+      libraryItems = null;
+      renderAssetGrid();
+      try {
+        const items = await R.library.list(libraryCategory==='全部' ? {} : {category:libraryCategory});
+        if (panelKind===kind) libraryItems = items;
+      } catch (error) { panelError = error.message || '素材库读取失败'; }
+    } else if (kind==='history') {
+      if (!hasFn(R.history,'list')) { panelError = '需要更新内核后才能使用生成历史。'; historyItems = []; return renderAssetGrid(); }
+      historyItems = null;
+      renderAssetGrid();
+      try {
+        const items = await R.history.list({limit:50});
+        if (panelKind===kind) historyItems = items;
+      } catch (error) { panelError = error.message || '生成历史读取失败'; }
+    }
+    if (panelKind===kind) renderAssetGrid();
+  }
+
+  function renderPanel() {
+    for (const control of document.querySelectorAll('.dock-btn[data-panel]')) control.setAttribute('aria-pressed',String(control.dataset.panel===panelKind));
+    sidePanel.hidden = !panelKind;
+    document.body.classList.toggle('panel-open',Boolean(panelKind));
+    if (!panelKind) return;
+    const head = '<header class="panel-head"><strong>' + panelTitles[panelKind] + '</strong>' + iconButton('close','panel-close','关闭面板','','plain') + '</header>';
+    let body = '';
+    if (panelKind==='library') {
+      body = (libraryPickFor ? '<p class="panel-banner">点选一张图，作为「风格」参考。</p>' : '') +
+        '<div class="panel-tabs" role="tablist">' + ['全部',...libraryCategories].map((name) =>
+          '<button type="button" role="tab" class="panel-tab" data-action="library-tab" data-value="' + name + '" aria-selected="' + (name===libraryCategory) + '">' + name + '</button>').join('') + '</div>' +
+        '<div class="panel-tools"><input id="panel-search" class="form-input" placeholder="搜索素材" value="' + esc(librarySearch) + '" aria-label="搜索素材">' +
+        '<button type="button" class="button" data-action="library-upload" title="上传到素材库">' + icon('upload') + '上传</button></div><div class="asset-grid" id="panel-grid"></div>';
+    } else if (panelKind==='history') {
+      body = '<div class="panel-tools"><input id="panel-search" class="form-input" placeholder="搜索提示词或名称" value="' + esc(historySearch) + '" aria-label="搜索历史"></div>' +
+        '<p class="item-note panel-hint">点击定位到画布上的结果，拖出来会变成新的参考节点。</p><div class="asset-grid" id="panel-grid"></div>';
+    } else {
+      body = '<div class="template-list"><div class="template-card"><div class="template-art" aria-hidden="true">' + icon('network') + '</div><div><strong>雨夜信使</strong>' +
+        '<p class="item-note">角色参考 + 场景参考 → 图片生成 → 结果预览。载入后接在当前内容下方，可撤销。</p>' +
+        '<button type="button" class="button" data-action="template-load" data-value="demo">' + icon('plus') + '载入画布</button></div></div></div>';
+    }
+    sidePanel.innerHTML = head + '<div class="panel-body">' + body + '</div>';
+    renderAssetGrid();
+  }
+
+  function togglePanel(kind) {
+    closePopover();
+    panelKind = panelKind===kind ? null : kind;
+    libraryPickFor = null;
+    renderPanel();
+    if (panelKind==='library' || panelKind==='history') loadPanelData();
+  }
+
+  async function nodeFromAsset(asset,{point,connect,select=true} = {}) {
+    const dataUrl = await assetDataUrl(asset);
+    const image = await R.resolveReference({dataUrl,name:asset.name || '素材'});
+    checkpoint();
+    const spot = point || freeSpot();
+    const node = G.addNode(state,'reference',{...image,name:(asset.name || image.name || '素材').replace(/\.[^.]+$/,'') || '素材',x:spot.x,y:spot.y});
+    if (connect && lookup(connect.id)) {
+      try { G.connect(state,node.id,connect.id,connect.role); } catch (error) { report(error); }
+    }
+    if (select) setSelection('node',node.id);
+    else renderGraph();
+    persistNow();
+    return node;
+  }
+
+  async function saveToLibrary(node,category) {
+    if (!hasFn(R.library,'add')) return toast('需要更新内核后才能使用素材库');
+    await R.library.add({name:node.name,category,dataUrl:node.dataUrl});
+    toast('已存到素材库 · ' + category);
+    if (panelKind==='library') loadPanelData();
+  }
+
+  async function addLibraryFiles(files) {
+    if (!hasFn(R.library,'add')) return toast('需要更新内核后才能使用素材库');
+    const category = libraryCategory==='全部' ? '其他' : libraryCategory;
+    let count = 0;
+    for (const file of files) {
+      try {
+        const image = await R.readReference(file);
+        await R.library.add({name:image.name.replace(/\.[^.]+$/,'') || '素材',category,dataUrl:image.dataUrl});
+        count++;
+      } catch (error) { report(error); }
+    }
+    if (count) toast('已上传 ' + count + ' 个素材到「' + category + '」');
+    loadPanelData();
+  }
+
+  async function loadTemplate() {
+    const config = JSON.parse($('#canvas-demo').textContent);
+    const bounds = graphBounds();
+    const origin = bounds ? {x:bounds.x,y:bounds.y + bounds.h + 140} : {x:0,y:0};
+    checkpoint();
+    const target = await imageSeed(config,{origin,flag:true});
+    setSelection(target.kind,target.id);
+    fit();
+    persistNow();
+    toast('已载入「' + config.title + '」');
+  }
+
+  // ---- right-hand Agent panel: the agent only proposes, "应用" does the editing ----
+  const agentSuggestions = [
+    ['看看下一步做什么','spark','请看一下当前画布内容，帮我判断最清晰的下一步创作方向。'],
+    ['找点视觉灵感','style','请基于这个项目，帮我发散几个有潜力的视觉方向。'],
+  ];
+  const actionTitles = {'create-text':'新建文本节点','create-generate':'新建图片生成节点','set-prompt':'修改提示词'};
+
+  function agentContextNode() {
+    return selected?.kind==='node' ? lookup(selected.id) : null;
+  }
+
+  function actionCard(action,messageIndex,index) {
+    const detail = action.type==='create-text' ? action.text : action.prompt;
+    const target = action.type==='set-prompt' ? lookup(action.nodeId)?.name : action.name;
+    return '<div class="agent-action"><span class="aa-icon">' + icon(action.type==='create-text' ? 'document' : action.type==='set-prompt' ? 'edit' : 'image') + '</span>' +
+      '<div class="aa-text"><strong>' + esc(actionTitles[action.type] || '建议') + (target ? ' · ' + esc(target) : '') + '</strong><small>' + esc(String(detail || '').slice(0,90)) + '</small></div>' +
+      '<button type="button" class="aa-apply" data-action="agent-apply" data-msg="' + messageIndex + '" data-index="' + index + '"' + (action.applied ? ' disabled' : '') + '>' + (action.applied ? '已应用' : '应用') + '</button></div>';
+  }
+
+  function renderAgent() {
+    const app = $('#app');
+    agentPanel.hidden = !agentOpen;
+    app.classList.toggle('agent-open',agentOpen);
+    agentPanel.classList.toggle('is-full',agentFull);
+    $('#agent-toggle').setAttribute('aria-pressed',String(agentOpen));
+    const fullButton = $('[data-action="agent-full"]');
+    fullButton.setAttribute('aria-pressed',String(agentFull));
+    if (!agentOpen) return;
+    const body = $('#agent-body');
+    if (!agentMessages.length && !agentChatRun) {
+      body.innerHTML = '<div class="agent-welcome"><h2>今天一起创作点什么？</h2><p class="item-note">Agent 能读懂画布，给出建议并替你准备节点；真正生图仍由你点击发送。</p>' +
+        agentSuggestions.map(([title,mark,text]) => '<button type="button" class="suggest-card" data-action="agent-suggest" data-value="' + esc(text) + '">' + icon(mark) +
+          '<span><strong>' + title + '</strong><small>' + esc(text) + '</small></span>' + icon('arrow') + '</button>').join('') + '</div>';
+    } else {
+      body.innerHTML = agentMessages.map((message,index) => message.role==='user' ?
+        '<div class="msg user"><p>' + esc(message.text) + '</p></div>' :
+        '<div class="msg bot' + (message.error ? ' error' : '') + '"><p>' + esc(message.text || (message.actions?.length ? '我准备了这些建议：' : '（没有内容）')) + '</p>' +
+          (message.actions || []).map((action,actionIndex) => actionCard(action,index,actionIndex)).join('') + '</div>').join('') +
+        (agentChatRun ? '<div class="msg bot pending"><p>正在思考…</p></div>' : '');
+      body.scrollTop = body.scrollHeight;
+    }
+    const node = agentContextNode();
+    $('#agent-context').innerHTML = node ? '<button type="button" class="ctx-chip' + (agentContextOff ? ' off' : '') + '" data-action="agent-context" aria-pressed="' + (!agentContextOff) + '" title="切换是否把选中节点发给 Agent">' +
+      icon(node.type==='text' ? 'document' : 'image') + '<span>' + esc(node.name) + '</span></button>' : '';
+    const send = $('#agent-send');
+    send.innerHTML = icon(agentChatRun ? 'stop' : 'arrowup');
+    send.setAttribute('aria-label',agentChatRun ? '取消' : '发送');
+    send.dataset.running = String(Boolean(agentChatRun));
+    $('#agent-title').textContent = agentMessages.length ? (agentMessages.find((message) => message.role==='user')?.text.slice(0,14) || '对话') : '新对话';
+  }
+
+  function setAgent(open) {
+    agentOpen = open;
+    try { localStorage.setItem('canvas-agent-open',open ? '1' : '0'); } catch { /* storage may be unavailable */ }
+    renderAgent();
+    relayout();
+  }
+
+  function canvasContext() {
+    const node = agentContextNode();
+    const attach = node && !agentContextOff;
+    return {
+      canvas:{
+        selected:attach ? [node.id] : [],
+        nodes:state.nodes.slice(0,80).map((item) => ({id:item.id,type:item.type,name:item.name,
+          ...(item.type==='generate' && item.fields.subject ? {prompt:item.fields.subject.slice(0,400)} : {}),
+          ...(item.type==='text' && item.text ? {text:item.text.slice(0,400)} : {})})),
+      },
+      references:attach && canSeeImage(node) ? [{name:node.name,dataUrl:node.dataUrl}] : [],
+    };
+  }
+
+  // Prefers the kernel's R.agentChat; until it exists the same request goes straight to /agent-chat.
+  async function callAgentChat(payload,options) {
+    if (hasFn(R,'agentChat')) return R.agentChat(payload,options);
+    if (!localGenerationEndpoint) throw new Error('请在本机预览中使用 Agent（需要更新内核后才能连接其他端点）。');
+    const response = await fetch(new URL('/agent-chat',location.origin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:options.signal});
+    let data = {};
+    try { data = await response.json(); } catch { /* handled below */ }
+    if (!response.ok) throw new Error(data.error || 'Agent 暂时无法回答（' + response.status + '）');
+    return data;
+  }
+
+  async function agentSend(text) {
+    const content = String(text || '').trim();
+    if (!content || agentChatRun || !state) return;
+    agentMessages.push({role:'user',text:content});
+    const controller = new AbortController();
+    agentChatRun = {controller};
+    $('#agent-input').value = '';
+    renderAgent();
+    try {
+      const payload = {
+        messages:agentMessages.slice(-40).map(({role,text:value}) => ({role,text:String(value || '').slice(0,4000)})).filter((message) => message.text),
+        ...canvasContext(),
+        model:'',effort:'',
+      };
+      const result = await callAgentChat(payload,{signal:controller.signal});
+      if (controller.signal.aborted) return;
+      agentMessages.push({role:'assistant',text:String(result?.text || ''),actions:(Array.isArray(result?.actions) ? result.actions : []).map((item) => ({...item,applied:false}))});
+    } catch (error) {
+      agentMessages.push({role:'assistant',text:controller.signal.aborted ? '已取消。' : (error.message || 'Agent 出错，请重试。'),error:!controller.signal.aborted});
+    } finally {
+      agentChatRun = null;
+      renderAgent();
+    }
+  }
+
+  // Applying an action edits the graph through one undo step and never starts a generation.
+  function applyAgentAction(messageIndex,index) {
+    const action = agentMessages[messageIndex]?.actions?.[index];
+    if (!action || action.applied || !state) return;
+    let target;
+    try {
+      step(() => {
+        const spot = freeSpot();
+        if (action.type==='create-text') {
+          target = G.addNode(state,'text',{name:String(action.name || 'Agent 笔记'),text:String(action.text || ''),x:spot.x,y:spot.y});
+        } else if (action.type==='create-generate') {
+          target = G.addNode(state,'generate',{name:String(action.name || '图片生成'),fields:{subject:String(action.prompt || '')},ratio:action.ratio,resolution:action.resolution,x:spot.x,y:spot.y});
+          for (const id of Array.isArray(action.referenceIds) ? action.referenceIds : []) {
+            if (lookup(id) && G.canConnect(state,id,target.id)) G.connect(state,id,target.id);
+          }
+        } else if (action.type==='set-prompt') {
+          target = lookup(action.nodeId);
+          if (target?.type!=='generate') throw new Error('目标节点已不存在，或不是图片生成节点');
+          target.fields.subject = String(action.prompt || '');
+        } else {
+          throw new Error('暂不支持这种建议');
+        }
+      });
+    } catch (error) {
+      return report(error);
+    }
+    action.applied = true;
+    setSelection('node',target.id);
+    reveal(target);
+    renderAgent();
+    toast('已应用：' + (actionTitles[action.type] || '建议') + '（⌘Z 可撤销）');
+  }
+
+  // The panel column changes the canvas width: keep the view centre where it was.
+  function relayout() {
+    if (!state) return;
+    closePopover();
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (w && h && (w!==lastSize.w || h!==lastSize.h)) {
+      state.view.x += (w-lastSize.w)/2;
+      state.view.y += (h-lastSize.h)/2;
+      lastSize = {w,h};
+    }
+    showView();
+    renderBar();
+  }
+
+  document.addEventListener('click',(event) => {
+    const drop = ['wire-new','port-menu'].includes(currentMenu?.kind) ? currentMenu.drop : null;
+    if (drop && event.detail && !popover.contains(event.target) && event.timeStamp-drop.time < 300 &&
+        Math.hypot(event.clientX-drop.x,event.clientY-drop.y)<2) return;
+    const control = event.target.closest('[data-action]');
+    if (!control) { if (!popover.contains(event.target)) closePopover(); return; }
+    action(event,control).catch(report);
+  });
+
+  document.addEventListener('submit',(event) => {
+    const form = event.target;
+    if (!['name-form','endpoint-form','canvas-form','agent-form'].includes(form.id)) return;
+    event.preventDefault();
+    if (form.id==='agent-form') {
+      if (agentChatRun) { agentChatRun.controller.abort(); return; }
+      agentSend($('#agent-input').value);
+      return;
+    }
+    if (form.id==='name-form') {
+      if (!lookup(form.dataset.id)) { dialog.close(); return; }
+      step(() => G.renameNode(state,form.dataset.id,$('#node-name').value));
+      renderGraph();
+      renderBar();
+    } else if (form.id==='canvas-form') {
+      const title = $('#canvas-title').value.trim();
+      if (!title) return;
+      step(() => { state.title = title; });
+      $('#project-name').textContent = title;
+    } else {
+      const value = $('#endpoint').value.trim();
+      if (value && !/^https?:\/\//i.test(value)) { toast('请输入 HTTP 或 HTTPS 端点'); return; }
+      endpoint = value;
+      updateMode();
+      renderGraph();
+      renderBar();
+    }
+    dialog.close();
+    persist();
+  });
+
+  function updateMode() {
+    $('#mode-label').textContent = endpoint ? '自定义端点' : localGenerationEndpoint ? '本机生图' : '离线编排';
+    if (state) renderBar();
+  }
+
+  if (zoomSlider) {
+    zoomSlider.addEventListener('input',() => {
+      if (!state) return;
+      zoomAt(Number(zoomSlider.value) / 100);
+    });
+  }
+
+  const editingCards = new Set();
+  let editingFrame = 0;
+
+  function queueInputPreview(node) {
+    editingCards.add(node);
+    if (editingFrame) return;
+    editingFrame = requestAnimationFrame(() => {
+      editingFrame = 0;
+      for (const edited of editingCards) {
+        if (lookup(edited.id)!==edited) continue;
+        const view = renderedCards.get(edited.id);
+        if (!view) continue;
+        if (edited.type==='text') {
+          const preview = $('.note-preview',view.element);
+          if (preview) preview.innerHTML = notePreview(edited);
+        } else if (edited.type==='agent') {
+          $('.agent-instruction',view.element).innerHTML = agentInstruction(edited);
+        } else if (edited.type==='generate') {
+        }
+        view.key = nodeVisualKey(edited);
+      }
+      editingCards.clear();
+    });
+  }
+
+  document.addEventListener('input',(event) => {
+    const control = event.target;
+    if (!(control instanceof Element) || !state) return;
+    if (control.id==='node-search') { $('#search-results').innerHTML = searchResults(control.value); return; }
+    if (control.id==='panel-search') {
+      if (panelKind==='library') librarySearch = control.value; else historySearch = control.value;
+      renderAssetGrid();
+      return;
+    }
+    if (control.dataset.processing) {
+      const target = lookup(currentMenu?.id);
+      if (!['processing','params'].includes(currentMenu?.kind) || target?.type!=='generate') return;
+      const key = control.dataset.processing;
+      checkpoint('processing:' + target.id + ':' + key);
+      const next = control.type==='checkbox' ? control.checked : Number(control.value);
+      target.processing[key] = next;
+      if (key==='colorCorrection') for (const slider of popover.querySelectorAll('input[type="range"]')) slider.disabled = !next;
+      const display = popover.querySelector('[data-correction-value="' + key + '"]');
+      if (display) display.value = correctionValue(next);
+      persist();
+      return;
+    }
+    if (control.dataset.agentId) {
+      const target = lookup(control.dataset.agentId);
+      if (target?.type==='agent') {
+        checkpoint('agent:' + target.id);
+        target.instruction = control.value;
+        queueInputPreview(target);
+        persist();
+      }
+      return;
+    }
+    if (control.dataset.noteId) {
+      const target = lookup(control.dataset.noteId);
+      if (target?.type==='text') {
+        checkpoint('note:' + target.id);
+        target.text = control.value;
+        queueInputPreview(target);
+        persist();
+      }
+      return;
+    }
+    if (!control.dataset.id) return;
+    const target = lookup(control.dataset.id);
+    if (!target) return;
+    if (control.dataset.field) {
+      checkpoint('field:' + target.id + ':' + control.dataset.field);
+      target.fields[control.dataset.field] = control.value;
+      if (control.dataset.field==='subject') mentionOptions(control,target);
+      queueInputPreview(target);
+    } else if (control.dataset.setting) {
+      checkpoint('setting:' + target.id + ':' + control.dataset.setting);
+      target[control.dataset.setting] = control.value;
+      const out = $('.inspector-size',popover);
+      if (out) out.textContent = sizeText(target);
+    } else return;
+    persist();
+  });
+
+  dialog.addEventListener('change',(event) => {
+    const setting = event.target.dataset.agentSetting;
+    if (!['agentModel','agentEffort'].includes(setting)) return;
+    const node = lookup($('[data-agent-id]',dialog)?.dataset.agentId);
+    if (node?.type!=='agent') return;
+    checkpoint();
+    node[setting] = event.target.value;
+    if (setting==='agentModel' && !effectiveAgentModel(node)?.efforts.includes(node.agentEffort)) node.agentEffort = '';
+    if (setting==='agentModel') refreshAgentPicker();
+    renderGraph();
+    persist();
+  });
+
+  dialog.addEventListener('close',() => { if (state) renderGraph(); });
+
+  // Leaving a field ends its typing step; the next edit there is a new undo step.
+  details.addEventListener('focusout',() => history.seal());
+  dialog.addEventListener('focusout',() => history.seal());
+  // A text node edited on the card stops editing when it loses focus.
+  nodesLayer.addEventListener('focusout',(event) => {
+    const target = event.target;
+    if (!(target instanceof Element) || !target.matches('textarea[data-note-id]')) return;
+    setTimeout(() => {
+      if (editingNote && !(document.activeElement instanceof Element && document.activeElement.matches('textarea[data-note-id]'))) endNoteEdit();
+    },0);
+  });
+
+  $('#agent-input').addEventListener('keydown',(event) => {
+    if (event.key==='Enter' && !event.shiftKey && !event.isComposing && event.keyCode!==229) {
+      event.preventDefault();
+      if (!agentChatRun) agentSend($('#agent-input').value);
+    }
+  });
+
+  function hoverTarget(event) {
+    const control = event.target.closest('[data-ref],.ref-chip');
+    return control ? control.dataset.ref || control.dataset.id : undefined;
+  }
+
+  document.addEventListener('pointerover',(event) => {
+    const id = hoverTarget(event);
+    if (id) highlight(id);
+  });
+
+  document.addEventListener('pointerout',(event) => {
+    if (hoverTarget(event) && !event.relatedTarget?.closest?.('[data-ref],.ref-chip')) highlight(undefined);
+  });
+
+  function typing(target) { return target instanceof Element && Boolean(target.closest('textarea,input,select,[contenteditable=true]')); }
+
+  // F4: Esc while dragging a node or panning puts everything back where it was.
+  function cancelDrag() {
+    const current = drag;
+    if (!current) return;
+    if (current.kind==='move') {
+      const node = lookup(current.id);
+      if (node && current.moved) {
+        node.x = current.initial.x;
+        node.y = current.initial.y;
+        history.discard();
+      }
+      current.moved = false;
+      endPointer({pointerId:current.pointer},true);
+      if (node) {
+        const element = renderedCards.get(node.id)?.element;
+        if (element) { element.style.left = node.x+'px'; element.style.top = node.y+'px'; }
+        drawEdges();
+        drawMini();
+      }
+      return;
+    }
+    if (current.kind==='pan') {
+      state.view = {...current.initial};
+      endPointer({pointerId:current.pointer},true);
+      showView();
+      return;
+    }
+    endPointer({pointerId:current.pointer},true);
+  }
+
+  document.addEventListener('keydown',(event) => {
+    // F3: keys that belong to an IME composition (confirming or cancelling a candidate) are not shortcuts.
+    if (event.isComposing || event.keyCode===229) return;
+    if (!state) return;
+    if (event.key==='Escape') {
+      // F4: an open dialog owns Esc.
+      if (dialog.open) return;
+      if (drag) cancelDrag();
+      else if (!popover.hidden) dismissMenu();
+      else if (refPick || focusEdit) exitMode();
+      else if (editingNote) endNoteEdit();
+      else if (libraryPickFor) { libraryPickFor = null; renderPanel(); }
+      else if (agentFull) { agentFull = false; renderAgent(); }
+      return;
+    }
+    if (currentMenu?.kind==='mention' && event.key==='Enter' && event.target===currentMenu.field && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      $('[data-action="choose-mention"]',popover)?.click();
+      return;
+    }
+    if (currentMenu?.kind==='search' && event.key==='Enter' && event.target.id==='node-search') {
+      event.preventDefault();
+      $('#search-results [data-action="goto-node"]',popover)?.click();
+      return;
+    }
+    const undoKey = (event.metaKey || event.ctrlKey) && !event.altKey && !event.isComposing &&
+      (event.key.toLowerCase()==='z' || (event.ctrlKey && !event.metaKey && event.key.toLowerCase()==='y'));
+    // Text fields keep the browser's own undo history.
+    if (undoKey && !typing(event.target) && !dialog.open) {
+      event.preventDefault();
+      applyHistory(event.key.toLowerCase()==='y' || event.shiftKey ? 1 : -1);
+      return;
+    }
+    // ⌘C copies the selected node (unless the user is selecting text somewhere).
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase()==='c' && !typing(event.target) && !dialog.open &&
+        selected?.kind==='node' && !String(getSelection())) {
+      event.preventDefault();
+      const target = lookup(selected.id);
+      if (target) copyNode(target);
+      return;
+    }
+    if (typing(event.target) || dialog.open || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.code==='Space' && !(event.target instanceof Element && event.target.closest('button'))) {
+      event.preventDefault();
+      spaceHeld = true;
+      document.body.classList.add('pan-ready');
+    } else if ((event.key==='Delete' || event.key==='Backspace') && selected) {
+      // F2: only when focus is on the canvas, the page body or a node card (not a button or menu).
+      const focus = event.target;
+      if (!(focus===document.body || focus===document.documentElement || focus===canvas ||
+          (focus instanceof Element && focus.matches(nodeSelector)))) return;
+      event.preventDefault();
+      if (selected.kind==='node') {
+        const doomed = lookup(selected.id);
+        const running = doomed && (runIsActive(doomed.id) || (jobsInFlight.has(doomed.id) && !jobsInFlight.get(doomed.id).offline));
+        if (running && !confirm('「' + doomed.name + '」正在运行，删除会取消当前任务。确定删除吗？')) return;
+        removeNode(doomed);
+      } else {
+        if (state.edges.some((edge) => edge.id===selected.id)) step(() => G.removeEdge(state,selected.id));
+        setSelection(null,null);
+        persist();
+      }
+    } else if (event.key==='Enter' && event.target.matches?.('.port[data-port]')) {
+      // U5: keyboard users open the port menu from a focused port.
+      event.preventDefault();
+      openPortMenu(event.target);
+    } else if (event.key==='Enter' && event.target.matches?.(nodeSelector)) {
+      const target = lookup(event.target.dataset.node);
+      setSelection('node',event.target.dataset.node);
+      if (target?.type==='text') startNoteEdit(target);
+      else if (target?.type==='generate') focusPrompt();
+    }
+  });
+
+  function releaseSpace() {
+    spaceHeld = false;
+    document.body.classList.toggle('pan-ready',panTool);
+  }
+
+  window.addEventListener('keyup',(event) => { if (event.code==='Space') releaseSpace(); });
+  window.addEventListener('blur',releaseSpace);
+  window.addEventListener('pagehide',() => { if (state && storage) saveDraft(true); });
+  document.addEventListener('visibilitychange',() => {
+    if (!state || !storage) return;
+    if (document.visibilityState==='hidden') saveDraft(true);
+    else if (saveRevision>savedRevision) queueAutosave();
+  });
+
+  // F5: active touches, so two fingers can pinch-zoom the canvas.
+  const touches = new Map();
+  let pinch = null;
+
+  function pinchState() {
+    const [a,b] = [...touches.values()];
+    const mid = localPoint((a.x+b.x)/2,(a.y+b.y)/2);
+    return {distance:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),mid};
+  }
+
+  function beginPinch() {
+    if (drag) cancelDrag();
+    closePopover();
+    pinch = pinchState();
+    for (const id of touches.keys()) { try { canvas.setPointerCapture(id); } catch { /* the pointer may already be gone */ } }
+  }
+
+  function movePinch() {
+    const now = pinchState();
+    state.view.x += now.mid.x-pinch.mid.x;
+    state.view.y += now.mid.y-pinch.mid.y;
+    zoomAt(state.view.scale*now.distance/pinch.distance,now.mid);
+    pinch = now;
+  }
+
+  function releaseTouch(event) {
+    if (!touches.delete(event.pointerId)) return;
+    if (pinch && touches.size<2) pinch = null;
+  }
+
+  function beginPointer(event) {
+    if (!state || event.button===2) return;
+    if (event.pointerType==='touch') {
+      touches.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      if (touches.size===2) { beginPinch(); event.preventDefault(); return; }
+      if (touches.size>2) return;
+    }
+    if (drag) return;
+    const point = localPoint(event.clientX,event.clientY);
+    const element = event.target.closest(nodeSelector);
+    const node = element && lookup(element.dataset.node);
+    const portEl = event.target.closest('[data-port]');
+    const touchPan = event.pointerType==='touch' && !node && !event.target.closest('[data-action],button');
+    const canPan = event.button===1 || (event.button===0 && (spaceHeld || panTool || touchPan));
+    if (canPan) {
+      closePopover();
+      drag = {kind:'pan',point,initial:{...state.view},pointer:event.pointerId,touch:event.pointerType==='touch',travel:0};
+      document.body.classList.add('is-panning');
+    } else if (portEl && node) {
+      closePopover();
+      const direction = portEl.dataset.port;
+      drag = {kind:'wire',id:node.id,direction,start:point,point:worldPoint(point),fixed:portPoint(node,direction),pointer:event.pointerId};
+      portEl.classList.add('is-source');
+      drawPendingEdge();
+    } else if (node && !event.target.closest('[data-action],button,textarea')) {
+      // Picking modes: the click is consumed and the selection stays on the generator.
+      if (refPick && event.button===0) { event.preventDefault(); pickReference(node); return; }
+      if (focusEdit && event.button===0) {
+        event.preventDefault();
+        if (canRepaint(node)) { exitMode(); openRepaint(node); }
+        else toast('请点选一张已生成的图片');
+        return;
+      }
+      setSelection('node',node.id);
+      const previewClick = event.button===0 && Boolean(event.target.closest('[data-preview]'));
+      drag = {kind:'move',id:node.id,point,initial:{x:node.x,y:node.y},pointer:event.pointerId,previewClick};
+      if (previewClick) return;
+    } else if (!node && !event.target.closest('[data-action],button')) {
+      if (refPick || focusEdit) return;
+      setSelection(null,null);
+      return;
+    } else {
+      return;
+    }
+    if (event.button===0 && !typing(document.activeElement)) canvas.focus({preventScroll:true});
+    canvas.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  canvas.addEventListener('pointerdown',beginPointer);
+
+  function updateWireHover(card) {
+    if (card===wireHover) return;
+    wireHover?.classList.remove('wire-target');
+    wireHover = card;
+    wireHover?.classList.add('wire-target');
+  }
+
+  function wireDestination(wire,card) {
+    const targetId = card?.dataset.node;
+    if (!targetId || targetId===wire.id) return null;
+    const outgoing = wire.direction==='out';
+    return outgoing ? [wire.id,targetId] : [targetId,wire.id];
+  }
+
+  function movePointer(event) {
+    if (!drag || drag.pointer!==event.pointerId) return;
+    const point = localPoint(event.clientX,event.clientY);
+    if (drag.kind==='wire') {
+      drag.point = worldPoint(point);
+      drawPendingEdge();
+      const card = document.elementFromPoint(event.clientX,event.clientY)?.closest(nodeSelector);
+      const ends = wireDestination(drag,card);
+      updateWireHover(ends && G.canConnect(state,...ends) ? card : null);
+    } else {
+      const dx = point.x-drag.point.x, dy = point.y-drag.point.y;
+      if (drag.kind==='pan') {
+        state.view.x = drag.initial.x+dx;
+        state.view.y = drag.initial.y+dy;
+        drag.travel = Math.max(drag.travel,Math.hypot(dx,dy));
+        showView(true);
+      } else if (Math.abs(dx)+Math.abs(dy)>2 || drag.moved) {
+        const node = lookup(drag.id);
+        const element = node && renderedCards.get(node.id)?.element;
+        // K3: the node was deleted (or undone) mid-drag.
+        if (!element) return endPointer({pointerId:drag.pointer},true);
+        if (!drag.moved) checkpoint();
+        drag.moved = true;
+        node.x = drag.initial.x+dx/state.view.scale;
+        node.y = drag.initial.y+dy/state.view.scale;
+        if (snapGrid) {
+          node.x = Math.round(node.x/gridStep)*gridStep;
+          node.y = Math.round(node.y/gridStep)*gridStep;
+        }
+        element.style.left = node.x+'px';
+        element.style.top = node.y+'px';
+        for (const edge of incidentEdges.get(node.id) || []) positionEdge(edge);
+        moveMiniMark(node);
+        if (selected?.id===node.id) positionBar();
+      }
+    }
+  }
+
+  canvas.addEventListener('pointermove',(event) => {
+    if (touches.has(event.pointerId)) {
+      touches.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      if (pinch) { movePinch(); return; }
+    }
+    if (!drag || drag.pointer!==event.pointerId) return;
+    if (drag.previewClick) {
+      const point = localPoint(event.clientX,event.clientY);
+      if (Math.hypot(point.x-drag.point.x,point.y-drag.point.y)<4) return;
+      drag.previewClick = false;
+      canvas.setPointerCapture(event.pointerId);
+      if (!typing(document.activeElement)) canvas.focus({preventScroll:true});
+    }
+    lastPointer = event;
+    if (pointerFrame) return;
+    pointerFrame = requestAnimationFrame(() => {
+      pointerFrame = 0;
+      movePointer(lastPointer);
+    });
+  });
+
+  function finishWire(wire,event) {
+    if (!lookup(wire.id)) return;
+    const hit = document.elementFromPoint(event.clientX,event.clientY);
+    const point = localPoint(event.clientX,event.clientY);
+    // A click (not a drag) on a ⊕ port opens its menu.
+    if (Math.hypot(point.x-wire.start.x,point.y-wire.start.y) < 6) {
+      const portEl = hit?.closest('.port[data-port]');
+      if (portEl) openPortMenu(portEl,event);
+      return;
+    }
+    const card = hit?.closest(nodeSelector);
+    if (card) {
+      const ends = wireDestination(wire,card);
+      if (!ends) return;
+      const existing = state.edges.length;
+      const edge = step(() => G.connect(state,...ends));
+      if (state.edges.length===existing) history.discard();
+      setSelection('node',edge.target);
+      persist();
+      toast('已连接 · ' + edge.role);
+      return;
+    }
+
+    if (!hit || !canvas.contains(hit) || hit.closest('[data-action], #empty, #drop-overlay')) return;
+    const origin = lookup(wire.id);
+    const makeText = event.altKey && wire.direction==='out' && (origin?.type==='reference' || origin?.type==='result');
+    const world = worldPoint(point);
+    if (!makeText) return openWireMenu(wire,event,world);
+    const {node} = step(() => G.createAtWireEnd(state,wire.id,wire.direction,world,'text'));
+    setSelection('node',node.id);
+    persist();
+    toast('已新建并连接' + typeInfo[node.type][0] + '节点');
+  }
+
+  function endPointer(event,cancelled=false) {
+    if (!drag || drag.pointer!==event.pointerId || drag.ending) return;
+    const finished = drag;
+    finished.ending = true;
+    try {
+      if (pointerFrame) {
+        cancelAnimationFrame(pointerFrame);
+        pointerFrame = 0;
+        if (!cancelled && finished.kind!=='wire' && lastPointer) movePointer(lastPointer);
+      }
+    } finally {
+      // K3: whatever happens above, the canvas never stays stuck in a drag.
+      lastPointer = null;
+      drag = null;
+      document.body.classList.remove('is-panning');
+      try {
+        if (finished.kind==='wire') {
+          updateWireHover(null);
+          drawPendingEdge();
+          $('.port.is-source',nodesLayer)?.classList.remove('is-source');
+          try { if (!cancelled) finishWire(finished,event); }
+          catch (error) { report(error); }
+        } else if (finished.kind==='move' && finished.moved) {
+          drawEdges();
+          drawMini();
+                persist();
+        } else if (finished.kind==='pan' && finished.touch && !cancelled && finished.travel<6) {
+          // F5: a touch that barely moved is a tap on empty canvas: keep the view and clear the selection.
+          state.view = {...finished.initial};
+          showView();
+          setSelection(null,null);
+        } else if (finished.kind==='pan' && (state.view.x!==finished.initial.x || state.view.y!==finished.initial.y)) {
+          persist();
+        }
+      } finally {
+        if (canvas.hasPointerCapture(finished.pointer)) canvas.releasePointerCapture(finished.pointer);
+      }
+    }
+  }
+
+  canvas.addEventListener('pointerup',(event) => { releaseTouch(event); endPointer(event); });
+  canvas.addEventListener('pointerleave',(event) => { if (drag?.previewClick) endPointer(event,true); });
+  canvas.addEventListener('pointercancel',(event) => { releaseTouch(event); endPointer(event,true); });
+  canvas.addEventListener('lostpointercapture',(event) => { if (!pinch) releaseTouch(event); endPointer(event,true); });
+  canvas.addEventListener('auxclick',(event) => { if (event.button===1) event.preventDefault(); });
+  canvas.addEventListener('contextmenu',(event) => {
+    if (!state || event.target.closest('.edge-label,[data-action]') ) return;
+    event.preventDefault();
+    const card = event.target.closest(nodeSelector);
+    if (!card) return openCanvasMenu({x:event.clientX,y:event.clientY});
+    const node = lookup(card.dataset.node);
+    if (!node) return;
+    setSelection('node',node.id);
+    openNodeMenu(node,{x:event.clientX,y:event.clientY});
+  });
+
+  canvas.addEventListener('dblclick',(event) => {
+    if (!state) return;
+    const card = event.target.closest(nodeSelector);
+    if (card) {
+      const node = lookup(card.dataset.node);
+      if (event.target.closest('[data-preview]') && canSeeImage(node)) {
+        event.preventDefault();
+        openImage(node);
+      } else if (event.target.closest('.node-header')) rename(node);
+      else if (node?.type==='text' && event.target.closest('.node-card') && !event.target.closest('textarea')) startNoteEdit(node);
+      return;
+    }
+    if (event.target.closest('button,[data-action]') || refPick || focusEdit) return;
+    const point = worldPoint(localPoint(event.clientX,event.clientY));
+    const node = step(() => G.addNode(state,'generate',{x:point.x-cardSize/2,y:point.y-cardSize/2}));
+    setSelection('node',node.id);
+    focusPrompt();
+    persist();
+  });
+
+  let wheelZoom, wheelPoint, wheelFrame;
+  canvas.addEventListener('wheel',(event) => {
+    if (!state || drag) return;
+    event.preventDefault();
+    closePopover();
+    const factor = event.deltaMode===1 ? 16 : event.deltaMode===2 ? 240 : 1;
+    wheelZoom = (wheelZoom ?? state.view.scale)*Math.exp(-Math.max(-180,Math.min(180,event.deltaY*factor))*.0027);
+    wheelPoint = localPoint(event.clientX,event.clientY);
+    if (wheelFrame) return;
+    wheelFrame = requestAnimationFrame(() => {
+      wheelFrame = null;
+      zoomAt(wheelZoom,wheelPoint);
+      wheelZoom = undefined;
+    });
+  },{passive:false});
+
+  const mini = $('#mini');
+  function moveMini(event) {
+    if (!miniTransform) return;
+    closePopover();
+    const bounds = mini.getBoundingClientRect();
+    const {x,y,s} = miniTransform;
+    centerAt({x:((event.clientX-bounds.left)/bounds.width*166-x)/s,y:((event.clientY-bounds.top)/bounds.height*94-y)/s});
+  }
+
+  mini.addEventListener('pointerdown',(event) => {
+    if (!state?.nodes.length) return;
+    miniPointer = event.pointerId;
+    mini.setPointerCapture(event.pointerId);
+    moveMini(event);
+  });
+  mini.addEventListener('pointermove',(event) => { if (event.pointerId===miniPointer) moveMini(event); });
+  mini.addEventListener('lostpointercapture',() => { miniPointer=null; persist(); });
+
+  const fileDrag = (event) => event.dataTransfer.types.includes('Files');
+  const assetMime = 'application/x-canvas-asset';
+  const assetDrag = (event) => event.dataTransfer.types.includes(assetMime);
+  canvas.addEventListener('dragenter',(event) => {
+    if (!fileDrag(event)) return;
+    dragDepth++;
+    $('#drop-overlay').hidden = false;
+  });
+  canvas.addEventListener('dragover',(event) => {
+    if (!fileDrag(event) && !assetDrag(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  canvas.addEventListener('dragleave',(event) => {
+    if (!fileDrag(event)) return;
+    dragDepth = Math.max(0,dragDepth-1);
+    if (!dragDepth) $('#drop-overlay').hidden = true;
+  });
+  canvas.addEventListener('drop',(event) => {
+    if (!state) return;
+    if (assetDrag(event)) {
+      event.preventDefault();
+      try {
+        const {kind,index} = JSON.parse(event.dataTransfer.getData(assetMime));
+        const asset = (kind==='library' ? libraryItems : historyItems)?.[index];
+        const world = worldPoint(localPoint(event.clientX,event.clientY));
+        if (asset) nodeFromAsset(asset,{point:{x:world.x-cardSize/2,y:world.y-cardSize/2}}).catch(report);
+      } catch (error) { report(error); }
+      return;
+    }
+    if (!fileDrag(event)) return;
+    event.preventDefault();
+    dragDepth=0;
+    $('#drop-overlay').hidden = true;
+    const files = event.dataTransfer.files;
+    const node = lookup(event.target.closest(nodeSelector)?.dataset.node);
+    if (node?.type === 'text' && files.length === 1 && isTextDocument(files[0])) {
+      anchorDocument(node,files[0]).catch(report);
+    } else {
+      importReferences(files,{point:worldPoint(localPoint(event.clientX,event.clientY))}).catch(report);
+    }
+  });
+  sidePanel.addEventListener('dragstart',(event) => {
+    const item = event.target.closest?.('.asset');
+    if (!item) return;
+    event.dataTransfer.setData(assetMime,JSON.stringify({kind:item.dataset.kind,index:Number(item.dataset.index)}));
+    event.dataTransfer.effectAllowed = 'copy';
+  });
+  window.addEventListener('dragover',(event) => { if (fileDrag(event) || assetDrag(event)) event.preventDefault(); });
+  window.addEventListener('drop',(event) => { if (fileDrag(event) || assetDrag(event)) event.preventDefault(); });
+  window.addEventListener('paste',(event) => {
+    if (!state || dialog.open) return;
+    // F7: pasting text into a field is the field's business, never an asset import.
+    if (typing(document.activeElement) && event.clipboardData?.types.includes('text/plain')) return;
+    const files = [...(event.clipboardData?.items ?? [])].filter((item) => item.kind==='file').map((item) => item.getAsFile()).filter(Boolean);
+    if (!files.length) {
+      // Nothing from the system clipboard: paste the nodes copied on the canvas.
+      if (nodeClip && !typing(document.activeElement)) { event.preventDefault(); pasteClip(); }
+      return;
+    }
+    event.preventDefault();
+    importReferences(files).catch(report);
+  });
+
+  fileInput.addEventListener('change',() => {
+    if (!fileInput.files.length) return;
+    const target = fileTarget;
+    const files = [...fileInput.files];
+    fileTarget = undefined;
+    fileInput.value = '';
+    if (target?.library) { addLibraryFiles(files).catch(report); return; }
+    importReferences(files,target).catch(report);
+  });
+
+  documentInput.addEventListener('change',() => {
+    const file = documentInput.files[0];
+    const node = lookup(documentTarget);
+    documentInput.value = '';
+    documentTarget = undefined;
+    if (file && node?.type === 'text') anchorDocument(node,file).catch(report);
+  });
+
+  draftInput.addEventListener('change',() => {
+    const file = draftInput.files[0];
+    draftInput.value = '';
+    if (file) importDraft(file).catch(report);
+  });
+
+  const layoutMode = () => wide() ? 'side' : narrow() ? 'sheet' : 'drawer';
+  let lastMode = layoutMode();
+  window.addEventListener('resize',() => {
+    if (!state) return;
+    closePopover();
+    if (narrow() !== lastNarrow) {
+      lastNarrow = narrow();
+      if (lastNarrow) {
+        $('#mini').hidden = true;
+        $('[data-action="minimap"]').setAttribute('aria-pressed','false');
+      }
+    }
+    let modeChanged = false;
+    if (layoutMode()!==lastMode) {
+      modeChanged = true;
+      lastMode = layoutMode();
+    }
+    if (restoreFit) { requestAnimationFrame(() => fit()); lastSize = {w:canvas.clientWidth,h:canvas.clientHeight}; return; }
+    // F1: crossing a layout tier refits; within a tier the centre point stays fixed.
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (modeChanged && w && h) {
+      lastSize = {w,h};
+      fit();
+      return;
+    }
+    if (w && h && (w!==lastSize.w || h!==lastSize.h)) {
+      state.view.x += (w-lastSize.w)/2;
+      state.view.y += (h-lastSize.h)/2;
+      lastSize = {w,h};
+    }
+    showView();
+  });
+
+  async function imageSeed(seed,{origin = {x:0,y:0},flag = example} = {}) {
+    const refs = seed.references ?? [];
+    const hydrated = await Promise.all(refs.map(async (ref) => {
+      if (!ref.dataUrl && !ref.url) return {};
+      try { return await R.resolveReference(ref); }
+      catch (error) { report(error); return {}; }
+    }));
+    let nextY = origin.y;
+    const sources = refs.map((ref,index) => {
+      const image = hydrated[index];
+      const node = G.addNode(state,'reference',{...image,name:ref.name || image.name,x:origin.x,y:nextY,example:flag});
+      nextY += cardSize + 52;
+      return node;
+    });
+    const generator = G.addNode(state,'generate',{
+      name:'图像生成',x:origin.x + 420,y:origin.y + (sources.length>1 ? (nextY-origin.y-52-cardSize)/2 : 0),
+      fields:seed.fields,ratio:seed.ratio,resolution:seed.resolution,customWidth:seed.customWidth,customHeight:seed.customHeight,example:flag,
+    });
+    sources.forEach((source,index) => G.connect(state,source.id,generator.id,
+      G.roles.includes(refs[index].role)?refs[index].role:G.roles[0]));
+    if (seed.result) {
+      let resultImage;
+      try { resultImage = await R.resolveReference(seed.result); } catch (error) { report(error); }
+      const output = G.makeResult(state,generator.id);
+      if (seed.result.name) G.renameNode(state,output.id,seed.result.name);
+      const {dataUrl = '',width = 0,height = 0,media = null} = resultImage ?? {};
+      Object.assign(output,{dataUrl,width,height,media,example:flag,status:resultImage?'ready':'waiting',y:generator.y});
+    }
+    return {kind:'node',id:generator.id};
+  }
+
+  // F1: re-centre on the saved world point for the current viewport; if the saved view would show
+  // none of the nodes (different screen, rotation), fit everything instead.
+  function restoreView(saved) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const scale = Math.max(.08,Math.min(4,state.view.scale));
+    state.view.scale = scale;
+    if ([saved?.w,saved?.h,saved?.cx,saved?.cy].every(Number.isFinite) && saved.w>0 && saved.h>0) {
+      state.view.x = w/2 - saved.cx*scale;
+      state.view.y = h/2 - saved.cy*scale;
+    }
+    const bounds = graphBounds();
+    if (bounds) {
+      // Refit when the screen differs a lot from the one the draft was saved on, or when more than
+      // half of the nodes' bounding box would sit outside the visible area.
+      const differs = Number.isFinite(saved?.w) && Number.isFinite(saved?.h) && saved.w>0 && saved.h>0 &&
+        (Math.abs(w-saved.w)/saved.w>.2 || Math.abs(h-saved.h)/saved.h>.2);
+      const left = -state.view.x/scale, top = -state.view.y/scale;
+      const right = left + w/scale, bottom = top + h/scale;
+      const overlap = Math.max(0,Math.min(right,bounds.x+bounds.w)-Math.max(left,bounds.x)) *
+        Math.max(0,Math.min(bottom,bounds.y+bounds.h)-Math.max(top,bounds.y));
+      if (differs || overlap < bounds.w*bounds.h/2) return fit(false);
+    }
+    showView();
+  }
+
+  async function start() {
+    let seed;
+    let key = 'default';
+    try { ({key,value:seed} = await R.readSeed()); }
+    catch (error) { key=error.seedKey || key; report(error); }
+    storage = await R.openStorage(key);
+    let saved;
+    let interrupted = false;
+    try { saved = await storage.load(); } catch (error) { report(error); }
+    try { agentOpen = localStorage.getItem('canvas-agent-open')==='1'; } catch { agentOpen = false; }
+    lastNarrow = narrow();
+    if (lastNarrow) {
+      $('#mini').hidden = true;
+      $('[data-action="minimap"]').setAttribute('aria-pressed','false');
+    }
+    if (saved?.state) {
+      state = G.create(saved.state);
+      selected = saved.selected && (lookup(saved.selected.id) || state.edges.some((edge) => edge.id===saved.selected.id)) ? saved.selected : null;
+      endpoint = typeof saved.endpoint==='string'?saved.endpoint:'';
+      example = Boolean(saved.example);
+      restoreFit = false;
+      for (const item of state.nodes) if (item.status==='running') {
+        item.status = 'error';
+        item.error = '上次请求中断，可以重试。';
+        interrupted = true;
+      }
+    } else {
+      example = key==='default' && !seed;
+      const config = seed || (example ? JSON.parse($('#canvas-demo').textContent) : {title:'新工作流',fields:{}});
+      state = G.create({title:config.title});
+      selected = await imageSeed(config);
+    }
+    $('#project-name').textContent = state.title;
+    $('#demo-badge').hidden = !example;
+    updateMode();
+    renderAgent();
+    renderPanel();
+    renderGraph();
+    renderBar();
+    lastSize = {w:canvas.clientWidth,h:canvas.clientHeight};
+    if (restoreFit) fit();
+    else {
+      restoreView(saved?.viewport);
+      setSaveState('saved','已载入本机草稿');
+      if (interrupted) persist();
+    }
+    lastSize = {w:canvas.clientWidth,h:canvas.clientHeight};
+    window.setTimeout(() => { restoreFit = false; },250);
+  }
+
+  start().catch((error) => {
+    setSaveState('failed','打开失败');
+    report(error);
+  });
+})();

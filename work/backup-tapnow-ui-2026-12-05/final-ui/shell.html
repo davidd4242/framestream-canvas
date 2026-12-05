@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>帧流 · 无限画布</title>
+<style>/* STYLES */</style>
+</head>
+<body>
+<div id="app">
+  <section class="canvas" id="canvas" tabindex="-1" aria-label="无限画布">
+    <div id="grid"></div>
+    <div id="stage">
+      <svg id="edges" class="edge-layer" width="1" height="1" aria-label="节点连线"></svg>
+      <div id="edge-labels"></div>
+      <div id="nodes"></div>
+    </div>
+    <div id="empty" hidden>
+      <span data-icon="network"></span>
+      <strong>开始你的创作画布</strong>
+      <p>拖入本地图片、PSD 或视频，或创建一个生图节点。</p>
+      <button type="button" class="button generate-button" data-action="new">新建生图节点</button>
+    </div>
+    <div id="drop-overlay" hidden><span data-icon="upload"></span>松开以导入参考素材</div>
+  </section>
+
+  <header class="top-float">
+    <div class="top-pill glass">
+      <div class="identity">
+        <span class="logo" aria-hidden="true"><i></i><i></i></span>
+        <span>帧流</span>
+      </div>
+      <span class="pill-sep" aria-hidden="true"></span>
+      <div class="project">
+        <strong id="project-name">工作台</strong>
+        <span id="demo-badge" class="badge" hidden>演示</span>
+      </div>
+      <span class="pill-sep count-sep" aria-hidden="true"></span>
+      <span id="graph-count" class="graph-count"></span>
+    </div>
+
+    <div class="top-pill glass top-actions">
+      <button type="button" class="save-status" id="save-button" data-action="retry-save" data-state="pending" aria-live="polite"><span class="save-dot" aria-hidden="true"></span><span id="save-status">正在打开</span></button>
+      <span class="pill-sep save-sep" aria-hidden="true"></span>
+      <button type="button" class="top-button" data-action="settings" title="生成方式与端点设置">
+        <span data-icon="settings"></span>
+        <span id="mode-label">离线编排</span>
+      </button>
+      <button type="button" class="icon-button panels" data-action="inspector" aria-label="切换节点参数面板" aria-pressed="false" title="切换节点参数面板">
+        <span data-icon="sliders"></span>
+      </button>
+    </div>
+  </header>
+
+  <nav class="rail glass" aria-label="画布工具">
+    <button type="button" class="rail-tool primary" data-action="new-menu" aria-label="新增节点" title="新增节点"><span data-icon="plus"></span></button>
+    <button type="button" class="rail-tool" data-action="new-text" aria-label="新建文本节点" title="新建文本节点"><span data-icon="document"></span></button>
+    <button type="button" class="rail-tool" data-action="upload" aria-label="导入参考素材" title="导入图片、PSD 或视频"><span data-icon="upload"></span></button>
+    <div class="rail-line" aria-hidden="true"></div>
+    <button type="button" class="rail-tool active" data-action="select-tool" aria-label="选择工具" aria-pressed="true" title="选择"><span data-icon="cursor"></span></button>
+    <button type="button" class="rail-tool" data-action="pan-tool" aria-label="平移工具" aria-pressed="false" title="平移 · 按住空格"><span data-icon="hand"></span></button>
+    <button type="button" class="rail-tool" data-action="fit" aria-label="适应全部节点" title="适应全部节点"><span data-icon="fit"></span></button>
+    <div class="rail-line" aria-hidden="true"></div>
+    <button type="button" class="rail-tool" data-action="help" aria-label="操作说明" title="操作说明"><span data-icon="help"></span></button>
+  </nav>
+
+  <div class="navigation">
+    <div class="mini glass" id="mini" aria-label="小地图，拖动可平移画布">
+      <svg id="mini-map" viewBox="0 0 166 94" aria-hidden="true"></svg>
+    </div>
+    <div class="zooms glass">
+      <button type="button" class="icon-button" data-action="minimap" aria-label="切换小地图" aria-pressed="true" title="切换小地图"><span data-icon="map"></span></button>
+      <button type="button" class="icon-button" data-action="fit" aria-label="适应全部节点" title="适应全部节点"><span data-icon="fit"></span></button>
+      <i aria-hidden="true"></i>
+      <button type="button" class="icon-button" data-action="zoom-out" aria-label="缩小" title="缩小"><span data-icon="minus"></span></button>
+      <input type="range" id="zoom-slider" class="zoom-slider" min="15" max="250" step="1" value="100" aria-label="缩放滑块" title="拖动缩放画布">
+      <button type="button" data-action="zoom-reset" id="zoom-value" title="重置为 100%">100%</button>
+      <button type="button" class="icon-button" data-action="zoom-in" aria-label="放大" title="放大"><span data-icon="plus"></span></button>
+    </div>
+  </div>
+
+  <div class="canvas-hint"><kbd>空格</kbd><span>平移</span><i></i><span>滚轮缩放</span><i></i><span>拖入素材</span></div>
+
+  <aside class="inspector glass" id="inspector" aria-label="节点参数" hidden>
+    <div id="details"></div>
+  </aside>
+</div>
+
+<div id="popover" class="glass" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="dialog"><div id="dialog-content"></div></dialog>
+<input type="file" id="file-input" accept="image/*,video/*,.psd,.psb,.tif,.tiff,.heic,.heif,.mp4,.m4v,.mov,.webm" multiple hidden>
+<input type="file" id="document-input" accept=".txt,.md,.markdown,.pdf,.docx" hidden>
+<script id="canvas-demo" type="application/json">/* DEMO */</script>
+<script>/* GRAPH */</script>
+<script>/* RUNTIME */</script>
+<script>/* UI */</script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>帧流 · 无限画布</title>
+<style>/* STYLES */</style>
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="identity"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span><span>帧流</span><small>无限画布</small></div>
+    <div class="project"><span class="project-divider"></span><strong id="project-name">工作台</strong><span id="demo-badge" class="badge" hidden>演示项目</span></div>
+    <div class="top-actions"><span class="save-status"><span></span><span id="save-status">正在打开</span></span>
+    <button type="button" class="top-button" data-action="settings" title="生成方式"><span data-icon="settings"></span><span id="mode-label">离线编排</span></button>
+    <button type="button" class="icon-button panels" data-action="inspector" aria-label="切换参数面板" title="切换参数面板"><span data-icon="panel"></span></button></div>
+  </header>
+  <main class="workspace">
+    <nav class="rail" aria-label="画布工具">
+      <div class="rail-main">
+        <button type="button" class="rail-tool primary" data-action="new" aria-label="新建生图节点" title="新建生图节点"><span data-icon="plus"></span></button>
+        <button type="button" class="rail-tool" data-action="upload" aria-label="导入参考图" title="导入参考图"><span data-icon="upload"></span></button>
+        <div class="rail-line"></div>
+        <button type="button" class="rail-tool active" data-action="select-tool" aria-label="选择工具" aria-pressed="true" title="选择"><span data-icon="cursor"></span></button>
+        <button type="button" class="rail-tool" data-action="pan-tool" aria-label="平移工具" aria-pressed="false" title="平移 · 空格"><span data-icon="hand"></span></button>
+        <button type="button" class="rail-tool" data-action="fit" aria-label="适应全部节点" title="适应全部节点"><span data-icon="fit"></span></button>
+      </div>
+      <button type="button" class="rail-tool" data-action="help" aria-label="操作说明" title="操作说明"><span data-icon="help"></span></button>
+    </nav>
+    <section class="canvas" id="canvas" aria-label="无限画布">
+      <div id="grid"></div>
+      <div class="canvas-heading"><span data-icon="network"></span><strong>工作流</strong><span id="graph-count"></span></div>
+      <div id="stage">
+        <svg id="edges" class="edge-layer" width="1" height="1" aria-label="节点连线"></svg>
+        <div id="edge-labels"></div>
+        <div id="nodes"></div>
+      </div>
+      <div id="empty" hidden>
+        <span data-icon="network"></span><strong>开始你的工作流</strong>
+        <p>导入一张参考图，或创建生图节点。</p>
+        <button type="button" class="button" data-action="new">新建生图节点</button>
+      </div>
+      <div id="drop-overlay" hidden><span data-icon="upload"></span>松开以导入参考图</div>
+      <div class="navigation">
+        <div class="mini glass" id="mini" aria-label="小地图，拖动可平移画布"><svg id="mini-map" viewBox="0 0 166 94" aria-hidden="true"></svg></div>
+        <div class="zooms glass">
+          <button type="button" class="icon-button" data-action="minimap" aria-label="切换小地图" aria-pressed="true" title="切换小地图"><span data-icon="map"></span></button><i></i>
+          <button type="button" class="icon-button" data-action="zoom-out" aria-label="缩小" title="缩小"><span data-icon="minus"></span></button>
+          <button type="button" data-action="zoom-reset" id="zoom-value" title="重置为 100%">100%</button>
+          <button type="button" class="icon-button" data-action="zoom-in" aria-label="放大" title="放大"><span data-icon="plus"></span></button>
+          <button type="button" class="icon-button" data-action="fit" aria-label="缩放以显示全部节点" title="显示全部节点"><span data-icon="fit"></span></button>
+        </div>
+      </div>
+      <div class="canvas-hint"><kbd>空格</kbd><span>平移</span><i></i><span>滚轮缩放</span><i></i><span>拖入图片</span></div>
+    </section>
+    <aside class="inspector" id="inspector" aria-label="节点属性">
+      <div class="inspector-top"><div><span data-icon="sliders"></span><strong>节点参数</strong></div><button type="button" class="icon-button panel-close" data-action="inspector" aria-label="关闭参数面板"><span data-icon="close"></span></button></div>
+      <div id="details"></div>
+    </aside>
+  </main>
+</div>
+<div id="popover" class="glass" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="dialog"><div id="dialog-content"></div></dialog>
+<input type="file" id="file-input" accept="image/*" multiple hidden>
+<script id="canvas-demo" type="application/json">/* DEMO */</script>
+<script>/* GRAPH */</script>
+<script>/* RUNTIME */</script>
+<script>/* UI */</script>
+</body>
+</html>

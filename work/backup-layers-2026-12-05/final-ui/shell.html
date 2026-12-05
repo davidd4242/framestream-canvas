@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>帧流 · 无限画布</title>
+<style>/* STYLES */</style>
+</head>
+<body>
+<div id="app">
+  <section class="canvas" id="canvas" tabindex="-1" aria-label="无限画布">
+    <div id="grid"></div>
+    <div id="stage">
+      <svg id="edges" class="edge-layer" width="1" height="1" aria-label="节点连线"></svg>
+      <div id="edge-labels"></div>
+      <div id="nodes"></div>
+    </div>
+    <div id="empty" hidden>
+      <span data-icon="network"></span>
+      <strong>开始你的创作画布</strong>
+      <p>拖入本地图片、PSD 或视频，或创建一个图片生成节点。</p>
+      <button type="button" class="button generate-button" data-action="new">新建图片生成节点</button>
+    </div>
+    <div id="drop-overlay" hidden><span data-icon="upload"></span>松开以导入参考素材</div>
+  </section>
+
+  <div id="mode-banner" role="status" hidden></div>
+
+  <header class="topbar">
+    <div class="tb-group tb-left">
+      <button type="button" class="canvas-name" data-action="canvas-menu" aria-haspopup="menu" title="画布菜单">
+        <span class="logo" aria-hidden="true"><i></i><i></i></span>
+        <strong id="project-name">工作台</strong>
+        <span id="demo-badge" class="badge" hidden>演示</span>
+        <span data-icon="chevron"></span>
+      </button>
+      <button type="button" class="tb-pill" data-action="agent-toggle" id="agent-toggle" aria-pressed="false">Agent 画布</button>
+    </div>
+
+    <div class="tb-group tb-right">
+      <button type="button" class="tb-pill mode-pill" data-action="settings" title="生成方式与端点设置"><span data-icon="bolt"></span><span id="mode-label">离线编排</span></button>
+      <button type="button" class="tb-icon" data-action="search-open" aria-label="搜索节点" title="搜索节点"><span data-icon="search"></span></button>
+      <button type="button" class="tb-icon" data-action="more-menu" aria-label="更多工具" aria-haspopup="menu" title="更多工具"><span data-icon="menu"></span></button>
+      <button type="button" class="tb-pill share-pill" data-action="share-menu" aria-haspopup="menu"><span data-icon="share"></span><span class="share-text">分享</span></button>
+      <button type="button" class="save-status" id="save-button" data-action="retry-save" data-state="pending" aria-live="polite"><span class="save-dot" aria-hidden="true"></span><span id="save-status" class="sr-only">正在打开</span></button>
+      <span id="graph-count" class="sr-only"></span>
+    </div>
+  </header>
+
+  <nav class="dock" aria-label="画布工具">
+    <button type="button" class="dock-btn primary" data-action="new-menu" aria-label="新增" title="新增" aria-haspopup="menu"><span data-icon="plus"></span></button>
+    <button type="button" class="dock-btn" data-action="panel-library" data-panel="library" aria-label="素材库" title="素材库" aria-pressed="false"><span data-icon="library"></span></button>
+    <button type="button" class="dock-btn" data-action="panel-templates" data-panel="templates" aria-label="模板" title="模板" aria-pressed="false"><span data-icon="template"></span></button>
+    <button type="button" class="dock-btn" data-action="panel-history" data-panel="history" aria-label="历史" title="历史" aria-pressed="false"><span data-icon="history"></span></button>
+  </nav>
+
+  <aside class="side-panel" id="side-panel" aria-label="素材面板" hidden></aside>
+
+  <div class="navigation">
+    <div class="mini" id="mini" aria-label="小地图，拖动可平移画布">
+      <svg id="mini-map" viewBox="0 0 166 94" aria-hidden="true"></svg>
+    </div>
+    <div class="belt-row">
+      <div class="toolbelt">
+        <button type="button" class="belt-btn" data-action="minimap" aria-label="小地图" aria-pressed="true" title="小地图"><span data-icon="map"></span></button>
+        <button type="button" class="belt-btn" data-action="hide-edges" aria-label="隐藏节点连线" aria-pressed="false" title="隐藏节点连线"><span data-icon="route"></span></button>
+        <button type="button" class="belt-btn" data-action="snap-grid" aria-label="网格吸附" aria-pressed="false" title="网格吸附"><span data-icon="grid"></span></button>
+        <button type="button" class="belt-btn" data-action="fit" aria-label="适应全部节点" title="适应全部节点"><span data-icon="fit"></span></button>
+        <input type="range" id="zoom-slider" class="zoom-slider" min="15" max="250" step="1" value="100" aria-label="缩放滑块" title="拖动缩放画布">
+        <output id="zoom-value" class="sr-only">100%</output>
+      </div>
+      <button type="button" class="belt-help" data-action="help" aria-label="操作说明" title="操作说明"><span data-icon="help"></span></button>
+    </div>
+  </div>
+
+  <div class="prompt-bar" id="prompt-bar" aria-label="提示词栏" hidden>
+    <div id="prompt-body"></div>
+  </div>
+
+  <aside class="agent-panel" id="agent-panel" aria-label="Agent 对话" hidden>
+    <header class="agent-head">
+      <button type="button" class="tb-icon plain" data-action="agent-close" aria-label="收起 Agent 面板" title="收起"><span data-icon="panel"></span></button>
+      <strong id="agent-title">新对话</strong>
+      <span class="agent-head-spacer"></span>
+      <button type="button" class="tb-icon plain" data-action="agent-new" aria-label="新对话" title="新对话"><span data-icon="edit"></span></button>
+      <button type="button" class="tb-icon plain" data-action="agent-full" aria-label="全屏" title="全屏" aria-pressed="false"><span data-icon="expand"></span></button>
+    </header>
+    <div class="agent-body" id="agent-body"></div>
+    <form class="agent-form" id="agent-form">
+      <div class="agent-context" id="agent-context"></div>
+      <textarea id="agent-input" rows="2" placeholder="随心输入" aria-label="发送给 Agent 的消息"></textarea>
+      <div class="agent-row">
+        <span class="agent-hint">只给建议，不会自动生图</span>
+        <button type="submit" class="send-round" id="agent-send" aria-label="发送"><span data-icon="arrowup"></span></button>
+      </div>
+    </form>
+  </aside>
+</div>
+
+<div id="popover" class="glass" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="dialog"><div id="dialog-content"></div></dialog>
+<input type="file" id="file-input" accept="image/*,video/*,.psd,.psb,.tif,.tiff,.heic,.heif,.mp4,.m4v,.mov,.webm" multiple hidden>
+<input type="file" id="document-input" accept=".txt,.md,.markdown,.pdf,.docx" hidden>
+<input type="file" id="draft-input" accept=".json,application/json" hidden>
+<script id="canvas-demo" type="application/json">/* DEMO */</script>
+<script>/* GRAPH */</script>
+<script>/* RUNTIME */</script>
+<script>/* UI */</script>
+</body>
+</html>

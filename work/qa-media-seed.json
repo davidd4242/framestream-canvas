@@ -1,0 +1,10 @@
+{
+  "title": "多格式与完整比例验收",
+  "fields": {"subject":"测试不同素材的参考画面"},
+  "references": [
+    {"name":"完整 9:16 长图","role":"角色参考","path":"qa-portrait.png"},
+    {"name":"PSD 合成图","role":"画风参考","path":"qa-media.psd"},
+    {"name":"MP4 三段颜色","role":"构图参考","path":"qa-media.mp4"}
+  ],
+  "result": {"name":"完整 9:16 结果","path":"qa-portrait.png"}
+}

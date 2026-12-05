@@ -1,0 +1,2804 @@
+(() => {
+  'use strict';
+
+  const databaseName = 'infinite-canvas-drafts';
+  const draftStore = 'drafts';
+  const libraryDatabaseName = 'canvas-library';
+  const assetStore = 'assets';
+  const historyStore = 'history';
+  const libraryCategories = Object.freeze(['角色', '场景', '道具', '风格', '其他']);
+  const generationHistoryLimit = 50;
+  const referenceFileLimit = 128 * 1024 * 1024;
+  const seedFields = ['subject', 'style', 'expression', 'composition', 'action'];
+  const documentFormats = { psd: 'PSD', psb: 'PSB', tiff: 'TIFF', tif: 'TIFF', heic: 'HEIC', heif: 'HEIF' };
+  const videoExtensions = ['mp4', 'm4v', 'mov', 'webm'];
+  const referenceExtensions = {
+    'image/vnd.adobe.photoshop': 'psd', 'image/x-photoshop': 'psd', 'application/x-photoshop': 'psd',
+    'image/tiff': 'tiff', 'image/heif': 'heif', 'image/heic': 'heic',
+    'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm', 'video/x-m4v': 'm4v',
+  };
+  const textDocumentTypes = new Map([
+    ['txt', 'text/plain'],
+    ['md', 'text/markdown'],
+    ['markdown', 'text/markdown'],
+    ['pdf', 'application/pdf'],
+    ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  ]);
+  const textUploadLimit = 32 * 1024 * 1024;
+  const textResponseLimit = 4 * 1024 * 1024;
+  const textPreviewLimit = 200_000;
+  const svgSourceLimit = 256 * 1024;
+  const svgNamespace = 'http://www.w3.org/2000/svg';
+  const svgElements = new Set(['svg','g','defs','title','desc','path','rect','circle','ellipse','line',
+    'polyline','polygon','linearGradient','radialGradient','stop','clipPath','mask','text','tspan']);
+  const svgFragment = /^#[A-Za-z_][\w.-]*$/u;
+  const previewEdge = 768;
+  const previewRaster = /^data:image\/(?:avif|bmp|gif|heic|heif|jpe?g|jxl|png|tiff|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]/iu;
+  const imagePreviews = new Map();
+  const previewWorkers = [Promise.resolve(), Promise.resolve()];
+  let nextPreviewWorker = 0;
+
+  function readBlob(blob, method) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('无法读取图片文件。'));
+      reader[method](blob);
+    });
+  }
+
+  async function rasterType(blob) {
+    const bytes = new Uint8Array(await readBlob(blob.slice(0, 32), 'readAsArrayBuffer'));
+    const starts = (...signature) => signature.every((byte, index) => bytes[index] === byte);
+    const label = (start, size) => String.fromCharCode(...bytes.slice(start, start + size));
+
+    if (starts(137, 80, 78, 71, 13, 10, 26, 10)) return 'image/png';
+    if (starts(255, 216, 255)) return 'image/jpeg';
+    if (label(0, 6) === 'GIF87a' || label(0, 6) === 'GIF89a') return 'image/gif';
+    if (label(0, 4) === 'RIFF' && label(8, 4) === 'WEBP') return 'image/webp';
+    if (label(0, 2) === 'BM') return 'image/bmp';
+    if (starts(0, 0, 1, 0)) return 'image/x-icon';
+    if (starts(73, 73, 42, 0) || starts(77, 77, 0, 42)) return 'image/tiff';
+    if (label(4, 4) === 'ftyp') {
+      const brands = [label(8, 4), label(16, 4), label(20, 4), label(24, 4), label(28, 4)];
+      if (brands.some((brand) => brand === 'avif' || brand === 'avis')) return 'image/avif';
+      if (brands.some((brand) => ['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand))) {
+        return 'image/heic';
+      }
+    }
+    if (starts(255, 10) || starts(0, 0, 0, 12, 74, 88, 76, 32, 13, 10, 135, 10)) {
+      return 'image/jxl';
+    }
+    throw new Error('请选择浏览器支持的位图，例如 PNG、JPEG、WebP 或 GIF。');
+  }
+
+  async function readImage(fileOrBlob) {
+    if (!(fileOrBlob instanceof Blob) || !fileOrBlob.size) throw new Error('图片文件为空。');
+    const mime = await rasterType(fileOrBlob);
+    const dataUrl = await readBlob(fileOrBlob.slice(0, fileOrBlob.size, mime), 'readAsDataURL');
+    const dimensions = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => {
+        if (image.naturalWidth && image.naturalHeight) {
+          resolve({ width: image.naturalWidth, height: image.naturalHeight });
+        } else {
+          reject(new Error('图片没有有效的像素尺寸。'));
+        }
+      };
+      image.onerror = () => reject(new Error('图片无法解码，可能已损坏或格式不受支持。'));
+      image.src = dataUrl;
+    });
+    const defaultExtension = mime === 'image/jpeg' ? 'jpg' : mime === 'image/x-icon' ? 'ico' : mime.slice(6);
+    return { name: fileOrBlob.name || `图片.${defaultExtension}`, dataUrl, ...dimensions };
+  }
+
+  function previewSize(width, height, edge = previewEdge) {
+    const scale = Math.min(1, edge / Math.max(width, height));
+    return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+  }
+
+  async function previewBitmap(dataUrl, size) {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const source = await (await fetch(dataUrl)).blob();
+        const options = size ? { resizeWidth: size.width, resizeHeight: size.height, resizeQuality: 'high' } : undefined;
+        return await createImageBitmap(source, options);
+      } catch { /* Fall back to the browser image decoder. */ }
+    }
+    const image = new Image();
+    image.decoding = 'async';
+    image.src = dataUrl;
+    await image.decode();
+    return image;
+  }
+
+  async function renderImagePreview(dataUrl, size) {
+    const image = await previewBitmap(dataUrl, size);
+    try {
+      const width = image.naturalWidth ?? image.width;
+      const height = image.naturalHeight ?? image.height;
+      if (!width || !height || (!size && Math.max(width, height) <= previewEdge)) return null;
+      const scaled = previewSize(width, height);
+      const canvas = document.createElement('canvas');
+      canvas.width = scaled.width;
+      canvas.height = scaled.height;
+      const frame = canvas.getContext('2d');
+      if (!frame) return null;
+      frame.drawImage(image, 0, 0, scaled.width, scaled.height);
+      return await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.86));
+    } finally {
+      image.close?.();
+    }
+  }
+
+  function previewImage(dataUrl, width, height) {
+    if (typeof dataUrl !== 'string' || !previewRaster.test(dataUrl)) return Promise.resolve('');
+    const cached = imagePreviews.get(dataUrl);
+    if (cached) {
+      cached.live = true;
+      return cached.promise;
+    }
+    const dimensionsKnown = Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0;
+    if (dimensionsKnown && Math.max(width, height) <= previewEdge) return Promise.resolve(dataUrl);
+
+    const entry = { live: true, pending: true, url: '', promise: null };
+    const size = dimensionsKnown ? previewSize(width, height) : null;
+    const worker = nextPreviewWorker;
+    nextPreviewWorker = (worker + 1) % previewWorkers.length;
+    entry.promise = previewWorkers[worker].then(async () => {
+      try {
+        if (!entry.live) return dataUrl;
+        const preview = await renderImagePreview(dataUrl, size);
+        if (!entry.live || !preview) return dataUrl;
+        entry.url = URL.createObjectURL(preview);
+        return entry.url;
+      } catch {
+        return dataUrl;
+      } finally {
+        entry.pending = false;
+        if (!entry.live) imagePreviews.delete(dataUrl);
+      }
+    });
+    previewWorkers[worker] = entry.promise.then(() => {});
+    imagePreviews.set(dataUrl, entry);
+    return entry.promise;
+  }
+
+  function prunePreviewImages(liveDataUrls) {
+    if (!imagePreviews.size) return;
+    const live = liveDataUrls instanceof Set ? liveDataUrls : new Set(liveDataUrls);
+    for (const [dataUrl, entry] of imagePreviews) {
+      entry.live = live.has(dataUrl);
+      if (entry.live || entry.pending) continue;
+      if (entry.url) URL.revokeObjectURL(entry.url);
+      imagePreviews.delete(dataUrl);
+    }
+  }
+
+  function textExcerpt(text) {
+    if (text.length <= textPreviewLimit) return text;
+    const edge = text.charCodeAt(textPreviewLimit - 1);
+    return text.slice(0, edge >= 0xd800 && edge <= 0xdbff ? textPreviewLimit - 1 : textPreviewLimit);
+  }
+
+  function localCanvasUrl(path, service) {
+    const current = new URL(globalThis.location?.href || 'about:blank');
+    if (!['http:', 'https:'].includes(current.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(current.hostname)) {
+      throw new Error(`请在本机预览中使用${service}。`);
+    }
+    return new URL(path,current.origin);
+  }
+
+  async function postLocalText(path, blob, { signal, service = '文字提取', timeoutMs = 90_000,
+    contentType = 'application/octet-stream' } = {}) {
+    const url = localCanvasUrl(path,service);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    try {
+      return await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': contentType },
+        body: blob,
+        mode: 'same-origin',
+        credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+    } catch {
+      signal?.throwIfAborted();
+      throw new Error(`本机${service}服务暂时不可用或请求已超时。`);
+    }
+  }
+
+  async function readLocalJson(response) {
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('本机文字服务返回了无效内容。');
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let raw = '';
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > textResponseLimit) throw new Error('提取结果超过大小限制。');
+        raw += decoder.decode(value, { stream: true });
+      }
+      return JSON.parse(raw + decoder.decode());
+    } catch {
+      throw new Error('无法读取本机文字服务返回的内容。');
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+  }
+
+  async function readLocalText(response) {
+    const result = await readLocalJson(response);
+    if (typeof result?.text !== 'string') throw new Error('无法读取本机文字服务返回的内容。');
+    return textExcerpt(result.text);
+  }
+
+  async function textInputBitmap(dataUrl, limit) {
+    const separator = typeof dataUrl === 'string' ? dataUrl.indexOf(',') : -1;
+    if (separator < 0 || !/^data:image\/[\w.+-]+;base64$/iu.test(dataUrl.slice(0, separator))) {
+      throw new Error('请选择包含有效位图的图片。');
+    }
+    if (dataUrl.length - separator - 1 > Math.ceil(limit / 3) * 4) {
+      throw new Error(`请选择不超过 ${limit / 1024 / 1024} MiB 的参考图。`);
+    }
+    let raw;
+    try {
+      raw = atob(dataUrl.slice(separator + 1));
+    } catch {
+      throw new Error('图片数据的 Base64 编码无效。');
+    }
+    if (!raw.length || raw.length > limit) throw new Error(`图片为空或超过 ${limit / 1024 / 1024} MiB。`);
+    const bytes = new Uint8Array(raw.length);
+    for (let index = 0; index < raw.length; index++) bytes[index] = raw.charCodeAt(index);
+    const blob = new Blob([bytes]);
+    await rasterType(blob);
+    return blob;
+  }
+
+  async function recognizeText(dataUrl) {
+    const blob = await textInputBitmap(dataUrl, textUploadLimit);
+    const response = await postLocalText('/recognize-text', blob);
+    if ([400, 413, 415, 422].includes(response.status)) throw new Error('本机文字服务无法读取这张图片。');
+    if (!response.ok) throw new Error('本机文字服务暂时无法识图取字。');
+    return readLocalText(response);
+  }
+
+  async function describeImage(dataUrl, { signal } = {}) {
+    const blob = await textInputBitmap(dataUrl, 64 * 1024 * 1024);
+    const response = await postLocalText('/describe-image', blob, { signal, service: '图像识别', timeoutMs: 165_000 });
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw new Error(typeof result?.error === 'string' ? result.error : '图像识别服务暂时不可用。');
+    }
+    const text = (await readLocalText(response)).trim();
+    if (!text) throw new Error('图像识别未返回描述，请重试。');
+    return text;
+  }
+
+  async function agentModels() {
+    const url = localCanvasUrl('/agent-models','Agent');
+    const response = await fetch(url,{mode:'same-origin',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(28_000)});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result?.error || '无法读取 Codex 模型列表。');
+    if (!Array.isArray(result?.models) || !result.models.length) throw new Error('本机 Codex 暂无可用模型。');
+    return result;
+  }
+
+  async function runAgent(job, { signal } = {}) {
+    const response = await postLocalText('/run-agent',JSON.stringify(job),{
+      signal,service:'Agent',timeoutMs:345_000,contentType:'application/json',
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw new Error(typeof result?.error==='string' ? result.error : 'Codex Agent 运行失败。');
+    }
+    const text = (await readLocalText(response)).trim();
+    if (!text) throw new Error('Codex Agent 没有返回可用文本。');
+    return text;
+  }
+
+  function validChatText(value) {
+    return typeof value === 'string' && !value.includes('\0');
+  }
+
+  function validChatName(value) {
+    return validChatText(value) && Boolean(value.trim());
+  }
+
+  function validChatAction(action) {
+    if (!isRecord(action)) return false;
+    const keys = Object.keys(action);
+    switch (action.type) {
+      case 'create-text':
+        return keys.length === 3 && validChatName(action.name) && validChatText(action.text);
+      case 'create-generate':
+        return keys.every((key) => ['type', 'name', 'prompt', 'ratio', 'resolution', 'referenceIds'].includes(key))
+          && validChatName(action.name) && validChatText(action.prompt)
+          && (!Object.hasOwn(action, 'ratio') || ['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', 'custom'].includes(action.ratio))
+          && (!Object.hasOwn(action, 'resolution') || ['1K', '2K', '4K'].includes(action.resolution))
+          && (!Object.hasOwn(action, 'referenceIds') || Array.isArray(action.referenceIds) && action.referenceIds.every(validChatName));
+      case 'set-prompt':
+        return keys.length === 3 && validChatName(action.nodeId) && validChatText(action.prompt);
+      default:
+        return false;
+    }
+  }
+
+  async function agentChat(request, { signal } = {}) {
+    const checkAbort = () => {
+      if (signal?.aborted) throw new DOMException('Agent 对话已取消。', 'AbortError');
+    };
+    checkAbort();
+    let body;
+    try {
+      body = JSON.stringify(request);
+      if (typeof body !== 'string') throw new Error();
+    } catch {
+      throw new Error('无法读取 Agent 对话输入。');
+    }
+    let result;
+    try {
+      const response = await postLocalText('/agent-chat', body, {
+        signal, service: 'Agent 对话', timeoutMs: 345_000, contentType: 'application/json',
+      });
+      result = await readLocalJson(response);
+      if (!response.ok) {
+        const detail = result?.error;
+        throw new Error(typeof detail === 'string' && /\p{Script=Han}/u.test(detail) ? detail : 'Codex Agent 对话失败。');
+      }
+    } catch (error) {
+      checkAbort();
+      throw error;
+    }
+    checkAbort();
+    if (!isRecord(result) || !validChatName(result.text) || !Array.isArray(result.actions)) {
+      throw new Error('Codex Agent 返回了无效的对话结果。');
+    }
+    return { text: textExcerpt(result.text.trim()), actions: result.actions.filter(validChatAction) };
+  }
+
+  async function repaintImage(job, { signal } = {}) {
+    const response = await postLocalText('/repaint',JSON.stringify(job),{
+      signal,service:'局部重绘',timeoutMs:425_000,contentType:'application/json',
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw new Error(typeof result?.error==='string' ? result.error : '局部重绘失败，请重试。');
+    }
+    if (!/^image\/png(?:;|$)/iu.test(response.headers.get('Content-Type') || '')) {
+      throw new Error('局部重绘接口没有返回 PNG。');
+    }
+    return readImageResponse(response,signal);
+  }
+
+  async function readTextDocument(blob) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let encoding = 'utf-8';
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le';
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
+    try {
+      const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+      if (text.includes('\0')) throw new Error();
+      return textExcerpt(text);
+    } catch {
+      throw new Error('无法读取这份文本，请使用 UTF-8 或带 BOM 的 UTF-16 编码。');
+    }
+  }
+
+  async function readDocument(file) {
+    if (!(file instanceof Blob) || !file.size) throw new Error('文档文件为空。');
+    if (file.size > textUploadLimit) throw new Error('单个文档最大支持 32 MiB。');
+    const name = file.name;
+    const ext = name?.match(/\.([a-z0-9]+)$/iu)?.[1]?.toLowerCase();
+    const mime = textDocumentTypes.get(ext);
+    if (!mime) throw new Error('请选择 TXT、Markdown、PDF 或 DOCX 文档。');
+    const blob = file.slice(0, file.size, mime);
+    if (mime.startsWith('text/')) return { name, mime, text: await readTextDocument(blob), blob };
+
+    const signature = ext === 'pdf' ? [0x25, 0x50, 0x44, 0x46, 0x2d] : [0x50, 0x4b, 0x03, 0x04];
+    const header = new Uint8Array(await blob.slice(0, signature.length).arrayBuffer());
+    const damaged = '文档格式与扩展名不符，或文件已损坏。';
+    if (!signature.every((byte, index) => header[index] === byte)) throw new Error(damaged);
+
+    const response = await postLocalText(`/extract-document?ext=${ext}`, blob).catch(() => null);
+    if ([400, 415, 422].includes(response?.status)) throw new Error(damaged);
+    if (response?.status === 413) throw new Error('文档超过本机文字服务的大小限制。');
+    const text = response?.ok ? await readLocalText(response).catch(() => '') : '';
+    return { name, mime, text, blob };
+  }
+
+  async function readImageResponse(response, signal) {
+    let blob;
+    try {
+      blob = await response.blob();
+    } catch {
+      abortIfRequested(signal);
+      throw new Error('图片传输中断。');
+    }
+    abortIfRequested(signal);
+    const image = await readImage(blob);
+    abortIfRequested(signal);
+    return image;
+  }
+
+  function safeSvgSource(source, width, height) {
+    if (/<!DOCTYPE|<!ENTITY/iu.test(source)) throw new Error('SVG 包含不受支持的声明。');
+    const root = new DOMParser().parseFromString(source,'image/svg+xml').documentElement;
+    if (root?.localName!=='svg' || root.namespaceURI!==svgNamespace) throw new Error('生成接口未返回有效的 SVG。');
+
+    for (const element of [root,...root.querySelectorAll('*')]) {
+      if (element.namespaceURI!==svgNamespace || !svgElements.has(element.localName)) {
+        throw new Error('SVG 结果包含不支持的内容。');
+      }
+      for (const attribute of element.attributes) {
+        const key = attribute.localName.toLowerCase();
+        const {value} = attribute;
+        if (attribute.namespaceURI==='http://www.w3.org/2000/xmlns/') continue;
+        const localHref = key==='href' && svgFragment.test(value);
+        const gradientHref = localHref && ['linearGradient','radialGradient'].includes(element.localName);
+        const localPaint = /^url\(#[A-Za-z_][\w.-]*\)$/iu.test(value.trim());
+        if (key.startsWith('on') || key==='style' || (key==='href' && !gradientHref) ||
+            (attribute.namespaceURI && !gradientHref) || (/(?:url\s*\(|\\)/iu.test(value) && !localPaint)) {
+          throw new Error('SVG 结果包含外部资源或不支持的属性。');
+        }
+      }
+    }
+    if (!root.hasAttribute('viewBox')) root.setAttribute('viewBox',`0 0 ${width} ${height}`);
+    root.setAttribute('width',String(width));
+    root.setAttribute('height',String(height));
+    return new XMLSerializer().serializeToString(root);
+  }
+
+  async function readSvgResponse(response, output, signal) {
+    const {width,height} = output;
+    if (![width,height].every((side) => Number.isSafeInteger(side) && side>0 && side<=8192)) {
+      throw new Error('SVG 输出尺寸无效。');
+    }
+    const content = await response.blob();
+    abortIfRequested(signal);
+    if (!content.size || content.size>svgSourceLimit) throw new Error('SVG 为空或超过 256 KiB。');
+    const svgSource = safeSvgSource(await content.text(),width,height);
+    const vector = new Blob([svgSource],{type:'image/svg+xml'});
+    if (vector.size>svgSourceLimit) throw new Error('SVG 超过 256 KiB。');
+    const url = URL.createObjectURL(vector);
+    try {
+      const image = new Image();
+      image.src = url;
+      try { await image.decode(); }
+      catch { throw new Error('浏览器无法预览该 SVG。'); }
+      abortIfRequested(signal);
+      const scale = Math.min(1,2048/Math.max(width,height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1,Math.round(width*scale));
+      canvas.height = Math.max(1,Math.round(height*scale));
+      const frame = canvas.getContext('2d');
+      if (!frame) throw new Error('无法建立 SVG 预览。');
+      frame.drawImage(image,0,0,canvas.width,canvas.height);
+      const preview = await new Promise((resolve) => canvas.toBlob(resolve,'image/png'));
+      if (!preview) throw new Error('无法保存 SVG 的预览图。');
+      abortIfRequested(signal);
+      return {name:'结果.svg',svgSource,width,height,dataUrl:await readBlob(preview,'readAsDataURL')};
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function imageName(url) {
+    const file = url.pathname.split('/').pop();
+    if (!file) return '';
+    try {
+      return decodeURIComponent(file);
+    } catch {
+      return file;
+    }
+  }
+
+  function abortIfRequested(signal) {
+    if (signal?.aborted) throw new DOMException('生成已取消。', 'AbortError');
+  }
+
+  function httpUrl(value, base, errorMessage) {
+    try {
+      if (typeof value !== 'string' || !value.trim()) throw new Error();
+      const url = base ? new URL(value, base) : new URL(value);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
+      return url;
+    } catch {
+      throw new Error(errorMessage);
+    }
+  }
+
+  async function imageFromDataUrl(dataUrl, name) {
+    const match = typeof dataUrl === 'string' && /^data:image\/[\w.+-]+;base64,([\s\S]+)$/i.exec(dataUrl);
+    if (!match) throw new Error('图片数据无效。');
+    let bytes;
+    try {
+      bytes = Uint8Array.from(atob(match[1]), (character) => character.charCodeAt(0));
+    } catch {
+      throw new Error('图片数据的 Base64 编码无效。');
+    }
+    const image = await readImage(new Blob([bytes]));
+    return { ...image, name: name || image.name };
+  }
+
+  async function imageFromUrl(url, { name, signal, local } = {}) {
+    let response;
+    try {
+      response = await fetch(url.href, {
+        credentials: 'omit',
+        mode: local ? 'same-origin' : 'cors',
+        redirect: local ? 'error' : 'follow',
+        referrerPolicy: 'no-referrer',
+        signal,
+      });
+    } catch {
+      abortIfRequested(signal);
+      throw new Error(local ? '无法读取本地图片。' : '无法读取接口返回的图片，请检查图片地址及跨域权限。');
+    }
+    if (!response.ok) throw new Error(`图片读取失败（HTTP ${response.status}）。`);
+    const image = await readImageResponse(response, signal);
+    return { ...image, name: name || imageName(url) || image.name };
+  }
+
+  async function resolveImage(ref) {
+    if (ref?.dataUrl) return imageFromDataUrl(ref.dataUrl, ref.name);
+    let url;
+    try {
+      if (typeof ref?.url !== 'string' || !ref.url.trim()) throw new Error();
+      url = new URL(ref.url, location.href);
+      const sameOrigin = ['http:', 'https:'].includes(url.protocol) && url.origin === location.origin;
+      const localFile = url.protocol === 'file:' && location.protocol === 'file:';
+      if ((!sameOrigin && !localFile) || url.username || url.password) throw new Error();
+    } catch {
+      throw new Error('参考图需要内嵌图片数据或同源图片地址。');
+    }
+    return imageFromUrl(url, { name: ref.name, local: true });
+  }
+
+  function referenceExtension(name, mime) {
+    const suffix = name?.match(/\.([a-z0-9]+)$/iu)?.[1]?.toLowerCase();
+    return suffix && (documentFormats[suffix] || videoExtensions.includes(suffix))
+      ? suffix : referenceExtensions[mime] || '';
+  }
+
+  async function convertDocument(file, ext) {
+    const origin = new URL(location.href);
+    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1') {
+      throw new Error('请在本机预览中打开这种格式。');
+    }
+    const url = new URL('/convert-media', origin);
+    url.search = new URLSearchParams({ kind: 'image', ext });
+    let response;
+    try {
+      response = await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
+        body: file, mode: 'same-origin', credentials: 'omit', redirect: 'error',
+        signal: AbortSignal.timeout(55_000),
+      });
+    } catch {
+      throw new Error('无法连接本机素材转换服务。');
+    }
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw new Error(typeof result?.error === 'string' ? result.error : '无法读取这种图片格式。');
+    }
+    return readImage(await response.blob());
+  }
+
+  async function readReference(file) {
+    if (!(file instanceof Blob) || !file.size) throw new Error('素材文件为空。');
+    if (file.size > referenceFileLimit) throw new Error('单个素材最大支持 128 MB。');
+    if (CanvasMedia.isVideo(file)) return CanvasMedia.readVideo(file);
+    const ext = referenceExtension(file.name, file.type);
+    const format = documentFormats[ext];
+    if (!format) return readImage(file);
+    const localPreview = /^http:\/\/127\.0\.0\.1(?::\d+)?\//u.test(location.href);
+    if (CanvasPsd.isPsd(file)) {
+      try { return await CanvasPsd.read(file); }
+      catch (error) {
+        if (!localPreview) throw error;
+      }
+    } else if (!localPreview && ext !== 'psb') {
+      try {
+        const image = await readImage(file);
+        return { ...image, media: { kind: 'document', format, name: image.name } };
+      } catch { /* Native image decoders vary between browsers. */ }
+    }
+    const image = await convertDocument(file, ext);
+    const name = file.name || '参考素材.' + ext;
+    return { ...image, name, media: { kind: 'document', format, name } };
+  }
+
+  async function resolveReference(ref) {
+    if (ref?.dataUrl) {
+      const embedded = /^data:((?:image|video|application)\/[\w.+-]+);base64,([\s\S]+)$/iu.exec(ref.dataUrl);
+      const ext = embedded && referenceExtension(ref.fileName || ref.name, embedded[1]);
+      if (!ext) return resolveImage(ref);
+      if (embedded[2].length > Math.ceil(referenceFileLimit / 3) * 4) throw new Error('单个素材最大支持 128 MB。');
+      const bytes = Uint8Array.from(atob(embedded[2]), (character) => character.charCodeAt(0));
+      const source = new File([bytes], ref.fileName || '参考素材.' + ext, { type: embedded[1] });
+      const media = await readReference(source);
+      return { ...media, name: ref.name || media.name };
+    }
+    if (ref?.url) {
+      const url = new URL(ref.url, location.href);
+      const ext = referenceExtension(url.pathname, '');
+      if (ext && url.origin === location.origin && /^https?:$/u.test(url.protocol) && !url.username && !url.password) {
+        const response = await fetch(url, { mode: 'same-origin', credentials: 'omit', redirect: 'error' });
+        if (!response.ok) throw new Error('本机素材读取失败。');
+        const blob = await response.blob();
+        const media = await readReference(new File([blob], ref.fileName || imageName(url), { type: blob.type }));
+        return { ...media, name: ref.name || media.name };
+      }
+    }
+    return resolveImage(ref);
+  }
+
+  // K5: generation requests time out (default 180 s) and can be cancelled by the caller.
+  const runtimeConfig = { generationTimeoutMs: 180_000 };
+
+  function configure(options = {}) {
+    const ms = options.generationTimeoutMs;
+    if (Number.isFinite(ms) && ms > 0) runtimeConfig.generationTimeoutMs = ms;
+    return { ...runtimeConfig };
+  }
+
+  async function execute(endpoint, job, { signal, timeoutMs = runtimeConfig.generationTimeoutMs } = {}) {
+    abortIfRequested(signal);
+    const controller = new AbortController();
+    const forward = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', forward, { once: true });
+    const timer = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => controller.abort(new DOMException('生成超时。', 'TimeoutError')), timeoutMs) : undefined;
+    try {
+      return await executeRequest(endpoint, job, controller.signal);
+    } catch (error) {
+      if (!signal?.aborted && controller.signal.aborted) {
+        throw new Error(`生成超时（超过 ${Math.ceil(timeoutMs / 1000)} 秒没有返回），可以重试。`);
+      }
+      if (signal?.aborted && error?.name !== 'AbortError') throw new DOMException('生成已取消。', 'AbortError');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', forward);
+    }
+  }
+
+  async function generateVariants(endpoint, job, { count = job?.variants ?? 1, signal, onEach } = {}) {
+    if (!Number.isInteger(count) || count < 1 || count > 4) throw new Error('生成数量应为 1 至 4 张。');
+    const results = [];
+    for (let index = 0; index < count; index += 1) {
+      abortIfRequested(signal);
+      let outcome;
+      try {
+        outcome = await execute(endpoint, job, { signal });
+      } catch (error) {
+        outcome = typeof error?.message === 'string' && /\p{Script=Han}/u.test(error.message)
+          ? error : new Error('生成失败，请检查生成接口后重试。', { cause: error });
+      }
+      abortIfRequested(signal);
+      results.push(outcome);
+      onEach?.(index, outcome);
+    }
+    return results;
+  }
+
+  function layerCanvas(width, height, options) {
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {
+      throw new Error('图层宽高必须是正整数像素。');
+    }
+    const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : globalThis.document?.createElement('canvas');
+    if (!canvas) throw new Error('当前环境不支持画布图层处理。');
+    canvas.width = width;
+    canvas.height = height;
+    const frame = canvas.getContext('2d', options);
+    if (!frame) throw new Error('无法创建图层画布。');
+    return frame;
+  }
+
+  async function layerPng(frame) {
+    const { canvas } = frame;
+    try {
+      const dataUrl = typeof canvas.toDataURL === 'function' ? canvas.toDataURL('image/png')
+        : await readBlob(await canvas.convertToBlob({ type: 'image/png' }), 'readAsDataURL');
+      if (dataUrl.startsWith('data:image/png;base64,')) return dataUrl;
+    } catch { /* Present a readable error if the browser cannot encode the canvas. */ }
+    throw new Error('无法将图层画布保存为 PNG。');
+  }
+
+  async function layerBitmap(dataUrl) {
+    if (typeof dataUrl !== 'string' || !/^data:image\/[\w.+-]+(?:;[^,]*)?,\S/iu.test(dataUrl)) {
+      throw new Error('图层图片数据无效。');
+    }
+    try {
+      return await previewBitmap(dataUrl);
+    } catch {
+      throw new Error('无法解码图层图片，请检查图片格式。');
+    }
+  }
+
+  async function drawLayer(frame, dataUrl, signal) {
+    const image = await layerBitmap(dataUrl);
+    try {
+      abortIfRequested(signal);
+      frame.drawImage(image, 0, 0, frame.canvas.width, frame.canvas.height);
+    } catch (error) {
+      abortIfRequested(signal);
+      throw new Error('无法将图片绘制到图层画布。', { cause: error });
+    } finally {
+      image.close?.();
+    }
+  }
+
+  async function generateLayer(endpoint, job, signal) {
+    const image = await execute(endpoint, job, { signal });
+    abortIfRequested(signal);
+    const { width, height } = job.output;
+    if (image.width === width && image.height === height) return { dataUrl: image.dataUrl };
+    const frame = layerCanvas(width, height);
+    frame.imageSmoothingQuality = 'high';
+    await drawLayer(frame, image.dataUrl, signal);
+    return { dataUrl: await layerPng(frame) };
+  }
+
+  async function splitLayers(endpoint, request, { signal, onEach } = {}) {
+    abortIfRequested(signal);
+    const { source, layers, instruction } = request ?? {};
+    if (typeof source?.dataUrl !== 'string' || !previewRaster.test(source.dataUrl)) throw new Error('请选择有效的原图。');
+    const { width, height } = source;
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1
+        || width > 8192 || height > 8192 || width * height > 32_000_000) {
+      throw new Error('原图宽高必须是 1 至 8192 的整数，且最多 3200 万像素。');
+    }
+    if (!Array.isArray(layers) || !layers.length || layers.length > 12
+        || !Array.from(layers).every((layer) => typeof layer?.id === 'string' && layer.id.trim()
+          && typeof layer.name === 'string' && layer.name.trim())
+        || new Set(layers.map((layer) => layer.id)).size !== layers.length) {
+      throw new Error('拆分图层的编号或名称无效，最多可拆分 12 层。');
+    }
+
+    const name = (typeof source.name === 'string' && source.name.trim().replace(/\s+/gu, ' ').slice(0, 120)) || '原图';
+    const note = typeof instruction === 'string' ? instruction.trim() : '';
+    const results = [];
+    for (const layer of layers) {
+      abortIfRequested(signal);
+      const subject = `只保留参考图 @${name} 的「${layer.name}」图层，其余区域全部透明（Alpha 为 0）。补全该部位被遮挡的部分，保持原图画风、比例与像素位置。画布尺寸保持 ${width} × ${height} 像素，输出透明 PNG。`;
+      const job = {
+        version: 1, type: 'layers', layerId: layer.id, variants: 1,
+        nodeName: layer.name, fields: { subject },
+        output: { width, height, ratio: 'custom', format: 'png', background: 'transparent' },
+        references: [{ name, role: '角色参考', dataUrl: source.dataUrl, width, height }],
+        prompt: note ? `${subject}\n拆分说明（仅用于理解当前图层）：${note}` : subject,
+      };
+      let onAbort;
+      let outcome;
+      try {
+        const cancelled = signal && new Promise((_, reject) => {
+          onAbort = () => reject(new DOMException('生成已取消。', 'AbortError'));
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+        const work = generateLayer(endpoint, job, signal);
+        outcome = await (cancelled ? Promise.race([work, cancelled]) : work);
+      } catch (error) {
+        abortIfRequested(signal);
+        outcome = typeof error?.message === 'string' && /\p{Script=Han}/u.test(error.message)
+          ? error : new Error('图层生成失败，请检查生成接口后重试。', { cause: error });
+      } finally {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      }
+      abortIfRequested(signal);
+      results.push(outcome);
+      onEach?.(layer.id, outcome);
+    }
+    abortIfRequested(signal);
+    return results;
+  }
+
+  const maskPalette = ['#f43643', '#24d65a', '#3273ff', '#ffde21', '#ef36e7', '#16e0e1',
+    '#fa8c16', '#893df0', '#a4e427', '#fc83ac', '#227f81', '#a95534'];
+  const otherLayerId = 'other';
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const rgbHex = (hex) => [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16));
+  const hexRgb = (color) => '#' + color.map((channel) => channel.toString(16).padStart(2, '0')).join('');
+
+  function maskSize(width, height) {
+    if (![width, height].every((side) => Number.isInteger(side) && side >= 1 && side <= 8192)
+        || width * height > 32_000_000) throw new Error('原图宽高必须是 1 至 8192 的整数，且最多 3200 万像素。');
+    return { width, height };
+  }
+
+  async function imagePixels(source, { signal, thumbnail } = {}) {
+    abortIfRequested(signal);
+    const dataUrl = typeof source === 'string' ? source : source?.dataUrl;
+    const bitmap = await layerBitmap(dataUrl);
+    let frame;
+    try {
+      abortIfRequested(signal);
+      const naturalWidth = bitmap.naturalWidth ?? bitmap.width;
+      const naturalHeight = bitmap.naturalHeight ?? bitmap.height;
+      const size = thumbnail ? previewSize(naturalWidth, naturalHeight, thumbnail)
+        : maskSize(source?.width ?? naturalWidth, source?.height ?? naturalHeight);
+      const { width, height } = size;
+      frame = layerCanvas(width, height, { willReadFrequently: true });
+      frame.imageSmoothingEnabled = Boolean(thumbnail);
+      frame.drawImage(bitmap, 0, 0, width, height);
+      return { width, height, pixels: frame.getImageData(0, 0, width, height).data };
+    } catch (error) {
+      abortIfRequested(signal);
+      throw layerError(error, '无法读取图层图片的像素。');
+    } finally {
+      bitmap.close?.();
+      if (frame) frame.canvas.width = 1;
+    }
+  }
+
+  function layerError(error, message) {
+    return typeof error?.message === 'string' && /\p{Script=Han}/u.test(error.message)
+      ? error : new Error(message, { cause: error });
+  }
+
+  async function pixelPng(width, height, pixels) {
+    const frame = layerCanvas(width, height);
+    try {
+      const data = frame.createImageData(width, height);
+      data.data.set(pixels);
+      frame.putImageData(data, 0, 0);
+      return await layerPng(frame);
+    } finally {
+      frame.canvas.width = 1;
+    }
+  }
+
+  function maskMetadata(bytes, width, height, segments) {
+    Object.defineProperties(bytes, {
+      width: { value: width, configurable: true },
+      height: { value: height, configurable: true },
+      segments: { value: segments, configurable: true },
+    });
+    return bytes;
+  }
+
+  function maskDimensions(bytes, options = {}) {
+    const { width, height } = maskSize(options.width ?? bytes?.width, options.height ?? bytes?.height);
+    if (!(bytes instanceof Uint8Array) || bytes.length !== width * height) throw new Error('蒙版尺寸与原图不符。');
+    return { width, height };
+  }
+
+  function emptyLabelMap(width, height, segments) {
+    maskSize(width, height);
+    return maskMetadata(new Uint8Array(width * height), width, height, segments);
+  }
+
+  const pngCrcTable = Uint32Array.from({ length: 256 }, (_, value) => {
+    for (let bit = 0; bit < 8; bit += 1) value = value >>> 1 ^ (value & 1 ? 0xedb88320 : 0);
+    return value;
+  });
+
+  function pngChunk(name, data) {
+    const result = new Uint8Array(data.length + 12);
+    const view = new DataView(result.buffer);
+    view.setUint32(0, data.length);
+    result.set(new TextEncoder().encode(name), 4);
+    result.set(data, 8);
+    let crc = -1;
+    for (let i = 4; i < result.length - 4; i += 1) crc = crc >>> 8 ^ pngCrcTable[(crc ^ result[i]) & 255];
+    view.setUint32(result.length - 4, ~crc);
+    return result;
+  }
+
+  async function writeMask(bytes, options, binary) {
+    const { width, height } = maskDimensions(bytes, options);
+    const rows = new Uint8Array((width + 1) * height);
+    for (let y = 0; y < height; y += 1) rows.set(bytes.subarray(y * width, (y + 1) * width), y * (width + 1) + 1);
+    if (binary) for (let i = 0; i < rows.length; i += 1) if (rows[i]) rows[i] = 255;
+    const header = new Uint8Array(13);
+    const view = new DataView(header.buffer);
+    view.setUint32(0, width);
+    view.setUint32(4, height);
+    header[8] = 8;
+    try {
+      const compressed = await new Response(new Blob([rows]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer();
+      const png = new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+        pngChunk('IHDR', header), pngChunk('IDAT', new Uint8Array(compressed)), pngChunk('IEND', new Uint8Array())],
+      { type: 'image/png' });
+      return await readBlob(png, 'readAsDataURL');
+    } catch (error) {
+      throw new Error('无法保存灰度 PNG 蒙版。', { cause: error });
+    }
+  }
+
+  async function readMask(value, size = {}, binary = false) {
+    if (value instanceof Uint8Array) {
+      const { width, height } = maskDimensions(value, size);
+      return maskMetadata(value, width, height, value.segments);
+    }
+    if (typeof value !== 'string' || !value.startsWith('data:image/png;base64,')) throw new Error('蒙版必须是灰度 PNG。');
+    const { width, height, pixels } = await imagePixels(value, size);
+    if (size.width !== undefined && (width !== size.width || height !== size.height)) throw new Error('蒙版尺寸与原图不符。');
+    const result = emptyLabelMap(width, height);
+    for (let i = 0; i < result.length; i += 1) {
+      const red = pixels[4 * i];
+      if (red !== pixels[4 * i + 1] || red !== pixels[4 * i + 2] || pixels[4 * i + 3] !== 255) {
+        throw new Error('蒙版必须为不透明的灰度 PNG。');
+      }
+      result[i] = binary && red ? 255 : red;
+    }
+    return result;
+  }
+
+  const encodeLabelMap = (bytes, options) => writeMask(bytes, options, false);
+  const encodeFillMask = (bytes, options) => writeMask(bytes, options, true);
+  const decodeLabelMap = (value, options) => readMask(value, options);
+  const decodeFillMask = (value, options) => readMask(value, options, true);
+
+  function partLegend(parts) {
+    if (!Array.isArray(parts) || !parts.length || parts.length > 12) throw new Error('请选择 1 至 12 个要标注的部位。');
+    const ids = new Set(), indices = new Set(), colors = new Set(['#000000']);
+    return Array.from(parts, (part, order) => {
+      const { id, name, index = order + 1 } = part ?? {};
+      if (typeof id !== 'string' || !id.trim() || id === otherLayerId || ids.has(id)
+          || typeof name !== 'string' || !name.trim() || !Number.isInteger(index) || index < 1 || index > 255 || indices.has(index)) {
+        throw new Error('部位名称或编号无效。');
+      }
+      ids.add(id);
+      indices.add(index);
+      let color = typeof part.color === 'string' && /^#[0-9a-f]{6}$/iu.test(part.color) ? part.color.toLowerCase() : '';
+      if (!color || colors.has(color)) color = maskPalette.find((candidate) => !colors.has(candidate));
+      colors.add(color);
+      return { id, index, name: name.trim(), color };
+    });
+  }
+
+  async function abortableLayer(work, signal) {
+    abortIfRequested(signal);
+    let cancel;
+    const aborted = signal && new Promise((_, reject) => {
+      cancel = () => reject(new DOMException('图层处理已取消。', 'AbortError'));
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+    try {
+      const pending = work();
+      const result = await (aborted ? Promise.race([pending, aborted]) : pending);
+      abortIfRequested(signal);
+      return result;
+    } finally {
+      if (cancel) signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  async function requestPartMap(endpoint, request, { signal, execute: run = execute } = {}) {
+    abortIfRequested(signal);
+    const { source, parts } = request ?? {};
+    if (typeof source?.dataUrl !== 'string' || !previewRaster.test(source.dataUrl)) throw new Error('请选择有效的原图。');
+    const { width, height } = maskSize(source.width, source.height);
+    const legend = partLegend(parts).map(({ name, color }) => `${name} = ${color}`).join('；');
+    const name = typeof source.name === 'string' && source.name.trim() ? source.name.trim().slice(0, 120) : '原图';
+    const subject = `将参考图 @${name} 转为纯色部位分区图。按图例把可见部位涂成指定纯色：${legend}；未认领区域 = #000000。每像素只有一个归属。用纯平色块，无阴影、线条、文字或渐变。保持原图构图、画布、像素位置、尺寸和比例。`;
+    const job = {
+      version: 1, type: 'generate', variants: 1, nodeName: '部位分区图', fields: { subject }, prompt: subject,
+      output: { width, height, ratio: 'custom', format: 'png', background: 'opaque' },
+      references: [{ name, role: '角色参考', dataUrl: source.dataUrl, width, height }],
+    };
+    try {
+      const image = await abortableLayer(() => run(endpoint, job, { signal }), signal);
+      if (!previewRaster.test(image?.dataUrl ?? '')) throw new Error('没有取得有效的部位分区图。');
+      return image.dataUrl;
+    } catch (error) {
+      abortIfRequested(signal);
+      throw layerError(error, '部位分区图生成失败，请重试。');
+    }
+  }
+
+  function pixelDifference(pixels, i, j) {
+    i *= 4;
+    j *= 4;
+    const alpha = Math.min(pixels[i + 3], pixels[j + 3]) / 255;
+    return Math.max(Math.abs(pixels[i + 3] - pixels[j + 3]),
+      alpha * Math.abs(pixels[i] - pixels[j]), alpha * Math.abs(pixels[i + 1] - pixels[j + 1]),
+      alpha * Math.abs(pixels[i + 2] - pixels[j + 2]));
+  }
+
+  // Build connected tiles by seeding both sides of strong image edges independently.
+  function segmentPixels({ width, height, pixels }) {
+    const side = clamp(Math.round(Math.min(width, height) / 32), 8, 32);
+    const segments = new Int32Array(width * height).fill(-1);
+    const queue = new Int32Array(side * side);
+    let count = 0;
+    for (let top = 0; top < height; top += side) {
+      const bottom = Math.min(height, top + side);
+      for (let left = 0; left < width; left += side) {
+        const right = Math.min(width, left + side);
+        for (let y = top; y < bottom; y += 1) {
+          for (let x = left; x < right; x += 1) {
+            const start = y * width + x;
+            if (segments[start] >= 0) continue;
+            queue[0] = start;
+            segments[start] = count;
+            let end = 1;
+            for (let step = 0; step < end; step += 1) {
+              const i = queue[step], column = i % width, row = (i - column) / width;
+              const visit = (j) => {
+                if (segments[j] < 0 && pixelDifference(pixels, i, j) <= 25
+                    && pixelDifference(pixels, start, j) <= 60) {
+                  segments[j] = count;
+                  queue[end++] = j;
+                }
+              };
+              if (column > left) visit(i - 1);
+              if (column + 1 < right) visit(i + 1);
+              if (row > top) visit(i - width);
+              if (row + 1 < bottom) visit(i + width);
+            }
+            count += 1;
+          }
+        }
+      }
+    }
+    maskMetadata(segments, width, height);
+    return { segments, count };
+  }
+
+  const segmentCache = new WeakMap();
+  async function superpixels(source) {
+    const previous = isRecord(source) && segmentCache.get(source);
+    if (previous && previous.dataUrl === source.dataUrl && previous.width === source.width && previous.height === source.height) {
+      return previous.result;
+    }
+    const result = segmentPixels(await imagePixels(source));
+    if (isRecord(source)) segmentCache.set(source, { dataUrl: source.dataUrl, width: source.width, height: source.height, result });
+    return result;
+  }
+
+  function quantizedLabels(pixels, palette) {
+    const labels = new Uint8Array(pixels.length / 4);
+    const recent = new Map();
+    for (let i = 0; i < labels.length; i += 1) {
+      const offset = 4 * i;
+      if (pixels[offset + 3] < 128) continue;
+      const r = pixels[offset], g = pixels[offset + 1], b = pixels[offset + 2];
+      const key = (r << 16) | (g << 8) | b;
+      if (recent.has(key)) { labels[i] = recent.get(key); continue; }
+      let distance = Infinity, label = 0;
+      for (const { color, index } of palette) {
+        const error = (r - color[0]) ** 2 + (g - color[1]) ** 2 + (b - color[2]) ** 2;
+        if (error < distance) { distance = error; label = index; }
+      }
+      labels[i] = label;
+      if (recent.size < 8192) recent.set(key, label);
+    }
+    return labels;
+  }
+
+  function registerPartMap(labels, mapWidth, mapHeight, original) {
+    const { width, height, pixels } = original;
+    const edges = [new Float32Array(width * height), new Float32Array(width * height)];
+    const boundary = [];
+    const mapAt = (x, y) => labels[Math.floor((y + 0.5) * mapHeight / height) * mapWidth
+      + Math.floor((x + 0.5) * mapWidth / width)];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i = y * width + x, label = mapAt(x, y);
+        if (x) {
+          edges[0][i] = Math.min(1, pixelDifference(pixels, i, i - 1) / 50);
+          if (label !== mapAt(x - 1, y)) boundary.push([x, y, 0]);
+        }
+        if (y) {
+          edges[1][i] = Math.min(1, pixelDifference(pixels, i, i - width) / 50);
+          if (label !== mapAt(x, y - 1)) boundary.push([x, y, 1]);
+        }
+      }
+    }
+    const centerX = width / 2, centerY = height / 2;
+    const stride = Math.max(1, Math.ceil(boundary.length / 480));
+    const samples = boundary.filter((_, i) => i % stride === 0);
+    const edgeAt = (edge, x, y) => {
+      const left = Math.floor(x), top = Math.floor(y);
+      const at = (column, row) => column >= 0 && column < width && row >= 0 && row < height ? edge[row * width + column] : 0;
+      const u = x - left, v = y - top;
+      return (1 - v) * ((1 - u) * at(left, top) + u * at(left + 1, top))
+        + v * ((1 - u) * at(left, top + 1) + u * at(left + 1, top + 1));
+    };
+    const score = ([sx, sy, dx, dy]) => {
+      let total = 0;
+      for (const [x, y, axis] of samples) {
+        const a = (x - centerX - dx) / sx + centerX;
+        const b = (y - centerY - dy) / sy + centerY;
+        const edge = edges[axis];
+        total += Math.max(edgeAt(edge, a, b), 0.68 * edgeAt(edge, a + (axis === 0), b + (axis === 1)),
+          0.68 * edgeAt(edge, a - (axis === 0), b - (axis === 1)));
+      }
+      return total / samples.length - 0.07 * (Math.abs(sx - 1) + Math.abs(sy - 1)
+        + Math.abs(dx) / width + Math.abs(dy) / height);
+    };
+    let best = [1, 1, 0, 0];
+    if (!samples.length) return best;
+    let bestScore = score(best);
+    const tryFit = (fit) => {
+      if (fit[0] < 0.7 || fit[0] > 1.3 || fit[1] < 0.7 || fit[1] > 1.3
+          || Math.abs(fit[2]) > width * 0.2 || Math.abs(fit[3]) > height * 0.2) return;
+      const result = score(fit);
+      if (result > bestScore + 1e-7) { bestScore = result; best = fit; }
+    };
+    const stepX = Math.max(1, Math.round(width / 30)), stepY = Math.max(1, Math.round(height / 30));
+    for (const scale of [1, 0.92, 1.08, 0.84, 1.16, 0.76, 1.24]) {
+      for (let dx = -5 * stepX; dx <= 5 * stepX; dx += stepX) {
+        for (let dy = -5 * stepY; dy <= 5 * stepY; dy += stepY) tryFit([scale, scale, dx, dy]);
+      }
+    }
+    for (const factor of [1, 0.5, 0.25]) {
+      const steps = [0.045, 0.045, stepX, stepY].map((step) => step * factor);
+      for (let pass = 0; pass < 3; pass += 1) {
+        for (let axis = 0; axis < steps.length; axis += 1) {
+          const base = best;
+          for (const direction of [-1, 1]) {
+            const fit = [...base];
+            fit[axis] += direction * steps[axis];
+            tryFit(fit);
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  async function decodePartMap(partMapDataUrl, source, parts) {
+    const palette = [{ index: 0, color: [0, 0, 0] }, ...partLegend(parts)
+      .map((part) => ({ ...part, color: rgbHex(part.color) }))];
+    const [map, thumbnail, { segments, count }] = await Promise.all([
+      imagePixels(partMapDataUrl), imagePixels(source, { thumbnail: 80 }), superpixels(source),
+    ]);
+    const { width, height } = segments;
+    const quantized = quantizedLabels(map.pixels, palette);
+    const [sx, sy, dx, dy] = registerPartMap(quantized, map.width, map.height, thumbnail);
+    const result = emptyLabelMap(width, height, segments);
+    const denseIndex = new Uint8Array(256);
+    palette.forEach(({ index }, slot) => { denseIndex[index] = slot; });
+    const segmentCounts = new Uint32Array(count);
+    for (const segment of segments) segmentCounts[segment] += 1;
+    // Single-pixel segments already have their majority. Compact the vote table for all others.
+    const voteRows = new Int32Array(count).fill(-1);
+    let rows = 0;
+    for (let segment = 0; segment < count; segment += 1) if (segmentCounts[segment] > 1) voteRows[segment] = rows++;
+    const votes = new Uint16Array(rows * palette.length);
+    for (let y = 0; y < height; y += 1) {
+      const b = clamp(Math.floor(((y + 0.5) / height * sy + (1 - sy) / 2 + dy / thumbnail.height) * map.height), 0, map.height - 1);
+      for (let x = 0; x < width; x += 1) {
+        const a = clamp(Math.floor(((x + 0.5) / width * sx + (1 - sx) / 2 + dx / thumbnail.width) * map.width), 0, map.width - 1);
+        const i = y * width + x, index = quantized[b * map.width + a], row = voteRows[segments[i]];
+        result[i] = index;
+        if (row >= 0) votes[row * palette.length + denseIndex[index]] += 1;
+      }
+    }
+    const winners = new Uint8Array(rows);
+    for (let row = 0; row < rows; row += 1) {
+      let largest = 0;
+      for (let slot = 0; slot < palette.length; slot += 1) {
+        const votesForSlot = votes[row * palette.length + slot];
+        if (votesForSlot > largest) { largest = votesForSlot; winners[row] = palette[slot].index; }
+      }
+    }
+    for (let i = 0; i < result.length; i += 1) {
+      const row = voteRows[segments[i]];
+      if (row >= 0) result[i] = winners[row];
+    }
+    return result;
+  }
+
+  function paintLabel(labelMap, options = {}) {
+    const { width, height } = maskDimensions(labelMap, options);
+    const { mode, segmentId, points, radius = 1, segments = labelMap.segments } = options;
+    const index = mode === 'erase' ? 0 : options.index;
+    if (!Number.isInteger(index) || index < 0 || index > 255) throw new Error('画笔部位编号无效。');
+    const result = maskMetadata(labelMap.slice(), width, height, segments);
+    if (mode === 'segment') {
+      if (!(segments instanceof Int32Array) || segments.length !== result.length || !Number.isInteger(segmentId) || segmentId < 0) {
+        throw new Error('请选择有效的超像素块。');
+      }
+      for (let i = 0; i < result.length; i += 1) if (segments[i] === segmentId) result[i] = index;
+      return result;
+    }
+    if (!['brush', 'erase'].includes(mode) || !Array.isArray(points) || !Number.isFinite(radius) || radius < 0) {
+      throw new Error('蒙版画笔参数无效。');
+    }
+    const stroke = Array.from(points, (point) => {
+      const [x, y] = Array.isArray(point) ? point : [point?.x, point?.y];
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('蒙版画笔坐标无效。');
+      return [clamp(x, -width, width * 2), clamp(y, -height, height * 2)];
+    });
+    if (!stroke.length) return result;
+    const brush = Math.min(Math.max(width, height), Math.max(0.5, radius));
+    const dab = (x, y) => {
+      if (brush <= 0.5) {
+        const a = Math.round(x), b = Math.round(y);
+        if (a >= 0 && a < width && b >= 0 && b < height) result[b * width + a] = index;
+        return;
+      }
+      for (let b = Math.max(0, Math.ceil(y - brush)); b <= Math.min(height - 1, Math.floor(y + brush)); b += 1) {
+        const spread = Math.sqrt(Math.max(0, brush ** 2 - (b - y) ** 2));
+        const left = Math.max(0, Math.ceil(x - spread)), right = Math.min(width - 1, Math.floor(x + spread));
+        if (right >= left) result.fill(index, b * width + left, b * width + right + 1);
+      }
+    };
+    dab(...stroke[0]);
+    for (let point = 1; point < stroke.length; point += 1) {
+      const [x, y] = stroke[point - 1], [endX, endY] = stroke[point];
+      const steps = Math.ceil(Math.hypot(endX - x, endY - y) / Math.max(0.5, brush / 2));
+      for (let i = 1; i <= steps; i += 1) dab(x + (endX - x) * i / steps, y + (endY - y) * i / steps);
+    }
+    return result;
+  }
+
+  function remapLabels(labelMap, replacements, options) {
+    const { width, height } = maskDimensions(labelMap, options);
+    if (!isRecord(replacements)) throw new Error('请提供部位编号的替换表。');
+    const table = Uint8Array.from({ length: 256 }, (_, i) => {
+      const index = Object.hasOwn(replacements, i) ? replacements[i] : i;
+      if (!Number.isInteger(index) || index < 0 || index > 255) throw new Error('替换后的部位编号无效。');
+      return index;
+    });
+    return maskMetadata(labelMap.map((value) => table[value]), width, height, labelMap.segments);
+  }
+
+  // Exact squared Euclidean distance via lower envelopes of 1-D parabolas.
+  function maskDistances(width, height, selected, withNearest = false) {
+    const distances = new Float32Array(width * height);
+    const nearest = withNearest ? new Int32Array(distances.length).fill(-1) : null;
+    const size = Math.max(width, height);
+    const sites = new Int32Array(size);
+    const values = new Float64Array(size);
+    const bounds = new Float64Array(size + 1);
+    function transform(length, read, write) {
+      let last = -1;
+      for (let i = 0; i < length; i += 1) {
+        const value = read(i);
+        if (!Number.isFinite(value)) continue;
+        let boundary = -Infinity;
+        while (last >= 0) {
+          const p = sites[last];
+          boundary = ((value + i * i) - (values[last] + p * p)) / (2 * (i - p));
+          if (boundary > bounds[last]) break;
+          last -= 1;
+        }
+        sites[++last] = i;
+        values[last] = value;
+        bounds[last] = last ? boundary : -Infinity;
+        bounds[last + 1] = Infinity;
+      }
+      let site = 0;
+      for (let i = 0; i < length; i += 1) {
+        while (site < last && bounds[site + 1] < i) site += 1;
+        write(i, last < 0 ? Infinity : (i - sites[site]) ** 2 + values[site], last < 0 ? -1 : sites[site]);
+      }
+    }
+    // Carry row-site positions through the column pass before writing final sites.
+    const rowSites = withNearest ? new Int32Array(height) : null;
+    for (let y = 0; y < height; y += 1) {
+      const offset = y * width;
+      transform(width, (x) => selected(offset + x) ? 0 : Infinity, (x, value, site) => {
+        distances[offset + x] = value;
+        if (nearest) nearest[offset + x] = site;
+      });
+    }
+    for (let x = 0; x < width; x += 1) {
+      if (nearest) for (let y = 0; y < height; y += 1) rowSites[y] = nearest[y * width + x];
+      transform(height, (y) => distances[y * width + x], (y, value, site) => {
+        distances[y * width + x] = value;
+        if (nearest && site >= 0) nearest[y * width + x] = site * width + rowSites[site];
+      });
+    }
+    return { distances, nearest };
+  }
+
+  function suggestFillMask(labelMap, parts, partIndex, options = {}) {
+    const { width, height } = maskDimensions(labelMap, {
+      width: options.width ?? labelMap?.width ?? parts?.width,
+      height: options.height ?? labelMap?.height ?? parts?.height,
+    });
+    const { radius = Math.min(width, height) * 0.06 } = options;
+    const order = partLegend(parts);
+    const position = order.findIndex(({ index }) => index === partIndex);
+    if (position < 0 || !Number.isFinite(radius) || radius < 0) throw new Error('填补部位或建议半径无效。');
+    const upper = new Set(order.slice(position + 1).map(({ index }) => index));
+    const mask = emptyLabelMap(width, height);
+    if (!upper.size || !radius || !labelMap.includes(partIndex)) return mask;
+    const { distances } = maskDistances(width, height, (i) => labelMap[i] === partIndex);
+    for (let i = 0; i < mask.length; i += 1) if (upper.has(labelMap[i]) && distances[i] <= radius ** 2) mask[i] = 255;
+    return mask;
+  }
+
+  function cutPixels(pixels, labels, partIndex) {
+    const result = new Uint8ClampedArray(pixels.length);
+    for (let i = 0; i < labels.length; i += 1) {
+      if (labels[i] !== partIndex) continue;
+      const offset = i * 4;
+      result[offset] = pixels[offset];
+      result[offset + 1] = pixels[offset + 1];
+      result[offset + 2] = pixels[offset + 2];
+      result[offset + 3] = pixels[offset + 3];
+    }
+    return result;
+  }
+
+  async function cutLayer(source, labelMap, partIndex) {
+    if (!Number.isInteger(partIndex) || partIndex < 0 || partIndex > 255) throw new Error('裁切部位编号无效。');
+    const original = await imagePixels(source);
+    const labels = await decodeLabelMap(labelMap, original);
+    return pixelPng(original.width, original.height, cutPixels(original.pixels, labels, partIndex));
+  }
+
+  const seamBand = 24;
+  const seamFeather = 4;
+  const matteRadius = 8;
+  const alignmentLimits = Object.freeze({ deltaETarget: 3, deltaEWarning: 5, lightness: 5, contrastMin: 0.8,
+    contrastMax: 1.25, edgeWidthMin: 0.75, edgeWidthMax: 1.33 });
+  const noLayerMetrics = () => ({ deltaE: null, lightness: null, contrast: null, edgeWidthRatio: null });
+  const matteDirections = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, -1], [-1, 1], [1, -1]];
+  const keyColors = ['#00ff00', '#ff00ff', '#00ffff', '#ff0000', '#0000ff', '#ffff00'].map(rgbHex);
+  const srgbLinear = Float64Array.from({ length: 256 }, (_, i) => {
+    const value = i / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+
+  function rgbLab(pixels, offset) {
+    const r = srgbLinear[pixels[offset]], g = srgbLinear[pixels[offset + 1]], b = srgbLinear[pixels[offset + 2]];
+    const curve = (value) => value > 216 / 24389 ? Math.cbrt(value) : (24389 / 27 * value + 16) / 116;
+    const x = curve((0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047);
+    const y = curve(0.2126729 * r + 0.7151522 * g + 0.0721750 * b);
+    const z = curve((0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883);
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+  }
+
+  function writeLab(pixels, offset, [l, a, b]) {
+    const y = (clamp(l, 0, 100) + 16) / 116;
+    const curve = (value) => value > 6 / 29 ? value ** 3 : (116 * value - 16) / (24389 / 27);
+    const x = 0.95047 * curve(y + a / 500), z = 1.08883 * curve(y - b / 200), yy = curve(y);
+    const gamma = (value) => 255 * (value <= 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055);
+    pixels[offset] = gamma(3.2404542 * x - 1.5371385 * yy - 0.4985314 * z);
+    pixels[offset + 1] = gamma(-0.9692660 * x + 1.8760108 * yy + 0.0415560 * z);
+    pixels[offset + 2] = gamma(0.0556434 * x - 0.2040259 * yy + 1.0572252 * z);
+  }
+
+  function deltaE2000([l1, a1, b1], [l2, a2, b2]) {
+    const radians = Math.PI / 180;
+    const averageC = (Math.hypot(a1, b1) + Math.hypot(a2, b2)) / 2;
+    const chromaRatio = (c) => Math.sqrt(c ** 7 / (c ** 7 + 25 ** 7));
+    const g = (1 - chromaRatio(averageC)) / 2;
+    const ap1 = (1 + g) * a1, ap2 = (1 + g) * a2;
+    const c1 = Math.hypot(ap1, b1), c2 = Math.hypot(ap2, b2);
+    const hue = (a, b) => (Math.atan2(b, a) / radians + 360) % 360;
+    const h1 = hue(ap1, b1), h2 = hue(ap2, b2);
+    const hDifference = h2 - h1;
+    const hueStep = !c1 || !c2 ? 0 : hDifference > 180 ? hDifference - 360 : hDifference < -180 ? hDifference + 360 : hDifference;
+    const averageH = !c1 || !c2 ? h1 + h2 : (h1 + h2) / 2 + (Math.abs(hDifference) <= 180 ? 0 : h1 + h2 < 360 ? 180 : -180);
+    const averageL = (l1 + l2) / 2, averageCp = (c1 + c2) / 2;
+    const t = 1 - 0.17 * Math.cos((averageH - 30) * radians) + 0.24 * Math.cos(2 * averageH * radians)
+      + 0.32 * Math.cos((3 * averageH + 6) * radians) - 0.20 * Math.cos((4 * averageH - 63) * radians);
+    const lWeight = 1 + 0.015 * (averageL - 50) ** 2 / Math.sqrt(20 + (averageL - 50) ** 2);
+    const cWeight = 1 + 0.045 * averageCp, hWeight = 1 + 0.015 * averageCp * t;
+    const rotation = -2 * chromaRatio(averageCp) * Math.sin(60 * Math.exp(-(((averageH - 275) / 25) ** 2)) * radians);
+    const dl = (l2 - l1) / lWeight, dc = (c2 - c1) / cWeight;
+    const dh = 2 * Math.sqrt(c1 * c2) * Math.sin(hueStep * radians / 2) / hWeight;
+    return Math.sqrt(Math.max(0, dl * dl + dc * dc + dh * dh + rotation * dc * dh));
+  }
+
+  function quantile(sorted, fraction) {
+    const position = (sorted.length - 1) * fraction;
+    const start = Math.floor(position), mix = position - start;
+    return sorted[start] * (1 - mix) + sorted[Math.min(start + 1, sorted.length - 1)] * mix;
+  }
+
+  function bandStats(samples) {
+    const mean = [0, 0, 0], squares = [0, 0, 0], lights = [];
+    for (const sample of samples) {
+      for (let c = 0; c < 3; c += 1) {
+        mean[c] += sample[c];
+        squares[c] += sample[c] ** 2;
+      }
+      lights.push(sample[0]);
+    }
+    const count = samples.length;
+    for (let c = 0; c < 3; c += 1) {
+      mean[c] /= count;
+      squares[c] = Math.sqrt(Math.max(0, squares[c] / count - mean[c] ** 2));
+    }
+    lights.sort((a, b) => a - b);
+    return { mean, sigma: squares, tones: [0.1, 0.5, 0.9].map((q) => quantile(lights, q)) };
+  }
+
+  function seamColorTransform(reference, patch) {
+    const clean = bandStats(reference), edited = bandStats(patch);
+    const gain = (desired, current) => current > 0.25 ? clamp(desired / current, 0.8, 1.25) : 1;
+    const offsetLimit = [20, 24, 24];
+    const shifts = clean.mean.map((mean, c) => clamp(mean - edited.mean[c], -offsetLimit[c], offsetLimit[c]));
+    const gains = clean.sigma.map((sigma, c) => gain(sigma, edited.sigma[c]));
+    const [low, mid, high] = edited.tones, [targetLow, targetMid, targetHigh] = clean.tones;
+    const mapTones = Math.min(reference.length, patch.length) >= 12 && targetHigh - targetLow >= 30 && high - low >= 10;
+    const lowerGain = gain(targetMid - targetLow, mid - low), upperGain = gain(targetHigh - targetMid, high - mid);
+    return (lab) => {
+      const result = lab.map((value, c) => edited.mean[c] + (value - edited.mean[c]) * gains[c] + shifts[c]);
+      if (mapTones) result[0] = mid + (lab[0] - mid) * (lab[0] < mid ? lowerGain : upperGain) + clamp(targetMid - mid, -20, 20);
+      return result;
+    };
+  }
+
+  function colorDistance(pixels, offset, color) {
+    return Math.hypot(pixels[offset] - color[0], pixels[offset + 1] - color[1], pixels[offset + 2] - color[2]);
+  }
+
+  function visibleBackdrop({ width, height, pixels }, labels) {
+    const perimeter = new Map();
+    let opaque = 0;
+    const step = Math.max(1, Math.floor((width + height) / 512));
+    const collect = (i) => {
+      const o = 4 * i;
+      if (pixels[o + 3] !== 255) return;
+      opaque += 1;
+      const index = labels[i];
+      if (!perimeter.has(index)) perimeter.set(index, []);
+      perimeter.get(index).push([pixels[o], pixels[o + 1], pixels[o + 2]]);
+    };
+    for (let x = 0; x < width; x += step) { collect(x); collect((height - 1) * width + x); }
+    for (let y = 0; y < height; y += step) { collect(y * width); collect(y * width + width - 1); }
+    for (const [index, samples] of [...perimeter].sort((a, b) => (a[0] !== 0) - (b[0] !== 0))) {
+      if (samples.length < 4 || (index && samples.length < 0.55 * opaque)) continue;
+      const color = [0, 1, 2].map((c) => {
+        const channel = samples.map((sample) => sample[c]).sort((a, b) => a - b);
+        return channel[Math.floor(channel.length / 2)];
+      });
+      const support = samples.filter((sample) => colorDistance(sample, 0, color) <= 5).length;
+      if (support >= (index ? 0.95 : 0.85) * samples.length) return { color, index };
+    }
+    return null;
+  }
+
+  // Recover antialiased RGB from a flat backing color using neighboring solid foreground as a guide.
+  function unmixEdge(pixels, i, width, height, background, isCore) {
+    const x = i % width, y = (i - x) / width, o = 4 * i;
+    const observed = [pixels[o] - background[0], pixels[o + 1] - background[1], pixels[o + 2] - background[2]];
+    const energy = observed.reduce((sum, value) => sum + value * value, 0);
+    let best = Infinity, alpha = 1;
+    for (const [dx, dy] of matteDirections) {
+      for (let distance = 1; distance <= matteRadius; distance += 1) {
+        const a = x + dx * distance, b = y + dy * distance;
+        if (a < 0 || b < 0 || a >= width || b >= height) break;
+        const neighbor = b * width + a;
+        if (!isCore(neighbor)) continue;
+        const n = neighbor * 4;
+        const r = pixels[n] - background[0], g = pixels[n + 1] - background[1], blue = pixels[n + 2] - background[2];
+        const span = r * r + g * g + blue * blue;
+        if (span <= energy || span < 144) continue;
+        const projection = observed[0] * r + observed[1] * g + observed[2] * blue;
+        const fit = projection / span, residual = energy - projection * fit;
+        const score = residual + 0.15 * distance + 10 * fit;
+        if (fit >= 0.025 && fit < 0.98 && residual <= 18 + 0.035 * energy && score < best) {
+          best = score;
+          alpha = fit;
+        }
+      }
+    }
+    return alpha;
+  }
+
+  function unmixInto(target, pixels, i, background, alpha) {
+    const o = 4 * i;
+    // Keep the recovering foreground in gamut so the original matte can be composed back.
+    for (let c = 0; c < 3; c += 1) {
+      const delta = pixels[o + c] - background[c];
+      if (delta) alpha = Math.max(alpha, Math.abs(delta) / (delta > 0 ? 255 - background[c] : background[c]));
+    }
+    const coverage = Math.min(255, Math.max(1, Math.ceil(alpha * 255 - 1e-6)));
+    target[o + 3] = coverage;
+    for (let c = 0; c < 3; c += 1) target[o + c] = background[c] + (pixels[o + c] - background[c]) * 255 / coverage;
+  }
+
+  function visibleLayer(original, labels, partIndex, backdrop, backDistance) {
+    const { width, height, pixels } = original;
+    const result = cutPixels(pixels, labels, partIndex);
+    if (!backdrop || !backDistance || backdrop.index === partIndex) return result;
+    const depth = backDistance.distances;
+    const isCore = (i) => labels[i] === partIndex && pixels[4 * i + 3] === 255 && depth[i] >= 9;
+    for (let i = 0; i < labels.length; i += 1) {
+      if (labels[i] !== partIndex || pixels[4 * i + 3] !== 255 || depth[i] > matteRadius ** 2) continue;
+      const backdropPixel = backDistance.nearest[i] * 4;
+      const local = [pixels[backdropPixel], pixels[backdropPixel + 1], pixels[backdropPixel + 2]];
+      const alpha = unmixEdge(pixels, i, width, height, local, isCore);
+      if (alpha < 1) unmixInto(result, pixels, i, local, alpha);
+    }
+    return result;
+  }
+
+  function selectKey(visible, partIndex, labels) {
+    const samples = [];
+    const stride = Math.max(1, Math.floor(labels.length / 32768));
+    for (let i = 0; i < labels.length; i += stride) if (labels[i] === partIndex && visible[i * 4 + 3] >= 180) {
+      samples.push(i * 4);
+    }
+    return keyColors.reduce((best, color) => {
+      let score = 0;
+      for (const offset of samples) {
+        const distance = colorDistance(visible, offset, color);
+        score += Math.min(235, distance) - Math.max(0, 95 - distance) * 3;
+      }
+      return score > best.score ? { color, score } : best;
+    }, { color: keyColors[0], score: -1 }).color;
+  }
+
+  function keyedPatch(original, pixels, fill, key) {
+    const { width, height } = original;
+    const paint = new Uint8ClampedArray(pixels.length), distances = new Float32Array(fill.length);
+    let transparent = false, opaque = false;
+    for (let i = 0; i < fill.length; i += 1) {
+      if (!fill[i]) continue;
+      distances[i] = colorDistance(pixels, 4 * i, key);
+      transparent ||= pixels[4 * i + 3] < 255;
+      opaque ||= pixels[4 * i + 3] > 0;
+    }
+    const nativeAlpha = transparent && opaque;
+    const keyEdge = nativeAlpha ? null : maskDistances(width, height, (i) => fill[i] && distances[i] <= 18).distances;
+    const isCore = (i) => Boolean(fill[i] && distances[i] >= 115 && keyEdge[i] >= 9);
+    for (let i = 0; i < fill.length; i += 1) {
+      const o = i * 4;
+      if (!fill[i] || !pixels[o + 3] || distances[i] <= 18) continue;
+      paint[o] = pixels[o];
+      paint[o + 1] = pixels[o + 1];
+      paint[o + 2] = pixels[o + 2];
+      paint[o + 3] = pixels[o + 3];
+      if (nativeAlpha || keyEdge[i] > matteRadius ** 2) continue;
+      let alpha = unmixEdge(pixels, i, width, height, key, isCore);
+      if (alpha === 1 && distances[i] < 100) alpha = (distances[i] - 18) / 82;
+      if (alpha < 1) unmixInto(paint, pixels, i, key, alpha);
+    }
+    return paint;
+  }
+
+  function alphaPlane(pixels) {
+    const alpha = new Uint8Array(pixels.length / 4);
+    for (let i = 0; i < alpha.length; i += 1) alpha[i] = pixels[4 * i + 3];
+    return alpha;
+  }
+
+  // Measure complete 10–90% crossings rather than counting pixels of partial coverage.
+  function alphaEdgeWidth(alpha, width, height, valid) {
+    const spans = [];
+    const scan = (start, step, length) => {
+      let from = null, previous = 0;
+      for (let j = 0, i = start; j < length; j += 1, i += step) {
+        if (!valid(i)) { from = null; continue; }
+        const value = alpha[i];
+        if (j > 0 && valid(i - step) && value !== previous) {
+          const rising = value > previous;
+          const low = rising ? 25.5 : 229.5, high = rising ? 229.5 : 25.5;
+          const crosses = (level) => rising ? previous <= level && value > level : previous >= level && value < level;
+          if (crosses(low)) from = { rising, at: j - 1 + (low - previous) / (value - previous) };
+          if (from && from.rising === rising && crosses(high)) {
+            const span = j - 1 + (high - previous) / (value - previous) - from.at;
+            if (span > 0 && span <= 32) spans.push(span);
+            from = null;
+          } else if (from && from.rising !== rising && crosses(from.rising ? 25.5 : 229.5)) from = null;
+        }
+        previous = value;
+      }
+    };
+    const stride = Math.max(1, Math.floor(Math.max(width, height) / 512));
+    for (let y = 0; y < height; y += stride) scan(y * width, 1, width);
+    for (let x = 0; x < width; x += stride) scan(x, width, height);
+    return spans.length ? quantile(spans.sort((a, b) => a - b), 0.5) : null;
+  }
+
+  function blurAlpha(alpha, width, height, radius, mask) {
+    const horizontal = new Float32Array(alpha.length), output = new Uint8Array(alpha.length);
+    function sweep(input, target, lines, length, lineStep, step) {
+      for (let row = 0; row < lines; row += 1) {
+        let total = 0, count = 0;
+        const start = row * lineStep;
+        for (let column = -radius; column < length; column += 1) {
+          const add = column + radius, remove = column - radius - 1;
+          const a = start + add * step, b = start + remove * step;
+          if (add < length && (!mask || mask[a])) { total += input[a]; count += 1; }
+          if (remove >= 0 && (!mask || mask[b])) { total -= input[b]; count -= 1; }
+          const i = start + column * step;
+          if (column >= 0 && (!mask || mask[i])) target[i] = count ? Math.round(total / count) : 0;
+        }
+      }
+    }
+    sweep(alpha, horizontal, height, width, width, 1);
+    sweep(horizontal, output, width, height, 1, width);
+    return output;
+  }
+
+  function applyAlpha(pixels, target, width, height) {
+    let nearest;
+    for (let i = 0; i < target.length; i += 1) {
+      const o = i * 4;
+      if (target[i] && !pixels[o + 3]) {
+        nearest ??= maskDistances(width, height, (n) => pixels[4 * n + 3] > 0, true).nearest;
+        // Use only original foreground sites. Distances were computed before any alpha was added.
+        const n = nearest[i] * 4;
+        if (n < 0) continue;
+        pixels[o] = pixels[n];
+        pixels[o + 1] = pixels[n + 1];
+        pixels[o + 2] = pixels[n + 2];
+      }
+    }
+    for (let i = 0; i < target.length; i += 1) pixels[4 * i + 3] = target[i];
+  }
+
+  function matchEdgeWidth(patch, width, height, fill, targetWidth) {
+    if (targetWidth === null) return;
+    const alpha = alphaPlane(patch), valid = (i) => fill[i] > 0;
+    const current = alphaEdgeWidth(alpha, width, height, valid);
+    if (current === null) return;
+    let best = alpha, difference = Math.abs(Math.log(current / targetWidth));
+    if (difference <= 0.07) return;
+    const test = (candidate) => {
+      const size = alphaEdgeWidth(candidate, width, height, valid);
+      if (size !== null && Math.abs(Math.log(size / targetWidth)) < difference) {
+        best = candidate;
+        difference = Math.abs(Math.log(size / targetWidth));
+      }
+    };
+    if (current > targetWidth) {
+      for (const gain of [1.25, 1.6, 2.4, 4]) test(alpha.map((value) => clamp(Math.round(127.5 + (value - 127.5) * gain), 0, 255)));
+    } else {
+      const radius = clamp(Math.ceil(targetWidth), 1, matteRadius);
+      for (const r of new Set([1, Math.ceil(radius / 2), radius])) {
+        const blurred = blurAlpha(alpha, width, height, r, fill);
+        for (const mix of [0.4, 0.7, 1]) test(alpha.map((value, i) => Math.round(value + mix * (blurred[i] - value))));
+      }
+    }
+    if (best !== alpha) applyAlpha(patch, best, width, height);
+  }
+
+  function alignmentGeometry(width, height, labels, partIndex, fill, visible, visibleWidth) {
+    const toVisible = maskDistances(width, height, (i) => labels[i] === partIndex && visible[4 * i + 3] >= 128, true);
+    const toFill = maskDistances(width, height, (i) => Boolean(fill[i])).distances;
+    return { visibleWidth, toVisible, toFill };
+  }
+
+  function fillBox(fill, width, height) {
+    let left = width, top = height, right = -1, bottom = -1;
+    for (let i = 0; i < fill.length; i += 1) {
+      if (!fill[i]) continue;
+      const x = i % width, y = (i - x) / width;
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+    if (right < 0) return null;
+    const margin = seamBand + matteRadius;
+    const x = Math.max(0, left - margin), y = Math.max(0, top - margin);
+    return { x, y, width: Math.min(width, right + 1 + margin) - x, height: Math.min(height, bottom + 1 + margin) - y };
+  }
+
+  function cropLayerBytes(bytes, sourceWidth, { x, y, width, height }, channels) {
+    if (width === sourceWidth && height * width * channels === bytes.length) return bytes;
+    const result = new bytes.constructor(width * height * channels);
+    for (let row = 0; row < height; row += 1) {
+      const start = ((row + y) * sourceWidth + x) * channels;
+      result.set(bytes.subarray(start, start + width * channels), row * width * channels);
+    }
+    return result;
+  }
+
+  function layerCalibration(original, labels, partIndex, fill, visible, box) {
+    const visibleWidth = alphaEdgeWidth(alphaPlane(visible), original.width, original.height, (i) => !fill[i]);
+    const localLabels = cropLayerBytes(labels, original.width, box, 1);
+    const selection = cropLayerBytes(fill, original.width, box, 1);
+    const clean = cropLayerBytes(visible, original.width, box, 4);
+    const geometry = alignmentGeometry(box.width, box.height, localLabels, partIndex, selection, clean, visibleWidth);
+    return { clean, selection, geometry };
+  }
+
+  function sampleSeam(visible, patch, fill, { toVisible, toFill }) {
+    const reference = [], painted = [], paired = [];
+    let referenceCount = 0, paintedCount = 0;
+    const bandSquared = seamBand ** 2;
+    for (let i = 0; i < fill.length; i += 1) {
+      if (!fill[i] && toFill[i] <= bandSquared && visible[4 * i + 3] >= 128) referenceCount += 1;
+      if (fill[i] && toVisible.distances[i] <= bandSquared && patch[4 * i + 3] >= 128) paintedCount += 1;
+    }
+    const refStep = Math.max(1, Math.ceil(referenceCount / 8192));
+    const patchStep = Math.max(1, Math.ceil(paintedCount / 8192));
+    let r = 0, p = 0;
+    for (let i = 0; i < fill.length; i += 1) {
+      const off = 4 * i;
+      if (!fill[i] && toFill[i] <= bandSquared && visible[off + 3] >= 128 && r++ % refStep === 0) {
+        reference.push(rgbLab(visible, off));
+      }
+      if (fill[i] && toVisible.distances[i] <= bandSquared && patch[off + 3] >= 128 && p++ % patchStep === 0) {
+        const lab = rgbLab(patch, off);
+        painted.push(lab);
+        const near = toVisible.nearest[i];
+        paired.push([rgbLab(visible, 4 * near), lab]);
+      }
+    }
+    return { reference, painted, paired };
+  }
+
+  function scoreLayer(visible, patch, fill, geometry, width, height) {
+    const { reference, painted, paired } = sampleSeam(visible, patch, fill, geometry);
+    const metrics = noLayerMetrics();
+    if (paired.length && reference.length) {
+      const clean = bandStats(reference), edited = bandStats(painted);
+      const differences = paired.map(([a, b]) => deltaE2000(a, b)).sort((a, b) => a - b);
+      metrics.deltaE = quantile(differences, 0.5);
+      metrics.lightness = edited.mean[0] - clean.mean[0];
+      metrics.contrast = Math.max(1, edited.sigma[0]) / Math.max(1, clean.sigma[0]);
+    }
+    const edge = alphaEdgeWidth(alphaPlane(patch), width, height, (i) => Boolean(fill[i]));
+    if (edge !== null && geometry.visibleWidth !== null) metrics.edgeWidthRatio = edge / geometry.visibleWidth;
+    return metrics;
+  }
+
+  function needsAlignmentRetry(metrics, patch, fill, geometry) {
+    const { deltaE, lightness, contrast, edgeWidthRatio } = metrics;
+    const limit = alignmentLimits;
+    if (!patch.some((value, i) => i % 4 === 3 && value > 0)) return true;
+    // A fully empty seam also needs a retry when the parts actually meet.
+    if (deltaE === null && fill.some((on, i) => on && geometry.toVisible.distances[i] <= seamFeather ** 2)) return true;
+    return (deltaE !== null && deltaE > limit.deltaEWarning) || (lightness !== null && Math.abs(lightness) > limit.lightness)
+      || (contrast !== null && (contrast < limit.contrastMin || contrast > limit.contrastMax))
+      || (edgeWidthRatio !== null && (edgeWidthRatio < limit.edgeWidthMin || edgeWidthRatio > limit.edgeWidthMax));
+  }
+
+  function alignPatch(original, visible, patch, fill, geometry) {
+    const { width, height } = original;
+    const { reference, painted } = sampleSeam(visible, patch, fill, geometry);
+    const shiftColor = reference.length && painted.length ? seamColorTransform(reference, painted) : null;
+    matchEdgeWidth(patch, width, height, fill, geometry.visibleWidth);
+    let paintedDistance;
+    for (let i = 0; i < fill.length; i += 1) {
+      const o = i * 4;
+      if (!fill[i]) continue;
+      const distance = Math.sqrt(geometry.toVisible.distances[i]);
+      const weight = clamp((seamFeather - distance) / (seamFeather - 1), 0, 1);
+      const near = 4 * geometry.toVisible.nearest[i];
+      if (!patch[o + 3]) {
+        if (distance !== 1) continue;
+        paintedDistance ??= maskDistances(width, height, (n) => Boolean(patch[4 * n + 3]), true);
+        if (paintedDistance.distances[i] > seamFeather ** 2) continue;
+        const from = 4 * paintedDistance.nearest[i];
+        for (let c = 0; c < 3; c += 1) patch[o + c] = patch[from + c];
+      }
+      if (shiftColor) {
+        const lab = shiftColor(rgbLab(patch, o));
+        if (weight) {
+          const target = rgbLab(visible, near);
+          for (let c = 0; c < 3; c += 1) lab[c] += weight * clamp(target[c] - lab[c], -3, 3);
+        }
+        writeLab(patch, o, lab);
+      }
+      if (weight) patch[o + 3] += weight * (visible[near + 3] - patch[o + 3]);
+    }
+  }
+
+  function combinePatch(visible, patch, fill, sourceWidth, box) {
+    const pixels = visible.slice();
+    for (let y = 0; y < box.height; y += 1) {
+      const sourceRow = ((box.y + y) * sourceWidth + box.x) * 4, patchRow = y * box.width;
+      for (let x = 0; x < box.width; x += 1) {
+        const i = patchRow + x, from = i * 4, to = sourceRow + 4 * x;
+        if (fill[i] && !visible[to + 3]) {
+          pixels[to] = patch[from];
+          pixels[to + 1] = patch[from + 1];
+          pixels[to + 2] = patch[from + 2];
+          pixels[to + 3] = patch[from + 3];
+        }
+      }
+    }
+    return pixels;
+  }
+
+  async function renderFill(original, labels, partIndex, fill, name, visible, options) {
+    const { width, height } = original;
+    const { signal, repaintImage: repaint = repaintImage, onAttempt, onRetry } = options;
+    abortIfRequested(signal);
+    const box = fillBox(fill, width, height);
+    if (!box) return { dataUrl: await pixelPng(width, height, visible), metrics: noLayerMetrics() };
+    const key = selectKey(visible, partIndex, labels);
+    const keyColor = hexRgb(key);
+    const input = new Uint8ClampedArray(original.pixels.length);
+    for (let i = 0; i < input.length; i += 4) {
+      const alpha = visible[i + 3] / 255;
+      for (let c = 0; c < 3; c += 1) input[i + c] = visible[i + c] * alpha + key[c] * (1 - alpha);
+      input[i + 3] = 255;
+    }
+    const [sourceUrl, maskUrl] = await Promise.all([
+      pixelPng(width, height, input), encodeFillMask(fill, original),
+    ]);
+    const { clean, selection, geometry } = layerCalibration(original, labels, partIndex, fill, visible, box);
+    const prompt = `补全被遮挡的「${name}」，延续原有画风、颜色、光照与线条。仅在白色遮挡蒙版内补画当前部位。新内容应接续现有部位。其余区域保留均匀纯色键色 ${keyColor}，不得改成其他颜色、加阴影或出现纹理。保留画布与像素位置。`;
+    const job = { source: { dataUrl: sourceUrl }, mask: { dataUrl: maskUrl }, prompt, layerRepaint: { keyColor } };
+    let best;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      abortIfRequested(signal);
+      if (attempt === 2) onRetry?.(best.metrics);
+      onAttempt?.(attempt);
+      let paintedPixels;
+      try {
+        const image = await abortableLayer(() => repaint(job, { signal }), signal);
+        const painted = await abortableLayer(() => imagePixels({ dataUrl: image?.dataUrl ?? image, width, height }, { signal }), signal);
+        paintedPixels = cropLayerBytes(painted.pixels, width, box, 4);
+      } catch (error) {
+        abortIfRequested(signal);
+        if (best) return { ...best, attempts: attempt, alignmentWarning: '颜色未对齐' };
+        throw layerError(error, '图层补画失败，请重试。');
+      }
+      const patch = keyedPatch(box, paintedPixels, selection, key);
+      const rawDataUrl = await pixelPng(width, height, combinePatch(visible, patch, selection, width, box));
+      alignPatch(box, clean, patch, selection, geometry);
+      const metrics = scoreLayer(clean, patch, selection, geometry, box.width, box.height);
+      const dataUrl = await pixelPng(width, height, combinePatch(visible, patch, selection, width, box));
+      const retry = needsAlignmentRetry(metrics, patch, selection, geometry);
+      const current = { dataUrl, rawDataUrl, metrics, attempts: attempt, alignmentWarning: retry ? '颜色未对齐' : '' };
+      abortIfRequested(signal);
+      if (!retry) return current;
+      if (!best || (current.metrics.deltaE ?? Infinity) <= (best.metrics.deltaE ?? Infinity)) best = current;
+    }
+    return { ...best, attempts: 2 };
+  }
+
+  function backgroundDistance(original, labels, backdrop) {
+    if (!backdrop) return null;
+    const { width, height, pixels } = original;
+    return maskDistances(width, height, (i) => labels[i] === backdrop.index && pixels[4 * i + 3] === 255
+      && colorDistance(pixels, i * 4, backdrop.color) <= 5, true);
+  }
+
+  function packFillMask(fill) {
+    const packed = new Uint8Array(Math.ceil(fill.length / 8));
+    for (let i = 0; i < fill.length; i += 1) if (fill[i]) packed[i >> 3] |= 1 << (i & 7);
+    return packed;
+  }
+
+  function unpackFillMask(packed, length) {
+    const fill = new Uint8Array(length);
+    for (let i = 0; i < length; i += 1) fill[i] = packed[i >> 3] & (1 << (i & 7)) ? 255 : 0;
+    return fill;
+  }
+
+  async function fillLayer(request, options = {}) {
+    const { source, labelMap, partIndex, fillMask, name } = request ?? {};
+    const { signal } = options;
+    if (!Number.isInteger(partIndex) || partIndex < 1 || partIndex > 255) throw new Error('填补部位编号无效。');
+    const original = await abortableLayer(() => imagePixels(source, { signal }), signal);
+    const [labels, fill] = await abortableLayer(() => Promise.all([
+      decodeLabelMap(labelMap, original), decodeFillMask(fillMask, original),
+    ]), signal);
+    const selection = maskMetadata(fill.map((val, i) => labels[i] === partIndex ? 0 : val), original.width, original.height);
+    if (!selection.some(Boolean)) return pixelPng(original.width, original.height, cutPixels(original.pixels, labels, partIndex));
+    const backdrop = visibleBackdrop(original, labels);
+    const visible = visibleLayer(original, labels, partIndex, backdrop, backgroundDistance(original, labels, backdrop));
+    const result = await renderFill(original, labels, partIndex, selection, name || '当前部位', visible, options);
+    return result.dataUrl;
+  }
+
+  async function layerMetrics(request) {
+    const { source, labelMap, partIndex, fillMask, layerDataUrl } = request ?? {};
+    if (!Number.isInteger(partIndex) || partIndex < 1 || partIndex > 255) throw new Error('填补部位编号无效。');
+    if (!fillMask) return noLayerMetrics();
+    const original = await imagePixels(source);
+    const { width, height } = original;
+    const [labels, fill, result] = await Promise.all([
+      decodeLabelMap(labelMap, original), decodeFillMask(fillMask, original), imagePixels({ dataUrl: layerDataUrl, width, height }),
+    ]);
+    const selection = fill.map((value, i) => labels[i] === partIndex ? 0 : value);
+    const backdrop = visibleBackdrop(original, labels);
+    const visible = visibleLayer(original, labels, partIndex, backdrop, backgroundDistance(original, labels, backdrop));
+    const box = fillBox(selection, width, height);
+    if (!box) return noLayerMetrics();
+    const local = layerCalibration(original, labels, partIndex, selection, visible, box);
+    const patch = cropLayerBytes(result.pixels, width, box, 4);
+    return scoreLayer(local.clean, patch, local.selection, local.geometry, box.width, box.height);
+  }
+
+  async function splitByMasks(request, options = {}) {
+    const { source, labelMap, parts, fillMasks = {}, noFill = [], only } = request ?? {};
+    const { signal, onEach, onAttempt, onRetry, layerIds = only } = options;
+    const order = Array.isArray(parts) && !parts.length ? [] : partLegend(parts);
+    const skip = new Set(Array.isArray(noFill) ? noFill : []);
+    const selected = Array.isArray(layerIds) ? new Set(layerIds) : null;
+    const original = await abortableLayer(() => imagePixels(source, { signal }), signal);
+    const { width, height, pixels } = original;
+    const rawLabels = await abortableLayer(() => decodeLabelMap(labelMap, original), signal);
+    const ranks = new Int16Array(256).fill(-1);
+    order.forEach(({ index }, i) => { ranks[index] = i; });
+    const labels = rawLabels.map((value) => ranks[value] < 0 ? 0 : value);
+
+    const backdrop = order.some(({ id }) => !skip.has(id) && fillMasks?.[id]) ? visibleBackdrop(original, labels) : null;
+    const backDistance = backgroundDistance(original, labels, backdrop);
+    const recovery = new Uint8Array(labels.length);
+    const preparation = new Map();
+    // Prepare topmost layers first so a lower fill cannot cover restored transparency.
+    for (let j = order.length - 1; j >= 0; j -= 1) {
+      const part = order[j];
+      if (skip.has(part.id) || !fillMasks?.[part.id]) continue;
+      try {
+        const userMask = await abortableLayer(() => decodeFillMask(fillMasks[part.id], original), signal);
+        const fill = userMask.map((value, i) => ranks[labels[i]] > j && pixels[4 * i + 3] === 255 && !recovery[i] ? value : 0);
+        if (!fill.some(Boolean)) continue;
+        if (backDistance) {
+          const visible = visibleLayer(original, labels, part.index, backdrop, backDistance);
+          for (let i = 0; i < labels.length; i += 1) {
+            if (labels[i] === part.index && visible[4 * i + 3] < pixels[4 * i + 3]) recovery[i] = 1;
+          }
+        }
+        preparation.set(part.id, packFillMask(fill));
+      } catch (error) {
+        abortIfRequested(signal);
+        preparation.set(part.id, layerError(error, '无法读取图层填补蒙版。'));
+      }
+    }
+
+    const results = [];
+    const deliver = (id, outcome) => {
+      abortIfRequested(signal);
+      results.push(outcome);
+      onEach?.(id, outcome);
+    };
+    // Rebuild the free underlay for selective re-runs as well as for the initial split.
+    const compensation = cutPixels(pixels, labels, 0);
+    if (backDistance) for (let i = 0; i < labels.length; i += 1) {
+      if (!recovery[i]) continue;
+      const b = backDistance.nearest[i] * 4;
+      compensation.set(pixels.subarray(b, b + 4), i * 4);
+    }
+    let other;
+    try {
+      other = { dataUrl: await pixelPng(width, height, compensation), metrics: noLayerMetrics() };
+    } catch (error) {
+      other = layerError(error, '无法导出其他图层。');
+    }
+    deliver(otherLayerId, other);
+    for (const { id, index, name } of order) {
+      if (selected && !selected.has(id)) continue;
+      abortIfRequested(signal);
+      let outcome;
+      try {
+        const prepared = preparation.get(id);
+        if (prepared instanceof Error) throw prepared;
+        if (prepared) {
+          const fill = unpackFillMask(prepared, labels.length);
+          const visible = visibleLayer(original, labels, index, backdrop, backDistance);
+          outcome = await renderFill(original, labels, index, fill, name, visible, {
+            ...options,
+            onRetry: (metrics) => onRetry?.(id, metrics),
+            onAttempt: (attempt) => onAttempt?.(id, attempt),
+          });
+        } else {
+          outcome = { dataUrl: await pixelPng(width, height, cutPixels(pixels, labels, index)), metrics: noLayerMetrics() };
+        }
+      } catch (error) {
+        abortIfRequested(signal);
+        outcome = layerError(error, '图层拆分失败，请重试。');
+      }
+      deliver(id, outcome);
+    }
+    abortIfRequested(signal);
+    return results;
+  }
+
+  async function adjustLayer(layerDataUrl, options = {}) {
+    const { brightness = 0, contrast = 0, hue = 0, saturation = 0, feather = 0 } = options;
+    if (![brightness, contrast, hue, saturation, feather].every(Number.isFinite)) throw new Error('图层微调参数必须为有限数值。');
+    if (typeof layerDataUrl !== 'string' || !previewRaster.test(layerDataUrl)) throw new Error('图层图片数据无效。');
+    if (!brightness && !contrast && !hue && !saturation && !feather) return layerDataUrl;
+    const { width, height, pixels } = await imagePixels(layerDataUrl);
+    const angle = (hue % 360) * Math.PI / 180, cosine = Math.cos(angle), sine = Math.sin(angle);
+    const chroma = 1 + clamp(saturation, -100, 100) / 100;
+    const lightness = clamp(brightness, -100, 100) / 2, spread = 1 + clamp(contrast, -100, 100) / 100;
+    if (brightness || contrast || hue || saturation) for (let i = 0; i < pixels.length; i += 4) {
+      if (!pixels[i + 3]) continue;
+      const [l, a, b] = rgbLab(pixels, i);
+      writeLab(pixels, i, [50 + (l - 50) * spread + lightness, chroma * (a * cosine - b * sine),
+        chroma * (a * sine + b * cosine)]);
+    }
+    if (feather) {
+      const radius = clamp(Math.abs(feather), 0, 32);
+      const alpha = alphaPlane(pixels);
+      const mix = radius % 1;
+      const current = Math.floor(radius) ? blurAlpha(alpha, width, height, Math.floor(radius)) : alpha;
+      const next = mix ? blurAlpha(alpha, width, height, Math.ceil(radius)) : current;
+      const target = alpha.map((value, i) => {
+        const blurred = current[i] * (1 - mix) + next[i] * mix;
+        return Math.round(clamp(feather > 0 ? blurred : 2 * value - blurred, 0, 255));
+      });
+      applyAlpha(pixels, target, width, height);
+    }
+    return pixelPng(width, height, pixels);
+  }
+
+  async function compositeLayers(layers, width, height) {
+    if (!Array.isArray(layers)) throw new Error('合成图层数据无效。');
+    const frame = layerCanvas(width, height);
+    for (const layer of layers) {
+      if (layer?.visible !== false && layer?.dataUrl) await drawLayer(frame, layer.dataUrl);
+    }
+    return layerPng(frame);
+  }
+
+  async function layerDiff(compositeDataUrl, sourceDataUrl) {
+    const source = await layerBitmap(sourceDataUrl);
+    let size;
+    let sourcePixels;
+    try {
+      size = previewSize(source.naturalWidth ?? source.width, source.naturalHeight ?? source.height, 128);
+      const frame = layerCanvas(size.width, size.height);
+      frame.drawImage(source, 0, 0, size.width, size.height);
+      sourcePixels = frame.getImageData(0, 0, size.width, size.height).data;
+    } finally {
+      source.close?.();
+    }
+    const frame = layerCanvas(size.width, size.height);
+    await drawLayer(frame, compositeDataUrl);
+    const compositePixels = frame.getImageData(0, 0, size.width, size.height).data;
+    let difference = 0;
+    for (let offset = 0; offset < sourcePixels.length; offset += 4) {
+      const sourceAlpha = sourcePixels[offset + 3];
+      const compositeAlpha = compositePixels[offset + 3];
+      difference += Math.abs(sourceAlpha - compositeAlpha);
+      // Premultiply RGB so hidden color in fully transparent pixels has no effect.
+      for (let channel = offset; channel < offset + 3; channel += 1) {
+        difference += Math.abs(sourcePixels[channel] * sourceAlpha - compositePixels[channel] * compositeAlpha) / 255;
+      }
+    }
+    return difference / (sourcePixels.length * 255);
+  }
+
+  async function executeRequest(endpoint, job, signal) {
+    const url = httpUrl(endpoint, null, '生成接口必须是完整的 HTTP 或 HTTPS 地址。');
+    let body;
+    try {
+      body = JSON.stringify(job);
+      if (typeof body !== 'string') throw new Error();
+    } catch {
+      throw new Error('无法将生图任务转换成 JSON。');
+    }
+
+    abortIfRequested(signal);
+    let response;
+    try {
+      response = await fetch(url.href, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+        signal,
+      });
+    } catch {
+      abortIfRequested(signal);
+      throw new Error('无法连接生成接口，请检查接口地址、跨域权限及服务状态。');
+    }
+    if (!response.ok) {
+      const result = response.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')
+        ? await response.json().catch(() => null) : null;
+      abortIfRequested(signal);
+      const detail = typeof result?.error === 'string' ? result.error.trim() : '';
+      throw new Error(detail || `生成接口请求失败（HTTP ${response.status}）。`);
+    }
+    const kind = response.headers.get('Content-Type')?.split(';',1)[0].trim().toLowerCase();
+    if (job.output?.format==='svg') {
+      if (kind!=='image/svg+xml') throw new Error('生成接口没有返回 SVG 矢量文件。');
+      return readSvgResponse(response,job.output,signal);
+    }
+    const checkFormat = (image) => {
+      if (job.output?.format==='png' && !image.dataUrl.startsWith('data:image/png;')) {
+        throw new Error('生成接口没有返回 PNG 文件。');
+      }
+      return image;
+    };
+    if (kind?.startsWith('image/')) {
+      const image = checkFormat(await readImageResponse(response, signal));
+      const transparency = response.headers.get('X-Canvas-Transparency');
+      if (job.output?.background==='transparent' && (transparency==='native' || transparency==='matte')) {
+        image.transparency = transparency;
+      }
+      return image;
+    }
+
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      abortIfRequested(signal);
+      throw new Error('生成接口需要返回图片文件或包含图片的 JSON。');
+    }
+    const name = typeof result?.name === 'string' ? result.name : undefined;
+    if (typeof result?.imageDataUrl === 'string' && result.imageDataUrl) {
+      const image = await imageFromDataUrl(result.imageDataUrl, name);
+      abortIfRequested(signal);
+      return checkFormat(image);
+    }
+    if (typeof result?.imageUrl === 'string' && result.imageUrl) {
+      const imageUrl = httpUrl(result.imageUrl, response.url || url.href, '生成接口返回的图片地址无效。');
+      return checkFormat(await imageFromUrl(imageUrl, { name, signal }));
+    }
+    throw new Error('生成接口的 JSON 缺少 imageDataUrl 或 imageUrl。');
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+    } catch {
+      // Local files and some embedded browsers require the selection-based clipboard API.
+    }
+    const previous = document.activeElement;
+    const selection = window.getSelection();
+    const ranges = Array.from({ length: selection?.rangeCount || 0 }, (_, index) => selection.getRangeAt(index));
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.readOnly = true;
+    field.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none';
+    document.body.append(field);
+    try {
+      field.focus({ preventScroll: true });
+      field.select();
+      field.setSelectionRange(0, field.value.length);
+      if (document.execCommand('copy')) return;
+    } catch {
+      // The caller can surface the copy failure in the workbench.
+    } finally {
+      field.remove();
+      previous?.focus?.({ preventScroll: true });
+      if (selection && ranges.length) {
+        selection.removeAllRanges();
+        ranges.forEach((range) => selection.addRange(range));
+      }
+    }
+    throw new Error('当前浏览器无法写入剪贴板。');
+  }
+
+  function downloadJson(value, filename) {
+    let json;
+    try {
+      json = JSON.stringify(value, null, 2);
+      if (typeof json !== 'string') throw new Error();
+    } catch {
+      throw new Error('无法将任务导出为 JSON。');
+    }
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename || '生图交接.json';
+    document.body.append(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+  }
+
+  function connectDatabase(name = databaseName, upgrade = (database) => {
+    if (!database.objectStoreNames.contains(draftStore)) database.createObjectStore(draftStore);
+  }) {
+    return new Promise((resolve) => {
+      let request;
+      try {
+        request = indexedDB.open(name, 1);
+      } catch {
+        resolve(null);
+        return;
+      }
+      let finished = false;
+      const timeout = setTimeout(() => finish(null), 1500);
+      function finish(database) {
+        if (finished) {
+          database?.close();
+          return;
+        }
+        finished = true;
+        clearTimeout(timeout);
+        resolve(database);
+      }
+      request.onupgradeneeded = () => upgrade(request.result);
+      request.onsuccess = () => {
+        request.result.onversionchange = () => request.result.close();
+        finish(request.result);
+      };
+      request.onerror = request.onblocked = () => finish(null);
+    });
+  }
+
+  function readStoredDraft(database, key) {
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(draftStore, 'readonly');
+      const store = transaction.objectStore(draftStore);
+      const request = store.get(key);
+      let images;
+      request.onsuccess = () => {
+        if (!request.result?.imageRevision) return;
+        const assets = store.get([key, 'images']);
+        assets.onsuccess = () => { images = assets.result; };
+      };
+      transaction.oncomplete = () => resolve(request.result && { ...request.result, images });
+      transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  function writeStoredDraft(database, key, revision) {
+    const { images, leaving, ...record } = revision;
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(draftStore, 'readwrite');
+      const store = transaction.objectStore(draftStore);
+      const request = store.get(key);
+      let written = false;
+      request.onsuccess = () => {
+        if (request.result?.order > record.order) return;
+        if (request.result?.imageRevision !== record.imageRevision) {
+          if (images) store.put(images, [key, 'images']);
+          else store.delete([key, 'images']);
+        }
+        store.put(record, key);
+        written = true;
+      };
+      transaction.oncomplete = () => resolve(written);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  async function libraryTransaction(storeName, mode, operation) {
+    const failure = () => new Error(storeName === historyStore ? '无法读取或保存本机生成历史。' : '无法读取或保存本机素材库。');
+    const database = await connectDatabase(libraryDatabaseName, (connection) => {
+      connection.createObjectStore(assetStore, { keyPath: 'id' }).createIndex('category', 'category');
+      connection.createObjectStore(historyStore, { autoIncrement: true }).createIndex('createdAt', 'createdAt');
+    });
+    if (!database) throw failure();
+    try {
+      return await new Promise((resolve, reject) => {
+        const transaction = database.transaction(storeName, mode);
+        let value;
+        transaction.oncomplete = () => resolve(value);
+        transaction.onabort = () => reject(failure());
+        operation(transaction.objectStore(storeName), (result) => { value = result; });
+      });
+    } catch {
+      throw failure();
+    } finally {
+      database.close();
+    }
+  }
+
+  function libraryCategory(category) {
+    if (!libraryCategories.includes(category)) throw new Error('请选择有效的素材分类。');
+    return category;
+  }
+
+  function requiredLabel(value, label) {
+    if (typeof value !== 'string' || !value.trim()) throw new Error(`请填写有效的${label}。`);
+    return value.trim();
+  }
+
+  function validateStoredImage(dataUrl) {
+    const separator = typeof dataUrl === 'string' ? dataUrl.indexOf(',') : -1;
+    if (separator < 0 || !/^data:image\/[\w.+-]+;base64$/iu.test(dataUrl.slice(0, separator))) {
+      throw new Error('请选择包含有效图像数据的图片。');
+    }
+    const length = dataUrl.length - separator - 1;
+    const padding = dataUrl.endsWith('==') ? 2 : Number(dataUrl.endsWith('='));
+    if (Math.floor(length * 3 / 4) - padding > referenceFileLimit) throw new Error('单张图片最大支持 128 MB。');
+    if (length - padding < 2 || (padding ? length % 4 !== 0 : length % 4 === 1)
+        || !/^[A-Za-z0-9+/]+=*$/u.test(dataUrl.slice(separator + 1)) || dataUrl.endsWith('===')) {
+      throw new Error('图片数据的 Base64 编码无效。');
+    }
+  }
+
+  async function updateAsset(id, fields) {
+    const key = requiredLabel(id, '素材编号');
+    const asset = await libraryTransaction(assetStore, 'readwrite', (store, setResult) => {
+      const request = store.get(key);
+      request.onsuccess = () => {
+        if (!request.result) return;
+        const updated = { ...request.result, ...fields };
+        store.put(updated);
+        setResult(updated);
+      };
+    });
+    if (!asset) throw new Error('素材不存在。');
+    return asset;
+  }
+
+  const library = Object.freeze({
+    categories: libraryCategories,
+    async list(options) {
+      const { category } = options ?? {};
+      if (category !== undefined) libraryCategory(category);
+      return libraryTransaction(assetStore, 'readonly', (store, setResult) => {
+        const request = category === undefined ? store.getAll() : store.index('category').getAll(category);
+        request.onsuccess = () => setResult(request.result.sort((a, b) => b.createdAt - a.createdAt));
+      });
+    },
+    async add(input) {
+      const { name, category, blob } = input ?? {};
+      let dataUrl = input?.dataUrl;
+      const title = requiredLabel(name, '素材名称');
+      libraryCategory(category);
+      if (dataUrl === undefined) {
+        if (!(blob instanceof Blob) || !blob.size) throw new Error('请选择要保存的图片。');
+        if (blob.size > referenceFileLimit) throw new Error('单张图片最大支持 128 MB。');
+        try {
+          ({ dataUrl } = await readImage(blob));
+        } catch {
+          throw new Error('无法读取要保存的图片。');
+        }
+      }
+      validateStoredImage(dataUrl);
+      const createdAt = Date.now();
+      const id = globalThis.crypto?.randomUUID?.() ?? `${createdAt}-${Math.random()}`;
+      const asset = { id, name: title, category, dataUrl, createdAt };
+      return libraryTransaction(assetStore, 'readwrite', (store, setResult) => {
+        store.add(asset);
+        setResult(asset);
+      });
+    },
+    async remove(id) {
+      const key = requiredLabel(id, '素材编号');
+      await libraryTransaction(assetStore, 'readwrite', (store) => store.delete(key));
+    },
+    async rename(id, name) {
+      return updateAsset(id, { name: requiredLabel(name, '素材名称') });
+    },
+    async move(id, category) {
+      return updateAsset(id, { category: libraryCategory(category) });
+    },
+    async get(id) {
+      const key = requiredLabel(id, '素材编号');
+      return libraryTransaction(assetStore, 'readonly', (store, setResult) => {
+        const request = store.get(key);
+        request.onsuccess = () => setResult(request.result);
+      });
+    },
+  });
+
+  const history = Object.freeze({
+    async list(options) {
+      const { limit = generationHistoryLimit } = options ?? {};
+      if (!Number.isInteger(limit) || limit < 0) throw new Error('历史记录数量应为非负整数。');
+      const entries = [];
+      if (!limit) return entries;
+      return libraryTransaction(historyStore, 'readonly', (store, setResult) => {
+        setResult(entries);
+        const request = store.index('createdAt').openCursor(null, 'prev');
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          entries.push(cursor.value);
+          if (entries.length < Math.min(limit, generationHistoryLimit)) cursor.continue();
+        };
+      });
+    },
+    async add(input) {
+      const { nodeId, name, dataUrl, prompt = '', createdAt = Date.now() } = input ?? {};
+      const entry = { nodeId: requiredLabel(nodeId, '结果节点编号'), name: requiredLabel(name, '结果名称'), dataUrl, prompt, createdAt };
+      validateStoredImage(dataUrl);
+      if (typeof prompt !== 'string' || !Number.isFinite(createdAt) || createdAt < 0) throw new Error('生成历史的提示词或时间无效。');
+      return libraryTransaction(historyStore, 'readwrite', (store, setResult) => {
+        store.add(entry);
+        setResult(entry);
+        // Prune in the same write transaction and scan only index keys, not the image payloads.
+        const request = store.index('createdAt').openKeyCursor(null, 'prev');
+        let skippedNewest = false;
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          if (!skippedNewest) {
+            skippedNewest = true;
+            cursor.advance(generationHistoryLimit);
+          } else {
+            store.delete(cursor.primaryKey);
+            cursor.continue();
+          }
+        };
+      });
+    },
+  });
+
+  async function openStorage(key) {
+    const storageKey = `${databaseName}:${location.pathname}:${key || 'default'}`;
+    const recoveryKey = `${storageKey}\0recovery`;
+    const recoveryLimit = 256 * 1024;
+    // New images (typically a fresh generation result) may be inlined into the
+    // localStorage checkpoint while IndexedDB has not committed them yet.
+    const recoveryImageLimit = 3 * 1024 * 1024;
+    const imageReference = /^canvas-draft-image:(\d+)$/u;
+    let database = await connectDatabase();
+    let pending;
+    let writing;
+    let lastOrder = 0;
+    let lastImagePack;
+    let lastAttachments;
+    let committed;
+
+    const assetRevision = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+
+    function sameBlobs(current, previous = {}) {
+      const ids = Object.keys(current);
+      return ids.length === Object.keys(previous).length && ids.every((id) => current[id] === previous[id]);
+    }
+
+    function readBody({ body, images, imageRevision }) {
+      if (!imageRevision) return JSON.parse(body);
+      return JSON.parse(body, (key, value) => {
+        const reference = key === 'dataUrl' && typeof value === 'string' && imageReference.exec(value);
+        if (!reference) return value;
+        const dataUrl = images?.[Number(reference[1])];
+        if (typeof dataUrl !== 'string') throw new Error('草稿图片数据缺失。');
+        return dataUrl;
+      });
+    }
+
+    function localDraft(key = storageKey) {
+      try {
+        const draft = JSON.parse(localStorage.getItem(key));
+        if (Number.isFinite(draft?.order) && typeof draft.body === 'string') return draft;
+      } catch {
+        // The primary store remains usable if localStorage access is disabled.
+      }
+      return undefined;
+    }
+
+    // Rewrites image references so the checkpoint only depends on images already
+    // committed to IndexedDB; images that are not committed yet are inlined.
+    function recoveryBody(revision) {
+      const { body, images, imageRevision } = revision;
+      if (!imageRevision || imageRevision === committed?.imageRevision) return { body, imageRevision };
+      const durable = Array.isArray(committed?.images) ? committed.images : [];
+      let inlined = 0;
+      let usesDurable = false;
+      const rewritten = body.replace(/"canvas-draft-image:(\d+)"/gu, (match, index) => {
+        const image = images?.[Number(index)];
+        if (typeof image !== 'string') throw new Error('missing image');
+        const position = durable.indexOf(image);
+        if (position >= 0) {
+          usesDurable = true;
+          return `"canvas-draft-image:${position}"`;
+        }
+        inlined += image.length;
+        if (inlined > recoveryImageLimit) throw new Error('too large');
+        return JSON.stringify(image);
+      });
+      return { body: rewritten, imageRevision: usesDurable ? committed.imageRevision : undefined, inlined };
+    }
+
+    function writeRecovery(revision) {
+      const { order, videos, documents } = revision;
+      let body, imageRevision, inlined = 0;
+      try {
+        ({ body, imageRevision, inlined = 0 } = recoveryBody(revision));
+      } catch {
+        return;
+      }
+      if (body.length - inlined > recoveryLimit) return;
+      const recovery = { order, body, imageRevision };
+      if (revision.attachmentRevision) {
+        if (!committed || !sameBlobs(videos, committed.videos) || !sameBlobs(documents, committed.documents)) return;
+        if (committed.attachmentRevision) recovery.attachmentRevision = committed.attachmentRevision;
+        else recovery.attachmentOrder = committed.order;
+      }
+      try {
+        const previous = localDraft(recoveryKey);
+        if (!previous || previous.order <= order) localStorage.setItem(recoveryKey, JSON.stringify(recovery));
+      } catch {
+        // IndexedDB can still finish the full save if the page stays active.
+      }
+    }
+
+    function readRecovery(recovery, durable) {
+      if (!recovery) return;
+      if (recovery.imageRevision && recovery.imageRevision !== durable?.imageRevision) return;
+      const hasAttachments = recovery.attachmentRevision || recovery.attachmentOrder !== undefined;
+      if (recovery.attachmentRevision && recovery.attachmentRevision !== durable?.attachmentRevision) return;
+      if (recovery.attachmentOrder !== undefined && recovery.attachmentOrder !== durable?.order) return;
+      return {
+        ...recovery,
+        images: recovery.imageRevision ? durable.images : undefined,
+        videos: hasAttachments ? durable.videos : undefined,
+        documents: hasAttachments ? durable.documents : undefined,
+      };
+    }
+
+    function discardLocalDraft(key, throughOrder) {
+      try {
+        const draft = localDraft(key);
+        if (draft && draft.order <= throughOrder) localStorage.removeItem(key);
+      } catch {
+        // A failure here does not undo the committed save.
+      }
+    }
+
+    function disableDatabase() {
+      database?.close();
+      database = null;
+    }
+
+    async function persist(revision) {
+      if (database) {
+        try {
+          if (await writeStoredDraft(database, storageKey, revision)) committed = revision;
+          discardLocalDraft(storageKey, revision.order);
+          discardLocalDraft(recoveryKey, revision.order);
+          return;
+        } catch {
+          disableDatabase();
+        }
+      }
+      // Leaving saves fall back to localStorage too, so the save status never reports a write that did not happen.
+      try {
+        const fallback = localDraft();
+        if (!fallback || fallback.order <= revision.order) {
+          const body = revision.imageRevision ? JSON.stringify(readBody(revision)) : revision.body;
+          localStorage.setItem(storageKey, JSON.stringify({ order: revision.order, body }));
+        }
+        discardLocalDraft(recoveryKey, revision.order);
+      } catch {
+        throw new Error('草稿保存失败，浏览器的本地存储可能已禁用或空间不足。');
+      }
+    }
+
+    async function flush() {
+      while (pending) {
+        const batch = pending;
+        pending = undefined;
+        try {
+          await persist(batch.revision);
+          batch.waiters.forEach(({ resolve }) => resolve());
+        } catch (error) {
+          if (pending) pending.waiters.unshift(...batch.waiters);
+          else batch.waiters.forEach(({ reject }) => reject(error));
+        }
+      }
+      writing = undefined;
+    }
+
+    return {
+      async load() {
+        while (writing) await writing;
+        let saved;
+        if (database) {
+          try {
+            saved = await readStoredDraft(database, storageKey);
+            committed = saved;
+          } catch {
+            disableDatabase();
+          }
+        }
+        const fallback = localDraft();
+        const checkpoint = localDraft(recoveryKey);
+        const recovery = readRecovery(checkpoint, saved);
+        if (fallback && (!saved || fallback.order > saved.order)) saved = fallback;
+        if (recovery && (!saved || recovery.order > saved.order)) saved = recovery;
+        lastOrder = Math.max(lastOrder, saved?.order ?? 0, checkpoint?.order ?? 0);
+        if (!saved) return undefined;
+        try {
+          const draft = readBody(saved);
+          if (Array.isArray(saved.images)) {
+            lastImagePack = { imageRevision: saved.imageRevision, images: saved.images };
+          }
+          lastAttachments = saved.attachmentRevision ? saved : undefined;
+          const nodes = Array.isArray(draft?.state?.nodes) ? draft.state.nodes : [];
+          for (const node of nodes) {
+            if (node?.media?.kind === 'video') {
+              const blob = saved.videos?.[node.id];
+              if (blob instanceof Blob) node.media.blob = blob;
+            }
+            if (node?.document) {
+              const blob = saved.documents?.[node.id];
+              if (blob instanceof Blob) node.document.blob = blob;
+            }
+          }
+          return draft;
+        } catch {
+          return undefined;
+        }
+      },
+      async save(saved, { leaving = false } = {}) {
+        let body;
+        let imagePack;
+        try {
+          const imageIds = new Map();
+          body = JSON.stringify(saved, (key, value) => {
+            if (value instanceof Blob) return undefined;
+            if ((!database && !leaving) || key !== 'dataUrl' || typeof value !== 'string'
+                || value.length < 8192 || !value.startsWith('data:image/')) return value;
+            if (!imageIds.has(value)) imageIds.set(value, imageIds.size);
+            return `canvas-draft-image:${imageIds.get(value)}`;
+          });
+          if (typeof body !== 'string') throw new Error();
+          if (imageIds.size) {
+            const images = [...imageIds.keys()];
+            // Keep bitmap bytes out of revisions that only edit text or canvas state.
+            if (images.length !== lastImagePack?.images.length
+                || images.some((image, index) => image !== lastImagePack.images[index])) {
+              const imageRevision = assetRevision();
+              lastImagePack = { imageRevision, images };
+            }
+            imagePack = lastImagePack;
+          } else {
+            lastImagePack = undefined;
+          }
+        } catch {
+          throw new Error('草稿中有无法保存的数据。');
+        }
+        // The fractional offset keeps rapid writes from one document strictly ordered.
+        lastOrder = Math.max(Date.now(), lastOrder + 0.125);
+        return new Promise((resolve, reject) => {
+          if (!pending) pending = { revision: null, waiters: [] };
+          const nodes = Array.isArray(saved?.state?.nodes) ? saved.state.nodes : [];
+          const videos = Object.fromEntries(nodes.filter((node) => node?.media?.kind === 'video' && node.media.blob instanceof Blob)
+            .map((node) => [node.id, node.media.blob]));
+          const documents = Object.fromEntries(nodes.filter((node) => node?.document?.blob instanceof Blob)
+            .map((node) => [node.id, node.document.blob]));
+          if (Object.keys(videos).length || Object.keys(documents).length) {
+            if (!lastAttachments || !sameBlobs(videos, lastAttachments.videos) || !sameBlobs(documents, lastAttachments.documents)) {
+              lastAttachments = { attachmentRevision: assetRevision(), videos, documents };
+            }
+          } else {
+            lastAttachments = undefined;
+          }
+          pending.revision = { order: lastOrder, body, videos, documents,
+            attachmentRevision: lastAttachments?.attachmentRevision, leaving, ...imagePack };
+          if (leaving) writeRecovery(pending.revision);
+          pending.waiters.push({ resolve, reject });
+          if (!writing) writing = Promise.resolve().then(flush);
+        });
+      },
+    };
+  }
+
+  function isRecord(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function validateStrings(record, fields, label) {
+    for (const field of fields) {
+      if (field in record && typeof record[field] !== 'string') throw new Error(`${label} ${field} 需要是文本。`);
+    }
+  }
+
+  function validateDimensions(record, fields, label) {
+    for (const field of fields) {
+      if (field in record && (!Number.isSafeInteger(record[field]) || record[field] < 1)) {
+        throw new Error(`${label} ${field} 需要是正整数。`);
+      }
+    }
+  }
+
+  function validateImageReference(ref, label) {
+    if (!isRecord(ref)) throw new Error(`${label}需要是图片对象。`);
+    validateStrings(ref, ['name', 'role', 'dataUrl', 'url'], label);
+    validateDimensions(ref, ['width', 'height'], label);
+  }
+
+  function parseSeed(raw) {
+    let value;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw new Error('画布种子必须是有效的 JSON。');
+    }
+    if (!isRecord(value)) throw new Error('画布种子必须是 JSON 对象。');
+    validateStrings(value, ['title', 'ratio', 'resolution'], '种子字段');
+    validateDimensions(value, ['customWidth', 'customHeight'], '种子字段');
+    if ('fields' in value) {
+      if (!isRecord(value.fields)) throw new Error('种子的 fields 需要是对象。');
+      validateStrings(value.fields, seedFields, '提示词字段');
+    }
+    if ('references' in value) {
+      if (!Array.isArray(value.references)) throw new Error('种子的 references 需要是数组。');
+      value.references.forEach((ref) => validateImageReference(ref, '参考图'));
+    }
+    if (value.result !== undefined && value.result !== null) validateImageReference(value.result, '结果图');
+    return value;
+  }
+
+  function packedId(text) {
+    let hash = 0xcbf29ce484222325n;
+    for (let index = 0; index < text.length; index++) {
+      hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(index))) * 0x100000001b3n);
+    }
+    return hash.toString(16);
+  }
+
+  function unpackSeed(packed) {
+    try {
+      if (!/^[A-Za-z0-9_-]+={0,2}$/.test(packed)) throw new Error();
+      const base64 = packed.replace(/-/g, '+').replace(/_/g, '/');
+      const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw new Error('链接中的画布种子编码无效。');
+    }
+  }
+
+  async function readSeed() {
+    const current = new URL(location.href);
+    const queryId = current.searchParams.get('seed');
+    const packed = new URLSearchParams(current.hash.slice(1)).get('seed');
+    const embedded = document.getElementById('canvas-seed');
+    let key = 'default';
+    try {
+      if (queryId !== null) {
+        key = `task:${queryId}`;
+        if (!queryId.trim()) throw new Error('链接缺少画布种子的任务 ID。');
+        if (!['http:', 'https:'].includes(current.protocol)) throw new Error('通过本地预览打开链接后才能读取任务种子。');
+        const response = await fetch(new URL(`/seed/${encodeURIComponent(queryId)}.json`, current), {
+          credentials: 'omit', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+        }).catch(() => {
+          throw new Error('无法读取任务种子，请检查本地预览是否仍在运行。');
+        });
+        if (!response.ok) throw new Error(`无法读取任务种子（HTTP ${response.status}）。`);
+        const raw = await response.text().catch(() => {
+          throw new Error('任务种子传输中断。');
+        });
+        return { key, value: parseSeed(raw) };
+      }
+      if (packed !== null) {
+        key = `fragment:${packedId(packed)}`;
+        return { key, value: parseSeed(unpackSeed(packed)) };
+      }
+      if (embedded?.matches('script[type="application/json"]') && embedded.textContent.trim()) {
+        key = `embedded:${packedId(embedded.textContent)}`;
+        return { key, value: parseSeed(embedded.textContent) };
+      }
+      return { key, value: null };
+    } catch (error) {
+      error.seedKey = key;
+      throw error;
+    }
+  }
+
+  function polishLocally(prompt) {
+    const lines = prompt.trim().split(/\r?\n/u);
+    lines[0] = lines[0]
+      .replace(/^(?:(?:请\s*)?帮我\s*|请\s*)(?:生成|绘制|画|制作)(?:一下|出)?[，：:\s]*/u, '')
+      .replace(/^(?:please\s+)?(?:help me\s+)?(?:create|generate|draw|make)\s+(?:an?\s+)?(?:image|picture|illustration)\s+(?:of|showing)\s+/iu, '');
+    const revised = lines.join('\n').split(/([“「『][^”」』\n]*[”」』]|"[^"\n]*"|@[\p{L}\p{N}_-]+)/gu)
+      .map((part, index) => index % 2 ? part : part
+        .replace(/在画面中可以看到/gu, '画面呈现')
+        .replace(/看起来有一点(?:点)?/gu, '略带')
+        .replace(/非常非常/gu, '非常')
+        .replace(/[，,]{2,}/gu, '，'))
+      .join('').trim();
+    return revised || prompt.trim();
+  }
+
+  async function optimizePrompt(prompt) {
+    const source = prompt.trim();
+    const url = new URL(location.href);
+    if (url.protocol === 'http:' && url.hostname === '127.0.0.1') {
+      try {
+        const response = await fetch(new URL('/optimize-prompt', url), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: source }),
+          credentials: 'omit',
+          mode: 'same-origin',
+          redirect: 'error',
+          signal: AbortSignal.timeout(45_000),
+        });
+        const result = await response.json();
+        if (response.ok && typeof result?.prompt === 'string' && result.prompt.trim()) {
+          return { prompt: result.prompt.trim(), mode: 'model' };
+        }
+      } catch { /* A standalone copy can still polish the text locally. */ }
+    }
+    return { prompt: polishLocally(source), mode: 'local' };
+  }
+
+  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, agentModels, runAgent, agentChat, repaintImage, readDocument, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
+    requestPartMap, decodePartMap, superpixels, emptyLabelMap, paintLabel, remapLabels, encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask,
+    suggestFillMask, cutLayer, fillLayer, splitByMasks, adjustLayer, layerMetrics, alignmentLimits,
+    library, history, copyText, downloadJson, openStorage, readSeed, resolveImage, optimizePrompt });
+})();

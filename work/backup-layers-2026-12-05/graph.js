@@ -1,0 +1,911 @@
+(function () {
+  'use strict';
+
+  const ratios = Object.freeze(['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', 'custom']);
+  const resolutions = Object.freeze(['1K', '2K', '4K']);
+  const outputFormatLabels = {
+    'png-transparent': '透明 PNG',
+    'png-opaque': '不透明 PNG',
+    svg: 'SVG 矢量图',
+  };
+  const outputFormats = Object.freeze(Object.keys(outputFormatLabels));
+  const maxSvgSourceBytes = 256 * 1024;
+  const roles = Object.freeze(['角色参考', '画风参考', '构图参考', '动作参考']);
+  const resultRole = '生成结果';
+  const repaintRole = '局部重绘';
+  const ocrRole = '图片转文字';
+  const visionImageRole = '识别参考图';
+  const visionTextRole = '识别文本';
+  const documentRole = '文档上下文';
+  const agentImageRole = 'Agent 参考图';
+  const agentContextRole = 'Agent 上下文';
+  const agentTextRole = 'Agent 输出';
+  const longEdges = { '1K': 1024, '2K': 1920, '4K': 3840 };
+  // Same limits as the local /generate endpoint (outputs/preview-canvas.py GENERATION_MAX_*).
+  const maxOutputSide = 8192;
+  const maxOutputPixels = 32_000_000;
+  const historyLimit = 50;
+  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent' };
+  const nodePins = {
+    reference: '#67dfd0', generate: '#5faef2', result: '#efa270', text: '#c7a5e8', vision: '#c7a5e8', agent: '#9fa9f0',
+  };
+  const outgoingRoles = {
+    reference: { generate: roles[0], text: ocrRole, vision: visionImageRole, agent: agentImageRole },
+    generate: { result: resultRole },
+    text: { generate: documentRole, agent: agentContextRole },
+    vision: { text: visionTextRole, agent: agentContextRole },
+    agent: { text: agentTextRole, generate: documentRole, agent: agentContextRole },
+  };
+  const statuses = ['waiting', 'running', 'ready', 'error'];
+  const fieldLabels = {
+    subject: '主体', style: '画风', expression: '表情', composition: '构图', action: '肢体动作',
+  };
+  const downstreamOffset = 420;
+  const rowOffset = 300;
+  const nameCharacter = /^[\p{L}\p{M}\p{N}_]/u;
+  const mentionPrefix = /[A-Za-z0-9_.+%\-@]$/;
+  let nextId = 0;
+
+  function uid(prefix) {
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+      return `${prefix}-${globalThis.crypto.randomUUID()}`;
+    }
+    nextId += 1;
+    return `${prefix}-${Date.now().toString(36)}-${nextId.toString(36)}`;
+  }
+
+  function string(value) {
+    return typeof value === 'string' ? value : '';
+  }
+
+  function normalizeSvgSource(value) {
+    const source = string(value);
+    if (source.length > maxSvgSourceBytes || !source.trim()) return '';
+    return new TextEncoder().encode(source).byteLength <= maxSvgSourceBytes ? source : '';
+  }
+
+  function identifier(value) {
+    return typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : string(value);
+  }
+
+  function positiveInteger(value) {
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) value = Number(value);
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+  }
+
+  function nodeById(state, id) {
+    return state.nodes.find((node) => node.id === id);
+  }
+
+  function cleanName(name) {
+    return string(name).trim().replace(/^[\s@＠]+/u, '').replace(/\s+/gu, ' ');
+  }
+
+  function uniqueName(state, proposed, fallback, ownId) {
+    const name = cleanName(proposed) || fallback;
+    const used = new Set(state.nodes.filter((node) => node.id !== ownId).map((node) => node.name));
+    let available = name;
+    let suffix = 2;
+    while (used.has(available)) {
+      available = `${name} ${suffix}`;
+      suffix += 1;
+    }
+    return available;
+  }
+
+  function fieldsFrom(fields) {
+    return Object.fromEntries(Object.keys(fieldLabels).map((key) => [key, string(fields?.[key])]));
+  }
+
+  function hasImage(node) {
+    return /^data:image\/[\w.+-]+(?:;[^,]*)?,\S/iu.test(string(node.dataUrl));
+  }
+
+  function mediaCardSize(node) {
+    if (node.type === 'generate') return { width: 296, height: 192 };
+    if (['text', 'vision', 'agent'].includes(node.type)) return { width: 284, height: 176 };
+    const maxWidth = node.type === 'result' ? 258 : 232;
+    const placeholderHeight = node.type === 'result' ? 168 : 152;
+    const width = positiveInteger(node.width);
+    const height = positiveInteger(node.height);
+    if (!width || !height || !hasImage(node)) {
+      return { width: maxWidth, height: placeholderHeight + 2, imageHeight: placeholderHeight };
+    }
+    const scale = Math.min((maxWidth - 2) / width, 460 / height);
+    const imageHeight = Math.max(14, height * scale);
+    return { width: Math.max(108, width * scale) + 2, height: imageHeight + 30, imageHeight };
+  }
+
+  function normalizeMedia(media) {
+    if (media?.kind === 'document' && /^[A-Z0-9]+$/u.test(string(media.format))) {
+      return { kind: 'document', format: media.format, name: string(media.name) };
+    }
+    if (media?.kind === 'video') {
+      const duration = Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0;
+      const time = Number.isFinite(media.time) ? Math.max(0, Math.min(duration || Infinity, media.time)) : 0;
+      const blob = typeof Blob === 'function' && media.blob instanceof Blob && media.blob.size > 0 ? media.blob : null;
+      return { kind: 'video', name: string(media.name), mime: string(media.mime), duration, time, blob };
+    }
+    return null;
+  }
+
+  function normalizeDocument(document) {
+    if (!document || typeof document !== 'object' || Array.isArray(document)) return null;
+    const name = string(document.name);
+    const mime = string(document.mime);
+    const text = string(document.text);
+    const blob = typeof Blob === 'function' && document.blob instanceof Blob && document.blob.size > 0 ? document.blob : null;
+    return name || mime || text || blob ? { name, mime, text, blob } : null;
+  }
+
+  function canReference(node) {
+    return node.type === 'reference' || (node.type === 'result' && node.status === 'ready');
+  }
+
+  function imageProcessing(value) {
+    const amount = (number) => Number.isFinite(number) ? Math.max(-100, Math.min(100, Math.round(number))) : 0;
+    return {
+      colorCorrection: value?.colorCorrection !== false,
+      saturation: amount(value?.saturation),
+      brightness: amount(value?.brightness),
+      contrast: amount(value?.contrast),
+      denoise: value?.denoise !== false,
+    };
+  }
+
+  function isRecord(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  function variantCount(value) {
+    return Number.isInteger(value) && value >= 1 && value <= 4 ? value : 1;
+  }
+
+  function nodeAnnotations(type, source) {
+    return {
+      mark: ['ok', 'ng'].includes(source.mark) ? source.mark : null,
+      color: type === 'text' && /^#[\da-f]{6}$/iu.test(string(source.color)) ? source.color : null,
+      ...(type === 'generate' ? { variants: variantCount(source.variants) } : {}),
+    };
+  }
+
+  function checkOutputSize(width, height) {
+    if (width > maxOutputSide || height > maxOutputSide) throw new Error(`自定义宽高单边不能超过 ${maxOutputSide} 像素`);
+    if (width * height > maxOutputPixels) throw new Error('输出最多支持 3200 万像素，请调小宽度或高度');
+  }
+
+  // Saved drafts may carry a job written by older versions or damaged on disk.
+  // A job that cannot be resent safely is dropped instead of breaking retry or hand-off.
+  function normalizeJob(job) {
+    if (!isRecord(job)) return null;
+    const { output } = job;
+    if (!isRecord(output) || !Array.isArray(job.references) || typeof job.prompt !== 'string') return null;
+    const width = positiveInteger(output.width);
+    const height = positiveInteger(output.height);
+    if (!width || !height || width > maxOutputSide || height > maxOutputSide || width * height > maxOutputPixels) return null;
+    const references = job.references.filter((ref) => isRecord(ref) && typeof ref.dataUrl === 'string');
+    const textReferences = Array.isArray(job.textReferences)
+      ? job.textReferences.filter((ref) => isRecord(ref) && typeof ref.text === 'string') : [];
+    const normalized = { ...job, variants: variantCount(job.variants), fields: fieldsFrom(job.fields), output: { ...output, width, height }, references };
+    if (textReferences.length) normalized.textReferences = textReferences;
+    else delete normalized.textReferences;
+    return normalized;
+  }
+
+  // Undo/redo snapshots. Plain objects and arrays are copied; strings (including
+  // large data URLs) and Blobs are shared by reference, so snapshots stay cheap.
+  function cloneGraphValue(value) {
+    if (Array.isArray(value)) return value.map(cloneGraphValue);
+    if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cloneGraphValue(item)]));
+  }
+
+  function snapshotGraph(state) {
+    const nodes = state.nodes.map((node) => Object.assign(cloneGraphValue(node), nodeAnnotations(node.type, node)));
+    return { title: state.title, nodes, edges: cloneGraphValue(state.edges) };
+  }
+
+  // Fields written by background work (generation, repaint, recognition, Agent).
+  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'text'];
+
+  // Restores a snapshot into the live state while keeping the view. Nodes that
+  // still exist keep their object identity (async work holds references to them).
+  // Results of background work that was running in either version are taken from
+  // the live node, so undoing an unrelated step never rolls a finished image back
+  // to "running" and an in-flight job keeps reporting into the restored node.
+  function restoreGraph(state, snapshot) {
+    const live = new Map(state.nodes.map((node) => [node.id, node]));
+    state.nodes = snapshot.nodes.map((saved) => {
+      const copy = Object.assign(cloneGraphValue(saved), nodeAnnotations(saved.type, saved));
+      const current = live.get(copy.id);
+      if (!current || current.type !== copy.type) return copy;
+      const keepAsync = copy.status === 'running' || current.status === 'running';
+      const kept = keepAsync ? Object.fromEntries(asyncFields.filter((key) => Object.hasOwn(current, key)).map((key) => [key, current[key]])) : {};
+      for (const key of Object.keys(current)) if (!Object.hasOwn(copy, key)) delete current[key];
+      return Object.assign(current, copy, kept);
+    });
+    state.title = snapshot.title;
+    state.edges = cloneGraphValue(snapshot.edges);
+    return state;
+  }
+
+  function createHistory(limit = historyLimit) {
+    const past = [];
+    const future = [];
+    let lastKey = null;
+    return {
+      // Call before a user edit. Consecutive records with the same key (for example
+      // typing into one prompt field) collapse into a single undo step.
+      record(state, key = null) {
+        if (key !== null && key === lastKey) return false;
+        return this.push(snapshotGraph(state), key);
+      },
+      // Adds a snapshot taken before an edit that has already been applied.
+      push(snapshot, key = null) {
+        past.push(snapshot);
+        if (past.length > limit) past.splice(0, past.length - limit);
+        future.length = 0;
+        lastKey = key;
+        return true;
+      },
+      // Drops the newest step without touching the state (the edit turned out to be a no-op).
+      discard() {
+        past.pop();
+        lastKey = null;
+      },
+      seal() { lastKey = null; },
+      undo(state) {
+        if (!past.length) return false;
+        future.push(snapshotGraph(state));
+        restoreGraph(state, past.pop());
+        lastKey = null;
+        return true;
+      },
+      redo(state) {
+        if (!future.length) return false;
+        past.push(snapshotGraph(state));
+        restoreGraph(state, future.pop());
+        lastKey = null;
+        return true;
+      },
+      clear() { past.length = 0; future.length = 0; lastKey = null; },
+      get canUndo() { return past.length > 0; },
+      get canRedo() { return future.length > 0; },
+      get size() { return past.length; },
+    };
+  }
+
+  function normalizeRepaint(settings) {
+    if (!settings || typeof settings !== 'object') return null;
+    const prompt = string(settings.prompt).trim();
+    const source = string(settings.source?.dataUrl);
+    const mask = string(settings.mask?.dataUrl);
+    if (!prompt || !hasImage({dataUrl:source}) || !mask.startsWith('data:image/png;base64,')) return null;
+    return {prompt,source:{dataUrl:source},mask:{dataUrl:mask}};
+  }
+
+  function addNode(state, type, overrides = {}) {
+    if (!Object.hasOwn(nodeNames, type)) throw new Error('未知的节点类型');
+
+    const id = identifier(overrides.id);
+    const dataUrl = string(overrides.dataUrl);
+    const node = {
+      id: id && !nodeById(state, id) ? id : uid('node'),
+      type,
+      name: uniqueName(state, overrides.name, nodeNames[type]),
+      x: Number.isFinite(overrides.x) ? overrides.x : 0,
+      y: Number.isFinite(overrides.y) ? overrides.y : 0,
+      pin: string(overrides.pin) || nodePins[type],
+      dataUrl,
+      width: positiveInteger(overrides.width),
+      height: positiveInteger(overrides.height),
+      media: type === 'reference' || type === 'result' ? normalizeMedia(overrides.media) : null,
+      fields: fieldsFrom(overrides.fields),
+      ratio: ratios.includes(overrides.ratio) ? overrides.ratio : '16:9',
+      resolution: resolutions.includes(overrides.resolution) ? overrides.resolution : '1K',
+      customWidth: overrides.customWidth ?? 1024,
+      customHeight: overrides.customHeight ?? 1024,
+      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) ? 'ready' : 'waiting'),
+      error: string(overrides.error),
+      job: normalizeJob(overrides.job),
+      example: overrides.example === true,
+      ...nodeAnnotations(type, overrides),
+    };
+    if (type === 'generate') {
+      node.outputFormat = outputFormats.includes(overrides.outputFormat) ? overrides.outputFormat : '';
+      node.processing = imageProcessing(overrides.processing);
+    }
+    if (type === 'result') {
+      node.svgSource = normalizeSvgSource(overrides.svgSource);
+      node.repaint = normalizeRepaint(overrides.repaint);
+      node.transparency = ['native','matte'].includes(overrides.transparency) ? overrides.transparency : '';
+    }
+    if (['text', 'vision', 'agent'].includes(type)) node.text = string(overrides.text);
+    if (type === 'text') node.document = normalizeDocument(overrides.document);
+    if (type === 'agent') {
+      node.instruction = string(overrides.instruction);
+      node.agentModel = string(overrides.agentModel);
+      node.agentEffort = string(overrides.agentEffort);
+    }
+    state.nodes.push(node);
+    return node;
+  }
+
+  function assertAcyclic(state, source, target) {
+    const reachable = [target];
+    const visited = new Set();
+    while (reachable.length > 0) {
+      const current = reachable.pop();
+      if (current === source) throw new Error('这条连线会形成循环');
+      if (visited.has(current)) continue;
+      visited.add(current);
+      for (const edge of state.edges) {
+        if (edge.source === current) reachable.push(edge.target);
+      }
+    }
+  }
+
+  function rolesFrom(source, restoring = false) {
+    if (source.type === 'result') return canReference(source) || restoring ? outgoingRoles.reference : undefined;
+    return outgoingRoles[source.type];
+  }
+
+  function checkConnection(state, sourceId, targetId, role, restoring = false) {
+    const source = nodeById(state, sourceId);
+    const target = nodeById(state, targetId);
+    if (!source || !target) throw new Error('连线端点不存在');
+    if (source === target) throw new Error('节点不能连接到自身');
+
+    const existing = state.edges.find((edge) => edge.source === sourceId && edge.target === targetId);
+    if (existing) return { existing };
+
+    let purpose = rolesFrom(source, restoring)?.[target.type];
+    if (role === repaintRole && target.type === 'result' && (canReference(source) || (restoring && source.type === 'result'))) {
+      purpose = repaintRole;
+    }
+    if (purpose === roles[0]) {
+      purpose = role ?? purpose;
+      if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
+    } else if (purpose === resultRole || purpose === repaintRole) {
+      if (state.edges.some((edge) => edge.target === targetId)) throw new Error('结果只能连接一个来源');
+    } else if (!purpose) {
+      throw new Error('参考图或已完成结果可以连到生图、文本、图像识别或 Agent，图像识别可以连到文本节点或 Agent，文本可以连到生图或 Agent，Agent 可以连到文本、生图或 Agent，生图节点可以连到结果节点');
+    }
+
+    assertAcyclic(state, sourceId, targetId);
+    return { purpose };
+  }
+
+  function canConnect(state, sourceId, targetId) {
+    try {
+      checkConnection(state, sourceId, targetId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function connectNodes(state, sourceId, targetId, role, savedId, restoring = false) {
+    const { existing, purpose } = checkConnection(state, sourceId, targetId, role, restoring);
+    if (existing) return existing;
+    const id = savedId && !state.edges.some((edge) => edge.id === savedId) ? savedId : uid('edge');
+    const edge = { id, source: sourceId, target: targetId, role: purpose };
+    state.edges.push(edge);
+    return edge;
+  }
+
+  function connect(state, sourceId, targetId, role) {
+    return connectNodes(state, sourceId, targetId, role);
+  }
+
+  function removeNode(state, id) {
+    const index = state.nodes.findIndex((node) => node.id === id);
+    if (index < 0) return null;
+    const [removed] = state.nodes.splice(index, 1);
+    state.edges = state.edges.filter((edge) => edge.source !== id && edge.target !== id);
+    return removed;
+  }
+
+  function removeEdge(state, id) {
+    const index = state.edges.findIndex((edge) => edge.id === id);
+    if (index < 0) return null;
+    return state.edges.splice(index, 1)[0];
+  }
+
+  function setRole(state, id, role) {
+    const edge = state.edges.find((candidate) => candidate.id === id);
+    if (!edge) throw new Error('这条连线不存在');
+    if (edge.role === role) return edge;
+    if (!roles.includes(edge.role)) throw new Error(`${edge.role}连线没有参考用途`);
+    if (!roles.includes(role)) throw new Error('请选择可用的参考用途');
+    edge.role = role;
+    return edge;
+  }
+
+  function setReferenceRole(state, edgeId, role) {
+    if (!roles.includes(role)) throw new Error('请选择可用的参考用途');
+    const edge = state.edges.find((candidate) => candidate.id === edgeId);
+    if (edge?.role === role) return false;
+    setRole(state, edgeId, role);
+    return true;
+  }
+
+  function linkedSources(state, targetId, type) {
+    if (nodeById(state, targetId)?.type !== type) return [];
+    return state.edges.filter((edge) => edge.target === targetId)
+      .map((edge) => ({ edge, node: nodeById(state, edge.source) }))
+      .filter(({ node }) => node);
+  }
+
+  function imageBinding({ edge, node }) {
+    return { id: node.id, name: node.name, role: edge.role, dataUrl: node.dataUrl, width: node.width, height: node.height };
+  }
+
+  function referencesOf(state, generateId) {
+    return linkedSources(state, generateId, 'generate')
+      .filter(({ edge }) => roles.includes(edge.role))
+      .map(({ edge, node }) => ({ edgeId: edge.id, node, role: edge.role }));
+  }
+
+  function refBindings(state, generateId) {
+    return linkedSources(state, generateId, 'generate')
+      .filter(({ edge, node }) => roles.includes(edge.role) && canReference(node))
+      .map(imageBinding);
+  }
+
+  function ocrSources(state, textId) {
+    return linkedSources(state, textId, 'text')
+      .filter(({ edge, node }) => edge.role === ocrRole && canReference(node) && hasImage(node))
+      .map(({ node }) => ({ id: node.id, name: node.name, dataUrl: node.dataUrl, width: node.width, height: node.height }));
+  }
+
+  function visionSources(state, visionId) {
+    return linkedSources(state, visionId, 'vision')
+      .filter(({ edge, node }) => edge.role === visionImageRole && canReference(node) && node.status === 'ready' && hasImage(node))
+      .map(({ node }) => ({ id: node.id, name: node.name, dataUrl: node.dataUrl, width: node.width, height: node.height }));
+  }
+
+  function outputTextBindings(state, textId, outputRoles) {
+    return linkedSources(state, textId, 'text')
+      .filter(({ edge }) => outputRoles.includes(edge.role))
+      .map(({ node }) => ({ id: node.id, name: node.name, text: string(node.text).trim() }))
+      .filter(({ text }) => text);
+  }
+
+  function visionTextBindings(state, textId) {
+    return outputTextBindings(state, textId, [visionTextRole]);
+  }
+
+  function agentTextBindings(state, textId) {
+    return outputTextBindings(state, textId, [agentTextRole]);
+  }
+
+  function textContent(state, textId) {
+    const node = nodeById(state, textId);
+    if (node?.type !== 'text') return '';
+    const written = string(node.text).trim() || string(node.document?.text).trim();
+    const descriptions = outputTextBindings(state, textId, [visionTextRole, agentTextRole]).map(({ text }) => text);
+    return [...new Set([written, ...descriptions].filter(Boolean))].join('\n\n');
+  }
+
+  function contextText(state, node) {
+    return node.type === 'text' ? textContent(state, node.id) : string(node.text).trim();
+  }
+
+  function textBindings(state, generateId) {
+    return linkedSources(state, generateId, 'generate')
+      .filter(({ edge }) => edge.role === documentRole)
+      .map(({ node }) => ({
+        id: node.id,
+        name: node.name,
+        text: contextText(state, node),
+        documentName: string(node.document?.name),
+      }))
+      .filter(({ text }) => text);
+  }
+
+  function agentInputs(state, agentId) {
+    const inputs = linkedSources(state, agentId, 'agent');
+    const references = inputs
+      .filter(({ edge, node }) => edge.role === agentImageRole && canReference(node) && hasImage(node))
+      .map(imageBinding);
+    const texts = inputs
+      .filter(({ edge }) => edge.role === agentContextRole)
+      .map(({ node }) => ({ id: node.id, name: node.name, text: contextText(state, node) }))
+      .filter(({ text }) => text);
+    return { references, texts };
+  }
+
+  function mentionRanges(text, bindings) {
+    if (typeof text !== 'string' || !text.includes('@')) return [];
+    const names = new Map();
+    for (const binding of bindings ?? []) {
+      if (!string(binding?.name)) continue;
+      if (names.has(binding.name) && names.get(binding.name)?.id !== binding.id) {
+        names.set(binding.name, null);
+      } else {
+        names.set(binding.name, binding);
+      }
+    }
+
+    const candidates = [...names.keys()].sort((left, right) => right.length - left.length);
+    const matches = [];
+    for (let start = text.indexOf('@'); start !== -1; start = text.indexOf('@', start + 1)) {
+      if (mentionPrefix.test(text[start - 1] ?? '')) continue;
+      for (const name of candidates) {
+        if (!text.startsWith(name, start + 1)) continue;
+        const end = start + 1 + name.length;
+        const trailing = text.slice(end);
+        if (nameCharacter.test(trailing) || (/^[.-]/.test(trailing) && nameCharacter.test(trailing.slice(1)))) continue;
+        const binding = names.get(name);
+        if (binding) matches.push({ start, end, id: binding.id, name });
+        start = end - 1;
+        break;
+      }
+    }
+    return matches;
+  }
+
+  function replaceMentions(value, bindings, replacements) {
+    const matches = mentionRanges(value, bindings);
+    let start = 0;
+    let updated = '';
+    for (const match of matches) {
+      const name = replacements.get(match.id);
+      if (!name || name === match.name) continue;
+      updated += value.slice(start, match.start) + `@${name}`;
+      start = match.end;
+    }
+    return updated + value.slice(start);
+  }
+
+  function updatePromptMentions(node, bindings, replacements) {
+    for (const key of Object.keys(fieldLabels)) {
+      node.fields[key] = replaceMentions(node.fields[key], bindings, replacements);
+    }
+  }
+
+  function renameNode(state, id, proposed) {
+    const node = nodeById(state, id);
+    if (!node) return null;
+    const name = uniqueName(state, proposed, node.name, id);
+    if (name === node.name) return node;
+
+    const replacements = new Map([[id, name]]);
+    for (const edge of state.edges) {
+      if (edge.source !== id || (!roles.includes(edge.role) && edge.role !== documentRole)) continue;
+      const target = nodeById(state, edge.target);
+      if (!target || target.type !== 'generate') continue;
+      const bindings = linkedSources(state, target.id, 'generate').map(({ node: source }) => source);
+      updatePromptMentions(target, bindings, replacements);
+    }
+    node.name = name;
+    return node;
+  }
+
+  function duplicateNode(state, id) {
+    const original = nodeById(state, id);
+    if (!original) return null;
+    return addNode(state, original.type, {
+      ...original,
+      id: null,
+      name: `${original.name} 副本`,
+      x: original.x + 36,
+      y: original.y + 36,
+      status: original.status === 'ready' ? 'ready' : 'waiting',
+      error: '',
+      job: null,
+      repaint: null,
+    });
+  }
+
+  function copyNodes(state, ids) {
+    const selected = new Set(Array.isArray(ids) || ids instanceof Set ? ids : []);
+    const nodes = state.nodes.filter((node) => selected.has(node.id));
+    const edges = state.edges.filter((edge) => selected.has(edge.source) && selected.has(edge.target));
+    // File attachments are stored separately in drafts. Clipboard JSON keeps embedded images and text.
+    return JSON.parse(JSON.stringify({ nodes, edges }, (_key, value) =>
+      typeof Blob === 'function' && value instanceof Blob ? null : value));
+  }
+
+  function pasteNodes(state, clip, point) {
+    const invalidClip = () => new Error('剪贴内容中的节点或连线无效。');
+    if (!isRecord(clip) || !Array.isArray(clip.nodes) || !Array.isArray(clip.edges)) throw invalidClip();
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) throw new Error('粘贴位置无效。');
+    if (!clip.nodes.length && !clip.edges.length) return [];
+
+    let left = Infinity;
+    let top = Infinity;
+    const ids = new Map();
+    for (const node of clip.nodes) {
+      if (!isRecord(node) || !Object.hasOwn(nodeNames, node.type) || typeof node.id !== 'string' || !node.id.trim()
+          || ids.has(node.id) || !Number.isFinite(node.x) || !Number.isFinite(node.y)) throw invalidClip();
+      ids.set(node.id, null);
+      left = Math.min(left, node.x);
+      top = Math.min(top, node.y);
+    }
+
+    const staged = { nodes: state.nodes.slice(), edges: [] };
+    const names = new Map();
+    const replacements = new Map();
+    const newIds = [];
+    for (const original of clip.nodes) {
+      const x = point.x + (original.x - left);
+      const y = point.y + (original.y - top);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw invalidClip();
+      const node = addNode(staged, original.type, {
+        ...cloneGraphValue(original), id: null, x, y,
+        status: original.status === 'running' ? undefined : original.status,
+      });
+      ids.set(original.id, node.id);
+      names.set(node.id, original.name);
+      replacements.set(node.id, node.name);
+      newIds.push(node.id);
+    }
+
+    for (const edge of clip.edges) {
+      if (!isRecord(edge) || !ids.has(edge.source) || !ids.has(edge.target)) throw invalidClip();
+      const source = ids.get(edge.source);
+      const target = ids.get(edge.target);
+      const { existing, purpose } = checkConnection(staged, source, target, edge.role, true);
+      if (existing || purpose !== edge.role) throw invalidClip();
+      staged.edges.push({ id: uid('edge'), source, target, role: purpose });
+    }
+
+    for (const target of staged.nodes.slice(state.nodes.length)) {
+      if (target.type !== 'generate') continue;
+      const bindings = linkedSources(staged, target.id, 'generate')
+        .map(({ node }) => ({ id: node.id, name: names.get(node.id) }));
+      updatePromptMentions(target, bindings, replacements);
+    }
+    state.nodes = staged.nodes;
+    state.edges = state.edges.concat(staged.edges);
+    return newIds;
+  }
+
+  function create(saved = {}) {
+    const source = saved ?? {};
+    const state = {
+      title: string(source.title).trim() || '无限画布',
+      nodes: [],
+      edges: [],
+      view: {
+        x: Number.isFinite(source.view?.x) ? source.view.x : 0,
+        y: Number.isFinite(source.view?.y) ? source.view.y : 0,
+        scale: Number.isFinite(source.view?.scale) && source.view.scale > 0 ? source.view.scale : 1,
+      },
+    };
+
+    const oldNames = new Map();
+    const legacyDrafts = new Map();
+    for (const entry of Array.isArray(source.nodes) ? source.nodes : []) {
+      if (!entry || !Object.hasOwn(nodeNames, entry.type)) continue;
+      const node = addNode(state, entry.type, entry);
+      oldNames.set(node.id, cleanName(entry.name) || nodeNames[entry.type]);
+      if (node.type === 'generate' && typeof entry.promptDraft?.text === 'string') {
+        legacyDrafts.set(node.id, entry.promptDraft.text);
+      }
+    }
+    for (const edge of Array.isArray(source.edges) ? source.edges : []) {
+      if (!edge) continue;
+      const role = roles.includes(edge.role) || edge.role===repaintRole ? edge.role : undefined;
+      try {
+        connectNodes(state, identifier(edge.source), identifier(edge.target), role, identifier(edge.id), true);
+      } catch {
+        // Invalid saved links cannot prevent the rest of the board from opening.
+      }
+    }
+
+    const replacements = new Map(state.nodes.map((node) => [node.id, node.name]));
+    for (const target of state.nodes) {
+      if (target.type !== 'generate') continue;
+      const bindings = linkedSources(state, target.id, 'generate').map(({ node }) => ({ id: node.id, name: oldNames.get(node.id) }));
+      updatePromptMentions(target, bindings, replacements);
+      if (legacyDrafts.has(target.id)) {
+        const draft = replaceMentions(legacyDrafts.get(target.id), bindings, replacements);
+        target.fields.subject = legacySubject(state, target, draft);
+      }
+    }
+    return state;
+  }
+
+  function dimensions(node) {
+    const { ratio, resolution } = node;
+    if (!resolutions.includes(resolution)) throw new Error('请选择 1K、2K 或 4K 解析度');
+    if (ratio === 'custom') {
+      const width = positiveInteger(node.customWidth);
+      const height = positiveInteger(node.customHeight);
+      if (!width || !height) throw new Error('自定义宽高必须是正整数像素');
+      checkOutputSize(width, height);
+      return { width, height, ratio, resolution };
+    }
+    if (!ratios.includes(ratio)) throw new Error('请选择可用的画幅比例');
+    const [relativeWidth, relativeHeight] = ratio.split(':').map(Number);
+    const largestSide = Math.max(relativeWidth, relativeHeight);
+    const longEdge = longEdges[resolution];
+    return {
+      width: Math.round(longEdge * relativeWidth / largestSide),
+      height: Math.round(longEdge * relativeHeight / largestSide),
+      ratio,
+      resolution,
+    };
+  }
+
+  function formatPrompt(fields, references, output, textReferences = []) {
+    const lines = Object.entries(fieldLabels)
+      .filter(([key]) => fields[key].trim())
+      .map(([key, label]) => `${label}：${fields[key].trim()}`);
+    for (const reference of references) {
+      const size = reference.width && reference.height ? `${reference.width} × ${reference.height} 像素` : '尺寸未知';
+      lines.push(`${reference.role}：@${reference.name}（${size}）`);
+    }
+    for (const reference of textReferences) {
+      lines.push(`${documentRole}：@${reference.name}\n${reference.text}`);
+    }
+    if (output) {
+      const settings = output.ratio === 'custom' ? '自定义' : `${output.ratio}，${output.resolution}`;
+      const format = output.format === 'svg' ? outputFormatLabels.svg : outputFormatLabels[`png-${output.background}`];
+      const description = format ? `${settings}，${format}` : settings;
+      lines.push(`输出：${output.width} × ${output.height} 像素（${description}）`);
+    }
+    return lines.join('\n');
+  }
+
+  function legacySubject(state, node, draft) {
+    const generated = new Set(formatPrompt({ ...node.fields, subject: '' }, refBindings(state, node.id).filter(hasImage)).split('\n'));
+    const outputLine = /^输出：\d+ × \d+ 像素（(?:自定义|\d+:\d+，[124]K)(?:，(?:透明 PNG|不透明 PNG|SVG 矢量图))?）$/u;
+    return draft.replace(/^主体：/u, '').split(/\r?\n/u)
+      .filter((line) => !line.trim() || (!generated.has(line.trim()) && !outputLine.test(line.trim())))
+      .join('\n').trim();
+  }
+
+  function buildJob(state, generateId) {
+    const node = nodeById(state, generateId);
+    if (node?.type !== 'generate') throw new Error('请选择要生成图像的节点');
+    const output = dimensions(node);
+    if (node.outputFormat === 'svg') output.format = 'svg';
+    if (node.outputFormat === 'png-transparent' || node.outputFormat === 'png-opaque') {
+      output.format = 'png';
+      output.background = node.outputFormat === 'png-transparent' ? 'transparent' : 'opaque';
+    }
+    const fields = fieldsFrom(node.fields);
+    const references = refBindings(state, generateId).filter(hasImage);
+    const textReferences = textBindings(state, generateId);
+    return {
+      version: 1,
+      id: uid('job'),
+      nodeId: node.id,
+      nodeName: node.name,
+      variants: variantCount(node.variants),
+      fields,
+      output,
+      references,
+      processing: imageProcessing(node.processing),
+      ...(textReferences.length ? { textReferences } : {}),
+      prompt: formatPrompt(fields, references, output, textReferences),
+    };
+  }
+
+  function downstreamPosition(state, origin) {
+    const x = origin.x + downstreamOffset;
+    let y = origin.y;
+    let overlap;
+    do {
+      overlap = state.nodes.find((node) => Math.abs(node.x - x) < 300 &&
+        node.y < y + rowOffset && node.y + Math.max(rowOffset, mediaCardSize(node).height + 48) > y);
+      if (overlap) y = overlap.y + Math.max(rowOffset, mediaCardSize(overlap).height + 48);
+    } while (overlap);
+    return { x, y };
+  }
+
+  function makeResult(state, generateId, job = null) {
+    const generator = nodeById(state, generateId);
+    if (generator?.type !== 'generate') throw new Error('请选择要生成结果的生图节点');
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, generator),
+      name: `${generator.name}结果`,
+      width: job?.output?.width,
+      height: job?.output?.height,
+      job,
+    });
+    connect(state, generator.id, result.id);
+    return result;
+  }
+
+  function makeRepaintResult(state, sourceId, settings) {
+    const source = nodeById(state, sourceId);
+    const repaint = normalizeRepaint(settings);
+    if (!source || !canReference(source) || !hasImage(source) || !repaint) throw new Error('请选择有效的局部重绘选区');
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, source),
+      name: `${source.name}重绘`,
+      width: source.width,
+      height: source.height,
+      repaint,
+    });
+    connect(state, sourceId, result.id, repaintRole);
+    return result;
+  }
+
+  function ensureTextOutput(state, source, role) {
+    const edge = state.edges.find((edge) => edge.source === source.id && edge.role === role);
+    if (edge) return nodeById(state, edge.target);
+    const text = addNode(state, 'text', downstreamPosition(state, source));
+    connect(state, source.id, text.id);
+    return text;
+  }
+
+  function ensureVisionText(state, visionId) {
+    const vision = nodeById(state, visionId);
+    if (vision?.type !== 'vision') throw new Error('请选择要输出识别文本的图像识别节点');
+    return ensureTextOutput(state, vision, visionTextRole);
+  }
+
+  function ensureAgentText(state, agentId) {
+    const agent = nodeById(state, agentId);
+    if (agent?.type !== 'agent') throw new Error('请选择要输出文本的 Agent 节点');
+    return ensureTextOutput(state, agent, agentTextRole);
+  }
+
+  function derive(state, id) {
+    const origin = nodeById(state, id);
+    if (!origin) throw new Error('请选择要派生的节点');
+    if (origin.type === 'generate') return makeResult(state, id);
+    if (origin.type === 'vision') return ensureVisionText(state, id);
+    if (origin.type === 'agent') return ensureAgentText(state, id);
+    if (origin.type !== 'text' && (!canReference(origin) || !hasImage(origin))) throw new Error('请先为此节点载入图片');
+
+    const generator = addNode(state, 'generate', downstreamPosition(state, origin));
+    connect(state, origin.id, generator.id);
+    return generator;
+  }
+
+  function wireChoices(state, id, direction) {
+    const origin = nodeById(state, id);
+    if (!origin) return [];
+    if (direction === 'out') return Object.keys(rolesFrom(origin) ?? {});
+    if (direction !== 'in') return [];
+    if (origin.type === 'result' && state.edges.some((edge) => edge.target === id)) return [];
+    return Object.keys(outgoingRoles).filter((type) => outgoingRoles[type][origin.type]);
+  }
+
+  function createAtWireEnd(state, existingId, direction, point, newType) {
+    const origin = nodeById(state, existingId);
+    if (!origin) throw new Error('拖线的节点不存在');
+    if (direction !== 'in' && direction !== 'out') throw new Error('无效的拖线方向');
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) throw new Error('无效的拖线落点');
+
+    const outgoing = direction === 'out';
+    const choices = wireChoices(state, existingId, direction);
+    const type = newType === undefined ? choices[0] : newType;
+    if (!choices.includes(type)) {
+      if (origin.type === 'result' && !choices.length) {
+        throw new Error(outgoing ? '结果完成后才能用作参考' : '结果只能由一个生图节点生成');
+      }
+      if (newType !== undefined) throw new Error('此端口无法创建指定类型的节点');
+      throw new Error('此节点没有可用的拖线端口');
+    }
+
+    const { width, height } = mediaCardSize({ type });
+    const node = addNode(state, type, {
+      name: type === 'result' ? `${origin.name}结果` : undefined,
+      x: outgoing ? point.x : point.x - width,
+      y: point.y - height / 2,
+    });
+    try {
+      const edge = outgoing ? connect(state, origin.id, node.id) : connect(state, node.id, origin.id);
+      return { node, edge };
+    } catch (error) {
+      state.nodes.pop();
+      throw error;
+    }
+  }
+
+  globalThis.CanvasGraph = Object.freeze({
+    create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
+    referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
+    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, ensureVisionText, ensureAgentText, derive, wireChoices, createAtWireEnd,
+    mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
+    ratios, maxOutputSide, maxOutputPixels, historyLimit, resolutions, roles, outputFormats, maxSvgSourceBytes,
+  });
+})();

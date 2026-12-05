@@ -1,0 +1,11 @@
+# generated / machine-local
+work/canvas-preview/
+work/storage-browser-profile-*/
+work/mock-canvas-*/
+work/png-backend-check/
+work/text-backend-check/
+work/real-split/
+work/*.log
+work/__pycache__/
+node_modules/
+.DS_Store

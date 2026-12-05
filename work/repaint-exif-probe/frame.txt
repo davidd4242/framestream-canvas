@@ -1,0 +1,7 @@
+#software: Lavf63.1.102
+#tb 0: 1/25
+#media_type 0: video
+#codec_id 0: wrapped_avframe
+#dimensions 0: 24x32
+#sar 0: 0/1
+0,          0,          0,        1,      424, 0x75de0f55
