@@ -128,7 +128,8 @@ function layerScene(sandbox, { width = 160, height = 128, inside, background, pa
     return raster(width, height, (x, y) => inside(x, y) ? [...painted(x, y, attempt), 255] : [...key, 255]);
   };
   const request = { source, labelMap, parts, fillMasks: { back: fillMask } };
-  const split = async (runtime = R) => (await runtime.splitByMasks(request, { repaintImage }))[1];
+  // `textureMatch: false` reproduces the pipeline without the D5 texture stage, for side-by-side comparisons.
+  const split = async (runtime = R, extra = {}) => (await runtime.splitByMasks(request, { repaintImage, ...extra }))[1];
   const metrics = (layerDataUrl, runtime = R) => runtime.layerMetrics({ source, labelMap, partIndex: 7, fillMask, layerDataUrl });
   const realign = (rawDataUrl, strength) => R.realignLayer({ original: source, labelMap, parts, partId: 'back', fillMask, rawDataUrl, strength });
   return { width, height, inside, background, source, labelMap, fillMask, calls, split, metrics, realign };
@@ -312,16 +313,20 @@ test('S1 横向渐变 + 圆形主体：偏色、纵向错位和噪声的补画�
 
 test('S2 空间校色只改低频：补画内部拉普拉斯方差保留 ≥ 70%', async (t) => {
   const sandbox = pixelSandbox(t);
-  // `vignette` paints 4× the backdrop's texture amplitude (8 vs 2). The global transform now matches the detrended
-  // spread, so it deliberately compresses that texture by its 0.8 gain cap (variance × 0.64); before, a gain fitted on
-  // the trend-inflated spread amplified it to ~153%. The field itself must still not remove texture on top of that.
-  const floors = { gradient: 0.7, 'gradient-ideal': 0.7, 'gradient-small-matched': 0.7, 'vignette-matched': 0.7, vignette: 0.8 ** 2 * 0.95 };
-  for (const [name, floor] of Object.entries(floors)) {
+  // `vignette` paints 4× the backdrop's texture amplitude (8 vs 2). Since D5 the texture stage deliberately scales that
+  // grain down by k before any color stage (variance × k²), and the global gain may still trim it by its 0.8 cap.
+  // Its floor is therefore k² · 0.8² · 0.95 with the k actually used; the field itself must not remove texture on top.
+  const floors = { gradient: 0.7, 'gradient-ideal': 0.7, 'gradient-small-matched': 0.7, 'vignette-matched': 0.7, vignette: null };
+  for (let [name, floor] of Object.entries(floors)) {
     const scene = layerScene(sandbox, samples[name]());
     const layer = await scene.split();
     const inside = (x, y) => x >= 0 && y >= 0 && x < scene.width && y < scene.height && scene.inside(x, y);
     const ratio = laplacianVariance(sandbox.image(layer.dataUrl), inside) / laplacianVariance(sandbox.image(layer.rawDataUrl), inside);
-    t.diagnostic(`${name} 纹理保留率 ${ratio.toFixed(3)}`);
+    const k = layer.stages.texture.k[0];
+    t.diagnostic(`${name} 纹理保留率 ${ratio.toFixed(3)}（纹理阶段 k=${k.toFixed(2)}）`);
+    // Fills whose texture already matches are not touched by D5 (k = 1), so the old floor applies unchanged.
+    if (floor !== null) assert.equal(k, 1, name);
+    floor ??= k ** 2 * 0.8 ** 2 * 0.95;
     assert.ok(ratio >= floor, `${name} 纹理保留率 ${ratio}`);
     // The global transform may raise the spread by its 1.25 gain cap once; the field must not compound it.
     assert.ok(ratio <= 1.25 ** 2 + 0.05, `${name} 纹理被放大 ${ratio}`);
@@ -478,13 +483,14 @@ test('S8 性能：1344×1776 背景层的一次空间校色 ≤ 400ms', { timeou
   t.diagnostic(`metrics raw→final ${JSON.stringify((await scene.metrics(layer.rawDataUrl)))} → ${JSON.stringify(runs[0].metrics)}`);
   assert.ok(perPass[2] <= 400, `一次空间校色 ${perPass[2]}ms`);
   assert.ok(runs[0].metrics.deltaE <= limits.deltaETarget, JSON.stringify(runs[0].metrics));
-  // The mock paints 4× the backdrop's texture amplitude (8 vs 2). The old whole-band ratio (0.84) passed only because the
-  // backdrop's diagonal gradient and vignette inflated both spreads; detrended, the fill is clearly too grainy, the 0.8
-  // gain cap cannot bring it into range, so the second call is spent and the layer is flagged.
-  assert.equal(layer.attempts, 2, JSON.stringify(layer.metrics));
-  assert.equal(layer.alignmentWarning, '颜色未对齐');
+  // The mock paints 4× the backdrop's texture amplitude (8 vs 2). Detrended, the fill is clearly too grainy and the 0.8
+  // gain cap alone cannot bring it into range (before D5: second call spent, layer flagged). The D5 texture stage now
+  // scales the grain down locally, so one call suffices. Thresholds are unchanged.
+  assert.equal(layer.attempts, 1, JSON.stringify(layer.metrics));
+  assert.equal(layer.alignmentWarning, '');
+  assert.equal(layer.stages.texture.applied, true);
   assert.ok(layer.metrics.deltaE <= limits.deltaETarget, JSON.stringify(layer.metrics));
-  assert.ok(layer.metrics.contrast > limits.contrastMax, JSON.stringify(layer.metrics));
+  assert.ok(layer.metrics.contrast >= limits.contrastMin && layer.metrics.contrast <= limits.contrastMax, JSON.stringify(layer.metrics));
 });
 
 // Fixtures for the contrast yardstick: backdrop = trend + 12 · texture; the fill = the same trend + k · 12 · texture
@@ -528,7 +534,7 @@ test('S9 对比度去趋势：完美补画在 0.8–1.25，纹理压平到 50% �
   assert.ok(measured.contrastRaw < limits.contrastMin, JSON.stringify(measured));
 });
 
-test('S10 对比度门槛经完整拆分流程仍抓得住：压平/放大纹理两次调用后告警，完美纹理一次通过', async (t) => {
+test('S10 对比度门槛经完整拆分流程仍抓得住：压平纹理两次调用后告警；放大纹理由 D5 本地压回、一次通过；完美纹理一次通过', async (t) => {
   const sandbox = pixelSandbox(t);
   for (const name of ['flat', 'gradient']) {
     const backdrop = contrastBackdrops[name];
@@ -538,15 +544,23 @@ test('S10 对比度门槛经完整拆分流程仍抓得住：压平/放大纹理
       const { metrics } = layer;
       t.diagnostic(`${name} ×${k}: 调用 ${scene.calls.length} ${layer.alignmentWarning || 'OK'} 对比度 ${metrics.contrast.toFixed(2)} `
         + `(旧口径 ${metrics.contrastRaw.toFixed(2)}) ΔE ${metrics.deltaE.toFixed(2)}`);
-      if (k === 1) {
-        assert.equal(scene.calls.length, 1, `${name} ${JSON.stringify(metrics)}`);
+      const texture = layer.stages.texture;
+      if (k >= 1) {
+        // ×1: nothing to do (k = 1). ×2: too grainy — the D5 texture stage scales the high-pass down (k ≈ 0.5) without a
+        // model call. The yardstick is unchanged (S9 still flags the unaligned ×2 fill); the fill is now actually fixed.
+        assert.equal(scene.calls.length, 1, `${name} ×${k} ${JSON.stringify(metrics)}`);
         assert.equal(layer.alignmentWarning, '');
         assert.ok(metrics.contrast >= limits.contrastMin && metrics.contrast <= limits.contrastMax, JSON.stringify(metrics));
+        assert.equal(texture.applied, k === 2, `${name} ×${k} ${JSON.stringify(texture)}`);
+        if (k === 2) assert.ok(texture.k[0] < 0.75, JSON.stringify(texture));
       } else {
-        // The global gain is capped at 0.8–1.25, so it cannot hide a 2× texture error.
+        // Too flat: D5 does not invent grain beyond kMax (needed ≈ 2 > 1.5), and the global gain is capped at 1.25,
+        // so the error stays visible: second call and warning, as before.
+        assert.equal(texture.k[0], 1, JSON.stringify(texture));
+        assert.ok(texture.needed[0] > 1.5, JSON.stringify(texture));
         assert.equal(scene.calls.length, 2, `${name} ×${k} ${JSON.stringify(metrics)}`);
         assert.equal(layer.alignmentWarning, '颜色未对齐');
-        assert.ok(k < 1 ? metrics.contrast < limits.contrastMin : metrics.contrast > limits.contrastMax, `${name} ×${k} ${JSON.stringify(metrics)}`);
+        assert.ok(metrics.contrast < limits.contrastMin, `${name} ×${k} ${JSON.stringify(metrics)}`);
       }
     }
   }
@@ -562,10 +576,11 @@ test('S11 BENCH 样例在新对比度口径下的结果与模型调用次数', a
     // Old yardstick: 2 calls + warning (0.68 / 0.59). The fills carry the backdrop's own texture amplitude.
     'gradient-small-matched': [1, '', inRange],
     'vignette-matched': [1, '', inRange],
-    // 4–4.5× the backdrop's texture amplitude: a real contrast error now, no longer an artefact of the gradient.
-    'gradient-small': [2, '颜色未对齐', (c) => c > limits.contrastMax],
-    'gradient-small-ideal': [2, '颜色未对齐', (c) => c > limits.contrastMax],
-    vignette: [2, '颜色未对齐', (c) => c > limits.contrastMax],
+    // 4–4.5× the backdrop's texture amplitude: a real contrast error (before D5: 2 calls + warning, contrast 1.49–1.52);
+    // the D5 texture stage now fixes it locally with one call.
+    'gradient-small': [1, '', inRange],
+    'gradient-small-ideal': [1, '', inRange],
+    vignette: [1, '', inRange],
     flat: [1, '', (c) => Math.abs(c - 1) < 0.01],
     'flat-cast': [1, '', (c) => Math.abs(c - 1) < 0.01],
     corner: [1, '', inRange],
@@ -585,6 +600,251 @@ test('S11 BENCH 样例在新对比度口径下的结果与模型调用次数', a
     else assert.ok(metrics.deltaE <= limits.deltaETarget, `${name} ${JSON.stringify(metrics)}`);
     assert.deepEqual(await scene.metrics(layer.dataUrl), metrics, `${name} 指标可由结果图独立重算`);
   }
+});
+
+// D5 texture stage. Each sample is split twice through the same runtime: as shipped, and with `textureMatch: false`
+// (the pipeline before D5). Texture retention = Laplacian variance of the result / of the raw fill, interior pixels.
+async function splitBoth(sandbox, make) {
+  const scene = layerScene(sandbox, make());
+  const within = (x, y) => x >= 0 && y >= 0 && x < scene.width && y < scene.height && scene.inside(x, y);
+  const retention = (layer) => laplacianVariance(sandbox.image(layer.dataUrl), within) / laplacianVariance(sandbox.image(layer.rawDataUrl), within);
+  const off = await scene.split(R, { textureMatch: false });
+  const offCalls = scene.calls.length;
+  scene.calls.length = 0;
+  const on = await scene.split();
+  return { scene, on, off, onCalls: scene.calls.length, offCalls, retention, within };
+}
+
+const overTextured = ['gradient-small', 'large', 'vignette', 'gradient-small-ideal'];
+const textureMatched = ['gradient', 'gradient-ideal', 'gradient-small-matched', 'vignette-matched', 'flat', 'flat-cast'];
+
+test('S12 D5 补画纹理远强于背景（约 4×）：本地纹理匹配后对比度回到 0.8–1.25，一次调用、无告警，ΔE/明度不变差', { timeout: 120_000 }, async (t) => {
+  const sandbox = pixelSandbox(t);
+  const inRange = (c) => c >= limits.contrastMin && c <= limits.contrastMax;
+  for (const name of overTextured) {
+    const { on, off, onCalls, offCalls, retention } = await splitBoth(sandbox, samples[name]);
+    const texture = on.stages.texture;
+    t.diagnostic(`${name}: 无纹理阶段 调用 ${offCalls} ${off.alignmentWarning || 'OK'} 对比度 ${off.metrics.contrast.toFixed(2)} `
+      + `ΔE ${off.metrics.deltaE.toFixed(2)} 明度 ${off.metrics.lightness.toFixed(2)} 纹理 ${(100 * retention(off)).toFixed(0)}% → `
+      + `D5 调用 ${onCalls} ${on.alignmentWarning || 'OK'} 对比度 ${on.metrics.contrast.toFixed(2)} ΔE ${on.metrics.deltaE.toFixed(2)} `
+      + `明度 ${on.metrics.lightness.toFixed(2)} 纹理 ${(100 * retention(on)).toFixed(0)}%；k ${texture.k.map((k) => k.toFixed(2)).join('/')} `
+      + `需要 ${texture.needed.map((k) => k === null ? '—' : k.toFixed(2)).join('/')} ${texture.ms.toFixed(1)}ms`);
+    // Before D5 the 0.8 gain cap could not bring these into range: a second call was spent and the layer flagged.
+    assert.equal(offCalls, 2, name);
+    assert.equal(off.alignmentWarning, '颜色未对齐', name);
+    assert.ok(off.metrics.contrast > limits.contrastMax, `${name} ${JSON.stringify(off.metrics)}`);
+    assert.equal(onCalls, 1, `${name} ${JSON.stringify(on.metrics)}`);
+    assert.equal(on.attempts, 1, name);
+    assert.equal(on.alignmentWarning, '', name);
+    assert.ok(inRange(on.metrics.contrast), `${name} ${JSON.stringify(on.metrics)}`);
+    assert.ok(on.metrics.deltaE <= limits.deltaETarget, `${name} ${JSON.stringify(on.metrics)}`);
+    assert.ok(on.metrics.deltaE <= off.metrics.deltaE + 0.3, `${name} ΔE ${off.metrics.deltaE} → ${on.metrics.deltaE}`);
+    assert.ok(Math.abs(on.metrics.lightness) <= Math.abs(off.metrics.lightness) + 0.3, `${name} 明度 ${off.metrics.lightness} → ${on.metrics.lightness}`);
+    assert.equal(texture.applied, true, name);
+    assert.ok(texture.k[0] >= 0.25 && texture.k[0] < 0.9, `${name} k ${texture.k}`);
+    assert.ok(on.metrics.contrast >= 0.8 && on.metrics.contrast <= 1.25, name);
+  }
+});
+
+test('S13 D5 纹理本已匹配的样例：k≈1 不动作，对比度/ΔE/纹理保留与无纹理阶段几乎相同', async (t) => {
+  const sandbox = pixelSandbox(t);
+  for (const name of textureMatched) {
+    const { on, off, onCalls, offCalls, retention } = await splitBoth(sandbox, samples[name]);
+    const texture = on.stages.texture;
+    const kept = [retention(on), retention(off)].map((v) => Number.isFinite(v) ? v : 1);
+    t.diagnostic(`${name}: 调用 ${offCalls}→${onCalls} 对比度 ${off.metrics.contrast.toFixed(3)}→${on.metrics.contrast.toFixed(3)} `
+      + `ΔE ${off.metrics.deltaE.toFixed(3)}→${on.metrics.deltaE.toFixed(3)} 纹理保留 ${(100 * kept[1]).toFixed(1)}%→${(100 * kept[0]).toFixed(1)}% `
+      + `k ${texture.k.map((k) => k.toFixed(2)).join('/')} 需要 ${texture.needed.map((k) => k === null ? '—' : k.toFixed(2)).join('/')}`);
+    assert.equal(onCalls, offCalls, name);
+    assert.equal(on.alignmentWarning, off.alignmentWarning, name);
+    assert.ok(Math.abs(on.metrics.contrast - off.metrics.contrast) < 0.05, name);
+    assert.ok(Math.abs(on.metrics.deltaE - off.metrics.deltaE) < 0.3, name);
+    assert.ok(Math.abs(kept[0] - kept[1]) < 0.05, `${name} 纹理保留 ${kept}`);
+  }
+});
+
+// Continuous dark strokes (period 60 along x + 2y, so `span` 2 ≈ 0.9px and 4 ≈ 1.8px thick, −60 RGB) run through
+// backdrop and fill; the fill carries `grain` (8–12×) the backdrop's ±2 texture. The strokes dominate the reference
+// spread, so with the strokes kept the grain has to come down to almost nothing (k at kMin).
+const strokeSample = (span = 4, grain = 24) => () => {
+  const width = 160, ramp = horizontal(width), strokes = (x, y) => (x + 2 * y) % 60 < span;
+  return {
+    width, height: 128, inside: circle(80, 64, 40), span,
+    background: (x, y) => add(ramp(x), (strokes(x, y) ? -60 : 0) + 2 * noise(x, y, 3)),
+    painted: (x, y) => add(ramp(x), (strokes(x, y) ? -60 : 0) + grain * noise(x, y, 5)),
+  };
+};
+// Mean L between strokes minus mean L on strokes, over the fill interior.
+function strokeContrast({ pixels, width }, inside, span) {
+  let on = 0, onCount = 0, off = 0, offCount = 0;
+  for (let y = 0; y < 128; y += 1) for (let x = 0; x < width; x += 1) {
+    if (!inside(x, y)) continue;
+    const phase = (x + 2 * y) % 60, o = 4 * (y * width + x), l = srgbLab(pixels.subarray(o, o + 3))[0];
+    if (phase < span) { on += l; onCount += 1; } else if (phase >= 16 && phase < 48) { off += l; offCount += 1; }
+  }
+  return off / offCount - on / onCount;
+}
+
+test('S14 D5 线稿保护：带细线的过强纹理补画，噪点压回参考水平而线条对比度保留 ≥ 80%', async (t) => {
+  const sandbox = pixelSandbox(t);
+  const interior = (x, y) => (x - 80) ** 2 + (y - 64) ** 2 <= 32 ** 2;
+  for (const [span, grain] of [[4, 24], [2, 16]]) {
+    const { scene, on, off, onCalls, offCalls } = await splitBoth(sandbox, strokeSample(span, grain));
+    const raw = strokeContrast(sandbox.image(on.rawDataUrl), interior, span);
+    const kept = strokeContrast(sandbox.image(on.dataUrl), interior, span) / raw;
+    const keptOff = strokeContrast(sandbox.image(off.dataUrl), interior, span) / raw;
+    // Grain between the strokes (phase 16–48): L spread of the result around the true backdrop.
+    const grainLeft = (layer) => {
+      const { pixels, width } = sandbox.image(layer.dataUrl), values = [];
+      for (let y = 0; y < 128; y += 1) for (let x = 0; x < width; x += 1) {
+        const phase = (x + 2 * y) % 60;
+        if (!interior(x, y) || phase < 16 || phase >= 48) continue;
+        const o = 4 * (y * width + x);
+        values.push(srgbLab(pixels.subarray(o, o + 3))[0] - srgbLab(scene.background(x, y))[0]);
+      }
+      const mean = values.reduce((a, b) => a + b, 0) / values.length;
+      return Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length);
+    };
+    const texture = on.stages.texture;
+    t.diagnostic(`线宽≈${(span / Math.sqrt(5)).toFixed(1)}px 噪点×${grain / 2}：线条对比度 原图 ${raw.toFixed(1)} L，保留 D5 ${(100 * kept).toFixed(1)}%`
+      + `（无纹理阶段 ${(100 * keptOff).toFixed(1)}%）；线间颗粒 σ ${grainLeft(off).toFixed(2)} → ${grainLeft(on).toFixed(2)} L；`
+      + `k ${texture.k.map((k) => k.toFixed(2)).join('/')} 保护面积 ${(100 * texture.protectedShare).toFixed(1)}%；`
+      + `对比度 ${off.metrics.contrast.toFixed(2)} → ${on.metrics.contrast.toFixed(2)}；ΔE ${off.metrics.deltaE.toFixed(2)} → ${on.metrics.deltaE.toFixed(2)}；`
+      + `调用 ${offCalls} → ${onCalls} ${on.alignmentWarning || 'OK'}`);
+    assert.equal(texture.applied, true);
+    assert.ok(texture.k[0] <= 0.6, `纹理阶段确实在压噪点 k=${texture.k[0]}`);
+    assert.ok(texture.protectedShare > 0.02 && texture.protectedShare < 0.6, `保护面积 ${texture.protectedShare}`);
+    assert.ok(kept >= 0.8, `线条对比度保留 ${kept}`);
+    assert.ok(grainLeft(on) < 0.75 * grainLeft(off), '线间颗粒确实被压低');
+    assert.ok(on.metrics.contrast >= limits.contrastMin && on.metrics.contrast <= limits.contrastMax, JSON.stringify(on.metrics));
+    assert.ok(on.metrics.deltaE <= off.metrics.deltaE + 0.3, JSON.stringify([off.metrics, on.metrics]));
+  }
+});
+
+test('S15 D5 接缝无光晕：接缝内侧 1–3px 与内部的明度偏差一致，窄带 ΔE 不变差', async (t) => {
+  const sandbox = pixelSandbox(t);
+  for (const name of ['gradient-small-ideal', 'vignette', 'gradient-small']) {
+    const { scene, on, off } = await splitBoth(sandbox, samples[name]);
+    // Mean signed L error against the noise-free truth: ring (1–3px inside the seam) vs. interior band (8–20px).
+    const truthTrend = samples[name]().background;
+    const ringError = (layer) => {
+      const { pixels, width } = sandbox.image(layer.dataUrl);
+      const sums = { ring: [0, 0], inner: [0, 0] };
+      const visible = (x, y) => x >= 0 && y >= 0 && x < scene.width && y < scene.height && !scene.inside(x, y);
+      for (let y = 0; y < scene.height; y += 1) for (let x = 0; x < scene.width; x += 1) {
+        if (!scene.inside(x, y)) continue;
+        let d = Infinity;
+        for (let dy = -20; dy <= 20; dy += 1) for (let dx = -20; dx <= 20; dx += 1) if (visible(x + dx, y + dy)) d = Math.min(d, Math.hypot(dx, dy));
+        const key = d <= 3 ? 'ring' : d >= 8 && d <= 20 ? 'inner' : null;
+        if (!key) continue;
+        // `background` carries its own ±2 texture; it averages out over the ring and the band.
+        const o = 4 * (y * width + x);
+        const lab = srgbLab(pixels.subarray(o, o + 3))[0], truth = srgbLab(truthTrend(x, y))[0];
+        sums[key][0] += lab - truth;
+        sums[key][1] += 1;
+      }
+      return sums.ring[0] / sums.ring[1] - sums.inner[0] / sums.inner[1];
+    };
+    const halo = ringError(on), haloOff = ringError(off);
+    t.diagnostic(`${name}: 接缝环相对内部的明度偏差 D5 ${halo.toFixed(2)} L（无纹理阶段 ${haloOff.toFixed(2)} L）；`
+      + `窄带 ΔE ${off.metrics.deltaE.toFixed(2)} → ${on.metrics.deltaE.toFixed(2)}`);
+    // The ring-vs-interior offset that the color stages leave (vignette: the field follows the falloff only partly)
+    // is not D5's; what D5 itself may add is the difference between the two pipelines.
+    assert.ok(Math.abs(halo - haloOff) < 0.5, `${name} 光晕 ${halo} vs ${haloOff}`);
+    if (name === 'gradient-small-ideal') assert.ok(Math.abs(halo) < 0.5, `${name} 光晕 ${halo}`);
+    assert.ok(on.metrics.deltaE <= off.metrics.deltaE + 0.3, `${name} ΔE ${off.metrics.deltaE} → ${on.metrics.deltaE}`);
+  }
+});
+
+test('S16 D5 孤立岛、空补画区、贴图像边：纹理阶段不抛错，诊断字段齐全', async (t) => {
+  const sandbox = pixelSandbox(t);
+  const { raster } = sandbox;
+  const corner = layerScene(sandbox, samples.corner());
+  const layer = await corner.split();
+  assert.ok(layer.stages?.texture, '拆分结果带 stages.texture');
+  for (const strength of ['normal', 'strong']) {
+    const again = await corner.realign(layer.rawDataUrl, strength);
+    assert.equal(typeof again.stages.texture.applied, 'boolean');
+    assert.equal(again.stages.texture.k.length, 3);
+    assert.ok(again.metrics.deltaE <= limits.deltaETarget, JSON.stringify(again.metrics));
+  }
+  // An over-textured fill that touches two image borders.
+  const grainyCorner = layerScene(sandbox, { ...samples.corner(),
+    background: (x, y) => add(horizontal(140)(x), -0.4 * y + 2 * noise(x, y, 4)),
+    painted: (x, y) => add(horizontal(140)(x), -0.4 * y + 10 * noise(x, y, 9)) });
+  const grainy = await grainyCorner.split();
+  t.diagnostic(`贴边过强纹理：调用 ${grainyCorner.calls.length} ${grainy.alignmentWarning || 'OK'} k ${grainy.stages.texture.k.map((k) => k.toFixed(2))} `
+    + `${JSON.stringify(grainy.metrics)}`);
+  assert.equal(grainy.stages.texture.applied, true);
+  assert.equal(grainyCorner.calls.length, 1);
+  // Island only (no seam, no reference band) and island + seam.
+  const width = 150, height = 90;
+  const near = (x, y) => x >= 30 && x < 60 && y >= 20 && y < 70;
+  const island = (x, y) => x >= 110 && x < 140 && y >= 30 && y < 60;
+  const labels = (x, y) => x < 30 ? 7 : 2;
+  const source = raster(width, height, (x, y) => labels(x, y) === 7 ? [90 + x + 2 * noise(x, y, 1), 120, 150 - y, 255] : [200, 60, 80, 255]);
+  const labelMap = maskFixture(width, height, labels);
+  for (const holes of [(x, y) => near(x, y) || island(x, y), island]) {
+    const fillMask = maskFixture(width, height, (x, y) => holes(x, y) ? 255 : 0);
+    const repaintImage = async ({ layerRepaint }) => {
+      const key = layerRepaint.keyColor.match(/[a-f0-9]{2}/gu).map((byte) => parseInt(byte, 16));
+      return raster(width, height, (x, y) => holes(x, y) ? [90 + x + 12 * noise(x, y, 2), 120, 150 - y, 255] : [...key, 255]);
+    };
+    const [, back] = await R.splitByMasks({ source, labelMap, parts, fillMasks: { back: fillMask } }, { repaintImage });
+    assert.ok(back.dataUrl && back.stages?.texture, back.message);
+    const again = await R.realignLayer({ original: source, labelMap, parts, partId: 'back', fillMask, rawDataUrl: back.rawDataUrl });
+    if (holes === island) assert.equal(again.stages.texture.applied, false, '孤立岛没有参考带，纹理阶段跳过');
+    else assert.equal(again.stages.texture.applied, true, '有接缝的部分照常匹配，孤立岛随同一个 k');
+  }
+  // Empty fill: no alignment at all.
+  const emptyMask = maskFixture(width, height, () => 0);
+  const none = await R.splitByMasks({ source, labelMap, parts, fillMasks: { back: emptyMask } }, { repaintImage: () => assert.fail('不调用') });
+  const empty = await R.realignLayer({ original: source, labelMap, parts, partId: 'back', fillMask: emptyMask, rawDataUrl: none[1].dataUrl });
+  assert.equal(empty.metrics.deltaE, null);
+});
+
+test('S17 D5 性能：1344×1776 背景层一次纹理阶段 ≤ 300ms', { timeout: 120_000 }, async (t) => {
+  const sandbox = pixelSandbox(t);
+  const scene = layerScene(sandbox, samples.large());
+  const layer = await scene.split();
+  const runs = [];
+  for (let i = 0; i < 5; i += 1) runs.push((await scene.realign(layer.rawDataUrl)).stages.texture);
+  const times = runs.map(({ ms }) => ms).sort((a, b) => a - b);
+  t.diagnostic(`fill ${scene.fillMask.filter(Boolean).length} px，半径 ${runs[0].radius}px，纹理阶段 ${times.map((v) => v.toFixed(1)).join(', ')} ms`
+    + `（中位 ${times[2].toFixed(1)}）；拆分时 ${layer.stages.texture.ms.toFixed(1)}ms，k ${runs[0].k.map((k) => k.toFixed(2))}`);
+  assert.ok(runs.every(({ applied }) => applied));
+  assert.ok(times[2] <= 300, `纹理阶段 ${times[2]}ms`);
+});
+
+test('BENCH D5 纹理阶段前后对照表', { skip: !process.env.ALIGN_BENCH && '设置 ALIGN_BENCH=1 才输出对照表', timeout: 300_000 }, async (t) => {
+  const sandbox = pixelSandbox(t);
+  const f = (v, digits = 2) => v === null || v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(digits);
+  const rows = [];
+  const cases = [...overTextured, ...textureMatched, 'corner', 'mismatch'].map((name) => [name, samples[name]]);
+  cases.push(['线稿≈1.8px+12×颗粒', strokeSample(4, 24)], ['线稿≈0.9px+8×颗粒', strokeSample(2, 16)]);
+  for (const k of [1, 0.5, 2]) cases.push([`纹理×${k} gradient`, () => ({ ...contrastBackdrops.gradient,
+    background: (x, y) => add(contrastBackdrops.gradient.trend(x, y), 12 * noise(x, y, 3)),
+    painted: (x, y) => add(contrastBackdrops.gradient.trend(x, y), k * 12 * noise(x, y, 5)) })]);
+  for (const [name, make] of cases) {
+    const { on, off, onCalls, offCalls, retention, scene } = await splitBoth(sandbox, make);
+    let lines = ['—', '—'];
+    if (name.startsWith('线稿')) {
+      const interior = (x, y) => (x - 80) ** 2 + (y - 64) ** 2 <= 32 ** 2, span = make().span;
+      const raw = strokeContrast(sandbox.image(on.rawDataUrl), interior, span);
+      lines = [off, on].map((layer) => `${(100 * strokeContrast(sandbox.image(layer.dataUrl), interior, span) / raw).toFixed(0)}%`);
+    }
+    const cells = (layer, calls) => [String(calls), layer.alignmentWarning || 'OK', f(layer.metrics.contrast), f(layer.metrics.deltaE),
+      f(layer.metrics.lightness), `${f(100 * retention(layer), 0)}%`];
+    const texture = on.stages.texture;
+    rows.push([name, ...cells(off, offCalls), lines[0], ...cells(on, onCalls), lines[1],
+      texture?.applied ? texture.k.map((k) => f(k)).join('/') : '未应用', f(texture?.ms, 1)]);
+    assert.ok(scene);
+  }
+  const header = ['样例', '旧 调用', '旧 告警', '旧 对比度', '旧 ΔE', '旧 明度', '旧 纹理保留', '旧 线条保留',
+    'D5 调用', 'D5 告警', 'D5 对比度', 'D5 ΔE', 'D5 明度', 'D5 纹理保留', 'D5 线条保留', 'k L/a/b', '纹理阶段 ms'];
+  const table = [header, header.map(() => '---'), ...rows].map((row) => `| ${row.join(' | ')} |`).join('\n');
+  t.diagnostic(`\n${table}`);
+  console.log(table);
 });
 
 test('BENCH 新旧口径与校色前后对照表', { skip: !process.env.ALIGN_BENCH && '设置 ALIGN_BENCH=1 才输出对照表' }, async (t) => {

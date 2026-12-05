@@ -4432,6 +4432,181 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     return true;
   }
 
+  // D5: local texture/contrast matching (no model call). A fill painted much grainier than its surroundings cannot be
+  // fixed by the global gain (capped at 0.8–1.25) nor by a second model call; instead the fill's Lab is split into a
+  // low-pass (kept) and a high-pass (scaled by k) so its detrended spread matches the reference band.
+  // - Mostly a suppressor: k ≥ kMin; amplification only up to kMax and only when the whole shortfall fits in that
+  //   range — a fill that is far too flat is left as it is (retry and warning still handle it).
+  // - |k − 1| < deadband is a no-op, so fills whose texture already matches are not touched.
+  // - k is solved per channel so the detrended spread (the contrast metric's own yardstick, incl. its 1-unit floor)
+  //   of the result equals the reference band's; protected pixels and mid frequencies are accounted for exactly.
+  // - Lines and strong edges (score 3–5 robust σ on the plain high-pass or a lightly smoothed band-pass) are
+  //   dilated by the low-pass radius + 1 and kept at full amplitude together with their halo.
+  // - The decomposition only sees the fill (normalized convolution), with one twicing pass to cancel the one-sided bias
+  //   at the seam; the gain also eases in over the first fill pixel next to the visible part.
+  const textureLimits = Object.freeze({ kMin: 0.25, kMax: 1.5, deadband: 0.1, edgeLow: 3, edgeHigh: 5, feather: 2 });
+
+  // Three running-sum box passes per axis ≈ Gaussian with σ = sqrt(((2r+1)² − 1) / 4); zero outside the plane.
+  function boxBlur3(source, width, height, radius) {
+    const across = new Float32Array(source.length), result = new Float32Array(source.length);
+    const sums = new Float64Array(width), scale = 1 / (2 * radius + 1);
+    let from = source;
+    for (let pass = 0; pass < 3; pass += 1) {
+      for (let y = 0; y < height; y += 1) {
+        const row = y * width;
+        let sum = 0;
+        for (let x = 0; x <= radius && x < width; x += 1) sum += from[row + x];
+        for (let x = 0; x < width; x += 1) {
+          across[row + x] = sum * scale;
+          if (x + radius + 1 < width) sum += from[row + x + radius + 1];
+          if (x >= radius) sum -= from[row + x - radius];
+        }
+      }
+      sums.fill(0);
+      for (let y = 0; y <= radius && y < height; y += 1) for (let x = 0, row = y * width; x < width; x += 1) sums[x] += across[row + x];
+      for (let y = 0; y < height; y += 1) {
+        const row = y * width, add = (y + radius + 1) * width, drop = (y - radius) * width;
+        const adding = y + radius + 1 < height, dropping = y >= radius;
+        for (let x = 0; x < width; x += 1) {
+          result[row + x] = sums[x] * scale;
+          if (adding) sums[x] += across[add + x];
+          if (dropping) sums[x] -= across[drop + x];
+        }
+      }
+      from = result;
+    }
+    return result;
+  }
+
+  // Separable running maximum (dilation) of a non-negative plane.
+  function maxFilter(source, width, height, radius) {
+    const across = new Float32Array(source.length), result = new Float32Array(source.length);
+    for (let y = 0; y < height; y += 1) {
+      const row = y * width;
+      for (let x = 0; x < width; x += 1) {
+        let best = 0;
+        for (let d = Math.max(0, x - radius), end = Math.min(width - 1, x + radius); d <= end; d += 1) best = Math.max(best, source[row + d]);
+        across[row + x] = best;
+      }
+    }
+    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) {
+      let best = 0;
+      for (let d = Math.max(0, y - radius), end = Math.min(height - 1, y + radius); d <= end; d += 1) best = Math.max(best, across[d * width + x]);
+      result[y * width + x] = best;
+    }
+    return result;
+  }
+
+  // Low-pass of `values` over the support only, plus one twicing pass (low += blur of the residual).
+  // `plain` receives the low-pass before twicing (the edge detector wants the wider, untwiced response).
+  function supportLowPass(values, support, mass, width, height, radius, plain = null) {
+    const weighted = new Float32Array(values.length);
+    for (let i = 0; i < values.length; i += 1) if (support[i]) weighted[i] = values[i];
+    const first = boxBlur3(weighted, width, height, radius);
+    for (let i = 0; i < values.length; i += 1) {
+      if (!support[i]) { first[i] = 0; weighted[i] = 0; continue; }
+      first[i] /= mass[i];
+      weighted[i] = values[i] - first[i];
+    }
+    plain?.set(first);
+    const residual = boxBlur3(weighted, width, height, radius);
+    for (let i = 0; i < values.length; i += 1) if (support[i]) first[i] += residual[i] / mass[i];
+    return first;
+  }
+
+  const textureRadius = (side) => clamp(Math.round(side / 600), 2, 4);
+
+  function matchTexture(visible, raw, fill, geometry, width, height, side) {
+    const info = { applied: false, k: [1, 1, 1], needed: [null, null, null], radius: textureRadius(side), protectedShare: 0 };
+    const { reference, painted, referenceAt, paintedAt } = sampleSeam(visible, raw, fill, geometry);
+    if (reference.length < 12 || painted.length < 12) return { patch: null, info };
+    const limit = textureLimits, radius = info.radius;
+    const target = detrendedSigma(reference, referenceAt, width).map((sigma) => Math.max(1, sigma));
+    const current = detrendedSigma(painted, paintedAt, width);
+    // Cheap screen: channels whose painted spread is already within the dead band (or below 1 unit) are left alone.
+    const channels = [0, 1, 2].filter((c) => current[c] > 1 && Math.abs(current[c] / target[c] - 1) >= limit.deadband);
+    if (!channels.length) return { patch: null, info };
+    const support = new Uint8Array(fill.length);
+    let supported = 0;
+    for (let i = 0; i < fill.length; i += 1) if (fill[i] && raw[4 * i + 3] >= 128) { support[i] = 1; supported += 1; }
+    const planes = [0, 1, 2].map(() => new Float32Array(fill.length));
+    for (let i = 0; i < fill.length; i += 1) {
+      if (!support[i]) continue;
+      const lab = rgbLab(raw, 4 * i);
+      planes[0][i] = lab[0]; planes[1][i] = lab[1]; planes[2][i] = lab[2];
+    }
+    const mass = boxBlur3(support.map((on) => on), width, height, radius);
+    const lows = [], wide = new Float32Array(fill.length);
+    for (const c of [0, ...channels.filter((c) => c)]) {
+      lows[c] = supportLowPass(planes[c], support, mass, width, height, radius, c ? null : wide);
+    }
+    // Protection: two detectors on L against the untwiced low-pass, each normalized by its own robust (median-based)
+    // noise level. The plain high-pass catches 1px strokes; the band-pass of a lightly smoothed L catches wider lines
+    // and edges whose per-pixel contrast is close to the grain (isolated spikes average out there, strokes do not).
+    const smallMass = boxBlur3(support.map((on) => on), width, height, 1);
+    const smooth = boxBlur3(planes[0].map((value, i) => support[i] ? value : 0), width, height, 1);
+    const edge = new Float32Array(fill.length), band = new Float32Array(fill.length), sampleBand = [], sampleFine = [];
+    const stride = Math.max(1, Math.floor(supported / 65536));
+    for (let i = 0, n = 0; i < fill.length; i += 1) {
+      if (!support[i]) continue;
+      band[i] = Math.abs(smooth[i] / smallMass[i] - wide[i]);
+      edge[i] = Math.abs(planes[0][i] - wide[i]);
+      if (n++ % stride === 0) { sampleBand.push(band[i]); sampleFine.push(edge[i]); }
+    }
+    const robust = (values) => Math.max(0.2, quantile(Float32Array.from(values).sort(), 0.5) / 0.6745);
+    const fineNoise = robust(sampleFine), bandNoise = robust(sampleBand);
+    let guard = null, edges = 0, guarded = 0;
+    const low = limit.edgeLow, high = limit.edgeHigh;
+    for (let i = 0; i < fill.length; i += 1) {
+      const score = Math.max(edge[i] / fineNoise, band[i] / bandNoise);
+      const t = support[i] ? clamp((score - low) / (high - low), 0, 1) : 0;
+      edge[i] = t * t * (3 - 2 * t);
+      if (t) edges += 1;
+    }
+    if (edges) {
+      guard = boxBlur3(maxFilter(edge, width, height, radius + 1), width, height, 1);
+      for (let i = 0; i < fill.length; i += 1) if (support[i] && guard[i] > 0.5) guarded += 1;
+    }
+    info.protectedShare = guarded / supported;
+    // Solve k per channel so the detrended spread of low + guard·h + k·(1 − guard)·h equals the reference spread.
+    // With u = low + guard·h and v = (1 − guard)·h, σ²(k) = σ²(u) + k·(σ²(u + v) − σ²(u) − σ²(v)) + k²·σ²(v).
+    for (const c of channels) {
+      const u = [], v = [], uv = [];
+      for (const i of paintedAt) {
+        const h = planes[c][i] - lows[c][i], g = guard ? guard[i] : 0;
+        u.push([lows[c][i] + g * h, 0, 0]);
+        v.push([(1 - g) * h, 0, 0]);
+        uv.push([planes[c][i], 0, 0]);
+      }
+      const su = detrendedSigma(u, paintedAt, width)[0] ** 2, sv = detrendedSigma(v, paintedAt, width)[0] ** 2;
+      const suv = detrendedSigma(uv, paintedAt, width)[0] ** 2, goal = target[c] ** 2;
+      if (sv < 1e-6) continue;
+      const b = suv - su - sv, discriminant = b * b - 4 * sv * (su - goal);
+      const needed = discriminant < 0 ? 0 : (-b + Math.sqrt(discriminant)) / (2 * sv);
+      info.needed[c] = needed;
+      let k = 1;
+      if (needed < 1 - limit.deadband) k = Math.max(limit.kMin, needed);
+      else if (needed > 1 + limit.deadband && needed <= limit.kMax) k = needed;
+      info.k[c] = k;
+    }
+    if (info.k.every((k) => k === 1)) return { patch: null, info };
+    info.applied = true;
+    const patch = raw.slice(), { distances } = geometry.toVisible, lab = [0, 0, 0];
+    for (let i = 0; i < fill.length; i += 1) {
+      if (!support[i]) continue;
+      const ease = clamp(Math.sqrt(distances[i]) / limit.feather, 0, 1), protect = guard ? guard[i] : 0;
+      for (let c = 0; c < 3; c += 1) {
+        const k = info.k[c];
+        lab[c] = planes[c][i];
+        if (k === 1) continue;
+        const gain = 1 + (k + (1 - k) * protect - 1) * ease;
+        lab[c] = lows[c][i] + (planes[c][i] - lows[c][i]) * gain;
+      }
+      writeLabFast(patch, 4 * i, lab[0], lab[1], lab[2]);
+    }
+    return { patch, info };
+  }
+
   // Rank alignment candidates: passing the retry check first, then the visible seam.
   const alignmentRank = ({ metrics, retry }) => [retry ? 1 : 0, metrics.deltaE ?? Infinity];
   const betterAlignment = (a, b) => {
@@ -4441,7 +4616,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 
   // D3: global transform → score → (if not settled, or forced) spatial field → score; keep the best candidate.
   // `strong` also evaluates the normal field, so it is never worse than `normal`.
-  function alignTwoStage(box, clean, raw, selection, geometry, { force = false, strength = 'normal' } = {}) {
+  // D5 runs first, on the untouched fill: the color stages below only change means, gains and low frequencies, and
+  // with the grain already at the reference level the global gain no longer has to squash everything (lines included)
+  // against its 0.8 cap. Everything downstream starts from the texture-matched fill instead of `raw`.
+  function alignTwoStage(box, clean, raw, selection, geometry, { force = false, strength = 'normal', texture = true, side } = {}) {
     const now = () => globalThis.performance?.now() ?? Date.now();
     const { width, height } = box;
     const candidate = (patch, stage) => {
@@ -4449,13 +4627,22 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       return { patch, metrics, retry: needsAlignmentRetry(metrics, patch, selection, geometry), stage };
     };
     const settled = ({ metrics, retry }) => !retry && (metrics.deltaE === null || metrics.deltaE <= alignmentLimits.deltaETarget);
+    const textureStarted = now();
+    const matched = texture ? matchTexture(clean, raw, selection, geometry, width, height, side ?? Math.max(width, height)) : null;
+    const textureMs = now() - textureStarted;
+    if (matched?.patch) raw = matched.patch;
     const started = now();
     const patch = raw.slice();
     alignPatch(box, clean, patch, selection, geometry);
-    const stages = { global: null, spatial: null, globalMs: now() - started, spatialMs: null, fieldPasses: 0 };
+    const stages = { texture: matched ? { ...matched.info, ms: textureMs } : null, global: null, spatial: null,
+      globalMs: now() - started, spatialMs: null, fieldPasses: 0 };
     const global = candidate(patch, 'global');
     stages.global = global.metrics;
-    if (!force && settled(global)) return { ...global, stages };
+    // Fills that D5 changed used to fail on contrast at every rung and so always ran the whole ladder below (and then a
+    // second model call). They may now settle early, just under the ΔE target; keep running the whole ladder for them
+    // (best candidate wins) so D5 never costs seam ΔE. That is still cheaper than before: no second call.
+    const exhaustive = Boolean(matched?.patch);
+    if (!force && !exhaustive && settled(global)) return { ...global, stages };
     const fieldStarted = now();
     let best = global, bestSpatial = null, shaped = null;
     for (const level of strength === 'strong' ? ['normal', 'strong'] : ['normal']) {
@@ -4463,7 +4650,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       stages.fieldPasses += 1;
       if (!spatialAlign(clean, local, raw, selection, geometry, width, height, level)) continue;
       let spatial = candidate(local, 'spatial');
-      if (!settled(spatial)) {
+      if (exhaustive || !settled(spatial)) {
         // The global transform above was fitted before the low-frequency error was removed (its gain uses the detrended
         // spread, but the mean shift and trends beyond a quadratic still see that error). Re-order instead:
         // field on the unscaled fill, then the global transform once, then the field again for its residual.
@@ -4573,9 +4760,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       }
       const raw = keyedPatch(box, paintedPixels, selection, key);
       const rawDataUrl = await pixelPng(width, height, combinePatch(visible, raw, selection, width, box));
-      const { patch, metrics, retry } = alignTwoStage(box, clean, raw, selection, geometry);
+      const { patch, metrics, retry, stages } = alignTwoStage(box, clean, raw, selection, geometry,
+        { texture: options.textureMatch !== false, side: Math.max(width, height) });
       const dataUrl = await pixelPng(width, height, combinePatch(visible, patch, selection, width, box));
-      const current = { dataUrl, rawDataUrl, metrics, attempts: attempt, alignmentWarning: retry ? '颜色未对齐' : '' };
+      const current = { dataUrl, rawDataUrl, metrics, attempts: attempt, alignmentWarning: retry ? '颜色未对齐' : '', stages };
       abortIfRequested(signal);
       if (!retry) return current;
       if (!best || (current.metrics.deltaE ?? Infinity) <= (best.metrics.deltaE ?? Infinity)) best = current;
@@ -4639,7 +4827,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 
   // D4: re-run both alignment stages on the saved pre-alignment fill. No model call.
   async function realignLayer(request = {}) {
-    const { original, labelMap, parts, partId, fillMask, rawDataUrl, strength = 'normal' } = request ?? {};
+    // `texture: false` skips the D5 texture stage (diagnostics and comparisons only; the interface never sets it).
+    const { original, labelMap, parts, partId, fillMask, rawDataUrl, strength = 'normal', texture = true } = request ?? {};
     if (!Object.hasOwn(spatialStrengths, strength)) throw new Error('重新对齐强度只能是 normal 或 strong。');
     if (typeof rawDataUrl !== 'string' || !previewRaster.test(rawDataUrl)) throw new Error('缺少对齐前的补画图层，无法重新对齐。');
     if (!fillMask) throw new Error('该图层没有填补区，无需重新对齐。');
@@ -4665,7 +4854,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const { clean, selection: local, geometry } = layerCalibration(source, labels, index, selection, visible, box);
     const raw = cropLayerBytes(saved.pixels, width, box, 4).slice();
     for (let i = 0; i < local.length; i += 1) if (!local[i]) raw.fill(0, 4 * i, 4 * i + 4);
-    const aligned = alignTwoStage(box, clean, raw, local, geometry, { force: true, strength });
+    const aligned = alignTwoStage(box, clean, raw, local, geometry,
+      { force: true, strength, texture: texture !== false, side: Math.max(width, height) });
     return {
       dataUrl: await pixelPng(width, height, combinePatch(visible, aligned.patch, local, width, box)),
       metrics: aligned.metrics,
