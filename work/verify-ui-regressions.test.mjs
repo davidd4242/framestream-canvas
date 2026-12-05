@@ -999,16 +999,35 @@ test('E5 node menu marks OK/NG, canvas menu creates a node, panels open and degr
 
 
 // ---- 图层拆分（三步：蒙版 → 填补区 → 拆分）。真内核 + 本地 mock 的 /generate（分区图）与 /repaint；不调用任何真实模型。 ----
+// 第三轮：蒙版编辑器是画布内编辑模式（#editor-stage + 右侧栏 #editor-panel），图层列表只在双击图层组后的侧栏里。
 const clickIn = (selector) => cdp.eval(`document.querySelector(${JSON.stringify(selector)}).click()`);
-const rowsWith = (status) => cdp.eval(`document.querySelectorAll('#prompt-bar .layer-row[data-status="${status}"]').length`);
+const rowsWith = (status) => cdp.eval(`document.querySelectorAll('#editor-panel .layer-row[data-status="${status}"]').length`);
 const legendPercents = () => cdp.eval("[...document.querySelectorAll('#le-side .le-part')].map((row) => row.querySelector('.le-name').textContent + ':' + row.querySelector('small').textContent)");
-const editorOpen = (label) => cdp.until(`document.getElementById('dialog').open && document.querySelector('.le-step.on')?.textContent.includes('${label}')`, `editor step ${label}`, 15_000);
+const editorOpen = (label) => cdp.until(`!document.getElementById('editor-stage').hidden && document.querySelector('#le-steps .le-step.on')?.textContent.includes('${label}')`, `editor step ${label}`, 15_000);
+const layerViewOpen = () => cdp.until("!document.getElementById('editor-stage').hidden && document.getElementById('editor-panel').dataset.mode==='layers'", 'layer view', 15_000);
+const stageClosed = () => cdp.until("document.getElementById('editor-stage').hidden && document.getElementById('editor-panel').hidden", 'stage closed');
+const boxOf = (selector) => cdp.eval(`(() => { const b=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x:b.left,y:b.top,w:b.width,h:b.height,r:b.right,b:b.bottom}; })()`);
+
+async function doubleClick(x, y) {
+  for (const count of [1, 2]) {
+    await cdp.mouse('mousePressed', x, y, { clickCount: count });
+    await cdp.mouse('mouseReleased', x, y, { clickCount: count });
+  }
+  await sleep(120);
+}
+// 双击图层组节点的卡片主体，进入图层视图
+async function openLayerView() {
+  await selectNode('layers');
+  // 对图层组卡片主体派发 dblclick（CDP 的合成双击会在首次点击重绘后落到画布上）
+  await cdp.eval("document.querySelector('.node.layers .node-card').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))");
+  await layerViewOpen();
+}
 
 // 在蒙版编辑器里选中某个部位，并用画笔在原图的 (fx, fy) 比例位置涂一笔
 async function paintPart(name, fx, fy) {
   await cdp.eval(`[...document.querySelectorAll('#le-side .le-part')].find((row) => row.querySelector('.le-name').textContent==='${name}').click()`);
-  await clickIn('#dialog [data-action="le-tool"][data-value="brush"]');
-  const box = await cdp.eval("(() => { const b=document.querySelector('.le-overlay').getBoundingClientRect(); return {x:b.left,y:b.top,w:b.width,h:b.height}; })()");
+  await clickIn('#es-toolbar [data-action="le-tool"][data-value="brush"]');
+  const box = await boxOf('.le-overlay');
   const at = (dx) => [box.x + box.w * (fx + dx), box.y + box.h * fy];
   await cdp.mouse('mousePressed', ...at(0));
   for (let step = 1; step <= 4; step++) { await cdp.mouse('mouseMoved', ...at(step * 0.02)); await sleep(30); }
@@ -1017,13 +1036,16 @@ async function paintPart(name, fx, fy) {
 }
 
 // 打开立绘 → 图层拆分 → 自定义「后发、身体、脸」3 层 → 提交，停在第 1 步蒙版编辑器
-async function openMaskEditor(tag, [width, height] = [1440, 900]) {
+async function openMaskEditor(tag, [width, height] = [1440, 900], seed = characterSeed) {
   mock.mode = 'ok';
   mock.repaintMode = 'ok';
   await cdp.viewport(width, height);
-  await cdp.open(`${origin}/${tag}/${characterSeed}`);
+  await cdp.open(`${origin}/${tag}/${seed}`);
   assert.ok(await cdp.eval("typeof CanvasRuntime.requestPartMap==='function' && typeof CanvasRuntime.splitByMasks==='function' && typeof CanvasGraph.setPartLabel==='function'"), '内核已提供三步流程接口');
+  await cdp.until("document.querySelector('.node.ref')", 'ref node');
+  await sleep(250);
   await selectNode('ref');
+  await cdp.until("document.querySelector('.node.ref .toolbar [data-action=\"layer-split\"]')", 'ref toolbar');
   await clickIn('.node.ref .toolbar [data-action="layer-split"]');
   await cdp.until("document.querySelector('#prompt-bar [data-split=\"instruction\"]')", 'split panel');
   assert.equal(await cdp.eval("document.querySelector('.node.ref .split-pending')?.textContent"), '待拆分图片');
@@ -1039,8 +1061,9 @@ async function openMaskEditor(tag, [width, height] = [1440, 900]) {
   assert.equal(mock.repaints, before.repaints, '蒙版步骤没有 /repaint');
 }
 
-test('M1 三步流程：蒙版 → 改分区 → 填补区勾一层不补 → 拆分 → 刷新仍在 → 返回修改只重跑受影响层 → 拖出并撤销', { skip, timeout: 120_000 }, async () => {
+test('M1 三步流程：蒙版 → 改分区 → 填补区勾一层不补 → 确认 → 拆分 → 刷新仍在 → 返回修改只重跑受影响层 → 拖出并撤销', { skip, timeout: 120_000 }, async () => {
   await openMaskEditor('m1');
+  assert.equal(await cdp.eval("document.querySelector('dialog[open]')"), null, '编辑器不再是对话框');
   assert.equal(await cdp.eval("document.querySelectorAll('#le-side .le-part').length"), 4, '3 个部位 + 未认领');
   const percents = await legendPercents();
   assert.ok(percents.slice(0, 3).every((item) => parseFloat(item.split(':')[1]) > 3), `每个部位都有像素：${percents}`);
@@ -1049,69 +1072,78 @@ test('M1 三步流程：蒙版 → 改分区 → 填补区勾一层不补 → �
   const painted = await legendPercents();
   assert.ok(parseFloat(painted.find((item) => item.startsWith('后发')).split(':')[1]) > parseFloat(percents.find((item) => item.startsWith('后发')).split(':')[1]), '涂抹后「后发」占比变大');
   // 新增并撤销一个部位
-  await clickIn('#dialog [data-action="le-add-part"]');
+  await clickIn('#editor-panel [data-action="le-add-part"]');
   await cdp.until("document.querySelectorAll('#le-side .le-part').length===5", 'added part');
-  await clickIn('#dialog [data-action="le-undo"]');
+  await clickIn('#es-toolbar [data-action="le-undo"]');
   await cdp.until("document.querySelectorAll('#le-side .le-part').length===4", 'editor undo');
   assert.deepEqual(await legendPercents(), painted, '撤销新增部位不影响涂抹结果');
 
-  await clickIn('#dialog [data-action="le-next"]');
+  await clickIn('#editor-panel [data-action="le-next"]');
   await editorOpen('填补区');
   assert.match(await cdp.eval("document.querySelector('.le-summary').textContent"), /需补画 2 层 · 预计调用 2 次/);
-  assert.equal(await cdp.eval("document.querySelectorAll('#dialog input[data-le-nofill]:checked').length"), 1, '最上层的脸没有可补的区域，默认不补画');
+  assert.equal(await cdp.eval("document.querySelectorAll('#editor-panel input[data-le-nofill]:checked').length"), 1, '最上层的脸没有可补的区域，默认不补画');
   // 勾掉「身体」：只剩「后发」需要补画
   await cdp.eval("[...document.querySelectorAll('#le-side .le-part')].find((row) => row.querySelector('.le-name').textContent==='身体').querySelector('input').click()");
   await cdp.until("/需补画 1 层/.test(document.querySelector('.le-summary')?.textContent)", 'no-fill checkbox');
   await cdp.eval("[...document.querySelectorAll('#le-side .le-part')].find((row) => row.querySelector('.le-name').textContent==='身体').querySelector('input').click()");
   await cdp.until("/需补画 2 层/.test(document.querySelector('.le-summary')?.textContent)", 'no-fill unchecked again');
-  await clickIn('#dialog [data-action="le-confirm"]');
-  await cdp.until("document.querySelectorAll('#prompt-bar .layer-row[data-status=\"ready\"]').length===4", 'all four layers ready', 40_000);
+  // 第 3 步：确认页只汇总，不发请求；点「开始拆分」才跑
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('拆分');
+  assert.equal(mock.repaints, 0, '确认页不发 /repaint');
+  assert.match(await cdp.eval("document.querySelector('.le-summary').textContent"), /预计调用 2 次/);
+  await clickIn('#editor-panel [data-action="le-confirm"]');
+  await layerViewOpen();
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'all four layers ready', 40_000);
   assert.equal(mock.repaints, 2, '/repaint 次数 = 需补画的层数');
   assert.equal(mock.partMaps, 1, '/generate 只在蒙版步骤调用 1 次');
-  const names = await cdp.eval("[...document.querySelectorAll('#prompt-bar .layer-name')].map((item) => item.textContent)");
+  const names = await cdp.eval("[...document.querySelectorAll('#editor-panel .layer-name')].map((item) => item.textContent)");
   assert.deepEqual(names, ['脸', '身体', '后发', '其他'], '其他层在最底层，列表由上到下');
-  assert.ok(await cdp.eval("document.querySelectorAll('#prompt-bar .layer-delta').length") >= 1, '补画层显示对齐指标');
+  assert.ok(await cdp.eval("document.querySelectorAll('#editor-panel .layer-delta').length") >= 1, '补画层显示对齐指标');
   assert.equal(await cdp.eval("document.querySelector('.node.layers .layer-badge').textContent"), '4 层');
   assert.match(await cdp.eval("document.querySelector('.node.layers .node-foot span').textContent"), /全部完成/);
 
   // 微调滑条：本地运算，可撤销
-  await clickIn('#prompt-bar .layer-row:nth-child(3) [data-action="layer-select"]');
-  await cdp.until("document.querySelector('#prompt-bar input[data-adjust=\"brightness\"]')", 'adjust sliders');
-  await cdp.eval("{const s=document.querySelector('#prompt-bar input[data-adjust=\"brightness\"]'); s.value='25'; s.dispatchEvent(new Event('change',{bubbles:true}));}");
+  await clickIn('#editor-panel .layer-row:nth-child(3) [data-action="layer-select"]');
+  await cdp.until("document.querySelector('#editor-panel input[data-adjust=\"brightness\"]')", 'adjust sliders');
+  await cdp.eval("{const s=document.querySelector('#editor-panel input[data-adjust=\"brightness\"]'); s.value='25'; s.dispatchEvent(new Event('change',{bubbles:true}));}");
   await sleep(600);
   assert.doesNotMatch(await toast(), /失败|无效|Cannot|undefined/);
   await cdp.key('z', 'KeyZ', 90, 4);
   await sleep(120);
 
-  // 刷新后蒙版与图层仍在
+  // 刷新后蒙版与图层仍在；图层列表只在双击放大后出现
   await sleep(400);
   await cdp.reload();
   await cdp.until("document.querySelector('.node.layers')", 'group after reload');
+  assert.equal(await cdp.eval("document.getElementById('editor-stage').hidden"), true, '刷新后回到画布');
   await selectNode('layers');
-  await cdp.until("document.querySelectorAll('#prompt-bar .layer-row[data-status=\"ready\"]').length===4", 'layers after reload');
-  await clickIn('#prompt-bar [data-action="layer-edit-mask"]');
+  assert.equal(await cdp.eval("document.querySelectorAll('#prompt-bar .layer-row').length"), 0, '单击图层组不再在画布底部弹出图层面板');
+  assert.equal(await cdp.eval("document.getElementById('prompt-bar').hidden"), true);
+  await openLayerView();
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'layers after reload');
+  await clickIn('#editor-panel [data-action="layer-edit-mask"]');
   await editorOpen('蒙版');
   assert.deepEqual(await legendPercents(), painted, '刷新后蒙版（labelMap）还在，占比与刷新前一致');
 
   // 返回修改蒙版：只改「后发」，只重跑「后发」（1 次 /repaint），「身体」不重跑
   const repaintsBefore = mock.repaints;
   await paintPart('后发', 0.04, 0.2);
-  await clickIn('#dialog [data-action="le-next"]');
+  await clickIn('#editor-panel [data-action="le-next"]');
   await editorOpen('填补区');
-  await clickIn('#dialog [data-action="le-confirm"]');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('拆分');
+  await clickIn('#editor-panel [data-action="le-confirm"]');
+  await layerViewOpen();
   for (let attempt = 0; attempt < 100 && mock.repaints === repaintsBefore; attempt++) await sleep(100);
-  await cdp.until("document.querySelectorAll('#prompt-bar .layer-row[data-status=\"ready\"]').length===4 && !document.querySelector('#prompt-bar [data-action=\"cancel-run\"]')", 'rerun done', 40_000);
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4 && !document.querySelector('#editor-panel [data-action=\"cancel-run\"]')", 'rerun done', 40_000);
   await sleep(200);
   assert.equal(mock.repaints - repaintsBefore, 1, '只重跑受影响的一层');
 
-  // 单层拖出为参考节点，Cmd+Z 撤销
+  // 单层「拖出为画布节点」，Cmd+Z 撤销（图层视图里 ⌘Z 作用于图层组的步骤）
   const refs = await cdp.eval("document.querySelectorAll('.node.ref').length");
-  const grip = await cdp.eval("(() => { const box=document.querySelector('#prompt-bar .layer-row .layer-grip').getBoundingClientRect(); return {x:Math.round(box.left+box.width/2),y:Math.round(box.top+box.height/2)}; })()");
-  const blank = await cdp.eval(`(() => { for (let x = 1380; x > 700; x -= 60) for (let y = 120; y < 800; y += 50) { const hit=document.elementFromPoint(x,y); if (hit && document.getElementById('canvas').contains(hit) && !hit.closest('.node,[data-action]')) return {x,y}; } return null; })()`);
-  assert.ok(blank, 'an empty canvas point exists');
-  await cdp.mouse('mousePressed', grip.x, grip.y);
-  for (let step = 1; step <= 5; step++) { await cdp.mouse('mouseMoved', grip.x + (blank.x - grip.x) * step / 5, grip.y + (blank.y - grip.y) * step / 5); await sleep(30); }
-  await cdp.mouse('mouseReleased', blank.x, blank.y);
+  await clickIn('#editor-panel .layer-row:nth-child(2) [data-action="layer-select"]');
+  await clickIn('#editor-panel [data-action="layer-extract"]');
   await cdp.until(`document.querySelectorAll('.node.ref').length===${refs + 1}`, 'extracted reference node');
   await cdp.key('z', 'KeyZ', 90, 4);
   await sleep(150);
@@ -1121,24 +1153,30 @@ test('M1 三步流程：蒙版 → 改分区 → 填补区勾一层不补 → �
 
 test('M2 拆分中点取消：后续层停止，在途 /repaint 被中止；单层重试', { skip, timeout: 90_000 }, async () => {
   await openMaskEditor('m2');
-  await clickIn('#dialog [data-action="le-next"]');
+  await clickIn('#editor-panel [data-action="le-next"]');
   await editorOpen('填补区');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('拆分');
   mock.repaintMode = 'hang';
   const before = mock.repaints;
-  await clickIn('#dialog [data-action="le-confirm"]');
-  await cdp.until("document.querySelector('#prompt-bar [data-action=\"cancel-run\"]') && document.querySelectorAll('.layer-row').length", 'cancel button');
+  await clickIn('#editor-panel [data-action="le-confirm"]');
+  await layerViewOpen();
+  await cdp.until("document.querySelector('#editor-panel [data-action=\"cancel-run\"]') && document.querySelectorAll('.layer-row').length", 'cancel button');
   await sleep(300);
   assert.equal(mock.openRepaint.size, 1, '第一个补画请求在途');
-  await clickIn('#prompt-bar [data-action="cancel-run"]');
-  await cdp.until("document.querySelectorAll('#prompt-bar .layer-row[data-status=\"error\"]').length===3", 'cancelled layers');
+  await clickIn('#editor-panel [data-action="cancel-run"]');
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"error\"]').length===3", 'cancelled layers');
   await sleep(300);
   assert.equal(mock.openRepaint.size, 0, '在途请求已中止');
   assert.equal(mock.repaints - before, 1, '后面的层没有再发请求');
   assert.equal(await rowsWith('ready'), 1, '只有免费的「其他」层完成，后面的层都停止');
-  assert.match(await cdp.eval("document.querySelector('#prompt-bar .layer-row[data-status=\"error\"]').textContent"), /已取消/);
+  assert.match(await cdp.eval("document.querySelector('#editor-panel .layer-row[data-status=\"error\"]').textContent"), /已取消/);
   mock.repaintMode = 'ok';
-  await clickIn('#prompt-bar .layer-row:nth-child(3) .layer-retry');
-  await cdp.until("document.querySelectorAll('#prompt-bar .layer-row[data-status=\"ready\"]').length===2", 'single layer retry', 30_000);
+  // 单层重试：选中该层，点翻修卡片的「重新生成此层」
+  await clickIn('#editor-panel .layer-row:nth-child(3) [data-action="layer-select"]');
+  await cdp.until("document.querySelector('#editor-panel .layer-card [data-action=\"layer-retry\"]')", 'layer card');
+  await clickIn('#editor-panel .layer-card [data-action="layer-retry"]');
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===2", 'single layer retry', 30_000);
   assert.equal(await rowsWith('error'), 2, '其余层不受影响');
   assert.equal(mock.repaints - before, 2, '单层重试只多一次 /repaint');
   assert.deepEqual(cdp.errors, []);
@@ -1208,11 +1246,11 @@ test('M4 自定义清单自动切自定义、小地图不遮挡、引线标注�
     assert.equal(miniOverlap, false, '打开拆分面板时小地图不得与面板重叠');
 
     // 不点「自定义」胶囊，直接编辑说明框：应自动切到自定义，层数自动同步，提交时用自定义清单
-    assert.equal(await cdp.eval("document.querySelector('#prompt-bar [data-action=\"split-preset\"][data-value=\"portrait\"]').getAttribute('aria-current')"), 'true');
+    assert.equal(await cdp.eval("document.querySelector('#prompt-bar [data-action=\"split-preset\"][data-value=\"portrait\"]').getAttribute('aria-pressed')"), 'true');
     const customList = '翅膀、后发、身体、衣服、手臂、脸、眼睛、嘴、前发、角、配饰';
     await cdp.eval(`{const t=document.querySelector('#prompt-bar [data-split="instruction"]'); t.value=${JSON.stringify(customList)}; t.dispatchEvent(new Event('input',{bubbles:true}));}`);
     await sleep(60);
-    assert.equal(await cdp.eval("document.querySelector('#prompt-bar [data-action=\"split-preset\"][data-value=\"custom\"]').getAttribute('aria-current')"), 'true', '改说明框后自动切到自定义');
+    assert.equal(await cdp.eval("document.querySelector('#prompt-bar [data-action=\"split-preset\"][data-value=\"custom\"]').getAttribute('aria-pressed')"), 'true', '改说明框后自动切到自定义');
     assert.equal(await cdp.eval("document.querySelector('#prompt-bar [data-split=\"count\"]').value"), '11', '层数自动同步为清单项数');
 
     const beforePart = mock.partMaps;
@@ -1251,17 +1289,17 @@ test('M4 自定义清单自动切自定义、小地图不遮挡、引线标注�
     assert.equal(await cdp.eval(`document.querySelector('#le-side .le-part[data-value="${hoverState.targetIndex}"]').getAttribute('aria-current')`), 'true', '点标签等同选中图例');
 
     // 放大识别脸部按钮：点按钮先弹出确认不发请求，点确认才调用 1 次 R.requestFacePartMap
-    assert.ok(await cdp.eval("Boolean(document.querySelector('#dialog [data-action=\"le-face\"]'))"), '存在放大识别脸部按钮');
-    await clickIn('#dialog [data-action="le-face"]');
-    await cdp.until("document.querySelector('#dialog .le-face-confirm')", 'face refine confirm');
+    assert.ok(await cdp.eval("Boolean(document.querySelector('#editor-panel [data-action=\"le-face\"]'))"), '存在放大识别脸部按钮');
+    await clickIn('#editor-panel [data-action="le-face"]');
+    await cdp.until("document.querySelector('#editor-panel .le-face-confirm')", 'face refine confirm');
     assert.equal(mock.facePartMaps, beforeFace, '确认前不发送脸部放大请求');
-    await clickIn('#dialog [data-action="le-face-confirm"]');
-    await cdp.until(`!document.querySelector('#dialog .le-face-confirm') && !document.querySelector('#dialog [data-action="le-face"]')?.disabled`, 'face refine done', 15_000);
+    await clickIn('#editor-panel [data-action="le-face-confirm"]');
+    await cdp.until(`!document.querySelector('#editor-panel .le-face-confirm') && !document.querySelector('#editor-panel [data-action="le-face"]')?.disabled`, 'face refine done', 15_000);
     assert.equal(mock.facePartMaps - beforeFace, 1, '确认后恰好调用 1 次脸部放大识别');
-    assert.equal(await cdp.eval("document.querySelector('#dialog [data-action=\"le-undo\"]').disabled"), false, '脸部识别结果可撤销');
+    assert.equal(await cdp.eval("document.querySelector('#es-toolbar [data-action=\"le-undo\"]').disabled"), false, '脸部识别结果可撤销');
 
     // 第 2 步填补区：同样带引线标注不重叠，且小部件默认免补画
-    await clickIn('#dialog [data-action="le-next"]');
+    await clickIn('#editor-panel [data-action="le-next"]');
     await editorOpen('填补区');
     await sleep(120);
     await assertCalloutsReadable('M4-填补区');
@@ -1278,56 +1316,472 @@ test('M4 自定义清单自动切自定义、小地图不遮挡、引线标注�
   }
 });
 
-// 截图（仅在设置 LAYER_SHOTS=1 时运行）：work/layer-split-shots/，1440×900 与 375×812
-test('M3 截图：蒙版编辑器、填补区编辑器、图层面板（含真实恶魔女孩立绘引线标注）', { skip: skip || (process.env.LAYER_SHOTS ? false : '设置 LAYER_SHOTS=1 才截图'), timeout: 180_000 }, async () => {
-  const { mkdirSync, writeFileSync } = await import('node:fs');
-  const folder = resolve(work, 'layer-split-shots');
-  mkdirSync(folder, { recursive: true });
-  const shot = async (name) => {
-    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(resolve(folder, name), Buffer.from(data, 'base64'));
+// ================= 第三轮：相机滚轮、编辑模式、魔棒、快捷键、侧栏停靠、图层视图、统一风格 =================
+const wheelState = () => cdp.eval(`(() => { const out = {}; for (const slot of document.querySelectorAll('#popover .wheel-slot')) { const sel = slot.querySelector('.wheel-item[aria-selected="true"]'); out[slot.dataset.key] = sel ? sel.dataset.value : null; } return out; })()`);
+const cameraPill = () => cdp.eval("document.querySelector('#prompt-bar [data-action=\"camera-menu\"] span').textContent");
+async function wheelOn(selector, deltaY) {
+  const box = await boxOf(selector);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x + box.w / 2, y: box.y + box.h / 2, deltaX: 0, deltaY });
+  await sleep(350);
+}
+
+test('N1 相机控制是 4 列滚轮选择器：滚轮每格一项、「不指定」取消、点击/拖动/键盘、整个弹层只算一个撤销步骤、无横向滚动条', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/n1/${boardSeed}`);
+  await selectNode('gen');
+  assert.equal(await cameraPill(), '摄影机控制');
+  await clickIn('#prompt-bar [data-action="camera-menu"]');
+  await cdp.until("document.querySelectorAll('#popover .wheel').length===4", 'four wheels');
+  assert.deepEqual(await wheelState(), { body: '', lens: '', focal: '', aperture: '' }, '初始全部「不指定」');
+  const layout = await cdp.eval(`(() => {
+    const pop = document.getElementById('popover');
+    const wheel = pop.querySelector('.wheel');
+    const style = getComputedStyle(wheel);
+    const first = pop.querySelector('.wheel-item');
+    return { overflowY: style.overflowY, snap: style.scrollSnapType, h: wheel.clientHeight, item: first.getBoundingClientRect().height, firstText: first.textContent,
+      popX: pop.scrollWidth > pop.clientWidth, wheelX: [...pop.querySelectorAll('.wheel')].some((w) => w.scrollWidth > w.clientWidth), titles: [...pop.querySelectorAll('.wheel-title')].map((e) => e.textContent), bar: style.scrollbarWidth };
+  })()`);
+  assert.equal(layout.overflowY, 'auto');
+  assert.match(layout.snap, /y mandatory/);
+  assert.equal(layout.h, 160, '可见 5 行 × 32px');
+  assert.equal(layout.item, 32);
+  assert.equal(layout.firstText, '不指定');
+  assert.deepEqual(layout.titles, ['机身', '镜头', '焦段', '光圈']);
+  assert.equal(layout.popX || layout.wheelX, false, '没有横向滚动条');
+  assert.equal(layout.bar, 'none', '滚轮隐藏滚动条');
+
+  // 鼠标滚轮每格一项：机身滚一格 = ARRI Alexa 35，立刻写入摄影机胶囊
+  await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', 100);
+  assert.equal((await wheelState()).body, 'ARRI Alexa 35');
+  assert.match(await cameraPill(), /ARRI/);
+  // 焦段：点击某一项滚到中间并选中
+  await cdp.eval("document.querySelector('#popover .wheel-slot[data-key=\"focal\"] .wheel-item[data-value=\"50mm\"]').click()");
+  await sleep(500);
+  assert.equal((await wheelState()).focal, '50mm');
+  // 鼠标拖动列：向上拖约两格
+  const aperture = await boxOf('#popover .wheel-slot[data-key="aperture"] .wheel');
+  const from = { x: aperture.x + aperture.w / 2, y: aperture.y + aperture.h / 2 + 30 };
+  await cdp.mouse('mousePressed', from.x, from.y);
+  for (let i = 1; i <= 6; i++) { await cdp.mouse('mouseMoved', from.x, from.y - i * 11); await sleep(20); }
+  await cdp.mouse('mouseReleased', from.x, from.y - 66);
+  await sleep(500);
+  assert.notEqual((await wheelState()).aperture, '', '拖动后光圈选中了某一项');
+  // 键盘：焦点在镜头列，↓ 换一项，← 换到机身列
+  await cdp.eval("document.querySelector('#popover .wheel-slot[data-key=\"lens\"] .wheel').focus()");
+  await cdp.key('ArrowDown', 'ArrowDown', 40);
+  await sleep(450);
+  assert.equal((await wheelState()).lens, 'Cooke S4');
+  await cdp.key('ArrowLeft', 'ArrowLeft', 37);
+  assert.equal(await cdp.eval("document.activeElement.closest('.wheel-slot')?.dataset.key"), 'body');
+  // 「不指定」= 取消：机身滚回第一项
+  await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', -100);
+  assert.equal((await wheelState()).body, '', '滚回「不指定」清除机身');
+  assert.doesNotMatch(await cameraPill(), /ARRI/);
+  // 清除全部
+  await clickIn('#popover [data-action="camera-clear-all"]');
+  await sleep(500);
+  assert.deepEqual(await wheelState(), { body: '', lens: '', focal: '', aperture: '' });
+  assert.equal(await cameraPill(), '摄影机控制');
+  // 再选一次，Esc 关闭；整个弹层会话只算一个撤销步骤
+  await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', 100);
+  await wheelOn('#popover .wheel-slot[data-key="lens"] .wheel', 100);
+  await wheelOn('#popover .wheel-slot[data-key="focal"] .wheel', 100);
+  assert.match(await cameraPill(), /ARRI/);
+  await cdp.key('Escape', 'Escape', 27);
+  assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true, 'Esc 关闭弹层');
+  await cdp.key('z', 'KeyZ', 90, 4);
+  await sleep(150);
+  assert.equal(await cameraPill(), '摄影机控制', '一次 ⌘Z 撤销弹层里的全部相机改动');
+  // 点外部关闭
+  await selectNode('gen');
+  await clickIn('#prompt-bar [data-action="camera-menu"]');
+  await cdp.until("!document.getElementById('popover').hidden", 'reopen');
+  await cdp.mouse('mousePressed', 700, 150);
+  await cdp.mouse('mouseReleased', 700, 150);
+  assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true, '点外部关闭');
+  // 375 宽度同样没有横向滚动条
+  await cdp.viewport(375, 812);
+  await cdp.open(`${origin}/n1b/${boardSeed}`);
+  await selectNode('gen');
+  await clickIn('#prompt-bar [data-action="camera-menu"]');
+  await cdp.until("document.querySelectorAll('#popover .wheel').length===4", 'wheels at 375');
+  assert.equal(await cdp.eval("(() => { const pop = document.getElementById('popover'); const box = pop.getBoundingClientRect(); return pop.scrollWidth <= pop.clientWidth && box.left >= 0 && box.right <= innerWidth; })()"), true, '375 下弹层不横向溢出');
+  await cdp.viewport(1440, 900);
+  assert.deepEqual(cdp.errors, []);
+});
+
+// ---- 编辑模式：几何、Esc、快捷键 ----
+const toolPressed = () => cdp.eval("document.querySelector('#es-toolbar [data-action=\"le-tool\"][aria-pressed=\"true\"]')?.dataset.value");
+const currentPart = () => cdp.eval("document.querySelector('#le-side .le-part[aria-current=\"true\"] .le-name')?.textContent");
+const selInfo = () => cdp.eval("document.querySelector('[data-sel-info]')?.textContent || ''");
+const selCount = async () => { const m = /选区 ([\d,]+) 像素/.exec(await selInfo()); return m ? Number(m[1].replace(/,/g, '')) : 0; };
+async function clickImage(fx, fy, modifiers = 0) {
+  const box = await boxOf('.le-overlay');
+  const x = box.x + box.w * fx, y = box.y + box.h * fy;
+  await cdp.mouse('mouseMoved', x, y);
+  await cdp.mouse('mousePressed', x, y, { modifiers });
+  await cdp.mouse('mouseReleased', x, y, { modifiers });
+  await sleep(160);
+}
+
+test('N2 编辑模式替代居中对话框：舞台占满画布、右侧栏三档停靠、无横向滚动条、Esc 与未保存提示', { skip, timeout: 90_000 }, async () => {
+  await openMaskEditor('n2');
+  assert.equal(await cdp.eval("Boolean(document.querySelector('dialog[open]')) || Boolean(document.querySelector('dialog.layer-edit'))"), false, '没有居中对话框');
+  const geometry = async (label, expectPanel) => {
+    const g = await cdp.eval(`(() => {
+      const r = (s) => { const b = document.querySelector(s).getBoundingClientRect(); return {l:b.left,t:b.top,r:b.right,b:b.bottom,w:b.width,h:b.height}; };
+      const panel = document.getElementById('editor-panel');
+      return { stage: r('#editor-stage'), panel: r('#editor-panel'), vw: innerWidth, vh: innerHeight, docX: document.documentElement.scrollWidth > innerWidth,
+        panelX: panel.scrollWidth > panel.clientWidth, sideX: document.getElementById('le-side').scrollWidth > document.getElementById('le-side').clientWidth,
+        bar: getComputedStyle(document.getElementById('le-side')).scrollbarWidth, agentHidden: getComputedStyle(document.getElementById('agent-panel')).display,
+        dockHidden: getComputedStyle(document.querySelector('.dock')).display };
+    })()`);
+    assert.equal(g.docX || g.panelX || g.sideX, false, `${label}: 没有横向滚动条`);
+    assert.equal(g.bar, 'none', `${label}: 侧栏隐藏滚动条`);
+    assert.equal(g.dockHidden, 'none', `${label}: 编辑模式收起 dock`);
+    if (expectPanel==='side') {
+      assert.ok(Math.abs(g.stage.r - g.panel.l) <= 1, `${label}: 舞台右缘贴着侧栏左缘（${g.stage.r} vs ${g.panel.l}）`);
+      assert.ok(g.panel.w >= 330 && g.panel.w <= 361, `${label}: 侧栏宽 ${g.panel.w}`);
+      assert.ok(Math.abs(g.panel.r - g.vw) <= 1);
+    } else {
+      assert.ok(g.panel.t >= g.stage.b - 1, `${label}: 舞台上移，不被底部抽屉遮挡（舞台底 ${g.stage.b}，抽屉顶 ${g.panel.t}）`);
+      assert.ok(g.panel.h > g.vh * 0.3 && g.panel.h < g.vh * 0.6, `${label}: 抽屉高度 ${g.panel.h}`);
+      assert.ok(Math.abs(g.panel.b - g.vh) <= 1 && g.panel.w >= g.vw - 1);
+    }
+    assert.ok(g.stage.h > 150, `${label}: 舞台仍有可用高度 ${g.stage.h}`);
+    return g;
   };
-  for (const size of [[1440, 900], [375, 812]]) {
-    const [width] = size;
-    await openMaskEditor(`m3-${width}`, size);
-    await sleep(300);
-    await shot(`mask-editor-${width}.png`);
-    await clickIn('#dialog [data-action="le-next"]');
-    await editorOpen('填补区');
-    await sleep(300);
-    await shot(`fill-editor-${width}.png`);
-    await clickIn('#dialog [data-action="le-confirm"]');
-    await cdp.until("document.querySelectorAll('#prompt-bar .layer-row[data-status=\"ready\"]').length===4", 'ready', 40_000);
-    await sleep(700);
-    await shot(`layer-panel-${width}.png`);
-  }
-  // 使用真实 1344×1776 恶魔女孩立绘 + 伪分区图，在 1440 与 375 截取蒙版和填补区引线标注
+  const wide = await geometry('1440', 'side');
+  assert.equal(wide.panel.w, 360, '宽屏侧栏宽 = --agent-w');
+  assert.equal(wide.agentHidden, 'none', 'Agent 面板临时收起');
+  await cdp.viewport(768, 1024);
+  await sleep(250);
+  await geometry('768', 'side');
+  await cdp.viewport(375, 812);
+  await sleep(250);
+  await geometry('375', 'sheet');
+  // 375 下标签与图例在画面内、工具条不溢出
+  assert.equal(await cdp.eval("(() => { const t = document.getElementById('es-toolbar').getBoundingClientRect(); return t.left >= 0 && t.right <= innerWidth; })()"), true, '375 工具条不溢出');
+  await cdp.viewport(1440, 900);
+  await sleep(250);
+
+  // 工具条与悬停提示
+  const tips = await cdp.eval("[...document.querySelectorAll('#es-toolbar [data-action=\"le-tool\"]')].map((b) => b.title)");
+  assert.deepEqual(tips, ['选块 (V)', '魔棒 (W)', '画笔 (B)', '橡皮 (E)']);
+  assert.equal(await cdp.eval("document.querySelector('#es-toolbar [data-action=\"le-undo\"]').title"), '撤销（⌘Z）');
+  // ? 打开快捷键弹层，再按一次收起
+  await cdp.key('?', 'Slash', 191, 8);
+  await cdp.until("!document.getElementById('es-help').hidden", 'shortcut help');
+  const help = await cdp.eval("document.getElementById('es-help').textContent");
+  for (const word of ['魔棒', '橡皮', 'Alt + 点击', '⌘/Ctrl + D', '反选', 'Tab', 'Esc']) assert.ok(help.includes(word), `快捷键弹层包含「${word}」`);
+  await cdp.key('?', 'Slash', 191, 8);
+  assert.equal(await cdp.eval("document.getElementById('es-help').hidden"), true);
+
+  // 没有改动：Esc 直接退出（图层组保留 stage），回到画布
+  await cdp.key('Escape', 'Escape', 27);
+  await stageClosed();
+  assert.equal(await cdp.eval("document.querySelector('.node.layers')!==null"), true);
+  // 通过工具条「编辑蒙版」再次进入；做一笔 → Esc 先问一次，Esc 再关提示，放弃改动则恢复
+  await selectNode('layers');
+  await clickIn('.node.layers .toolbar [data-action="layer-edit-mask"]');
+  await editorOpen('蒙版');
+  const before = await legendPercents();
+  await paintPart('后发', 0.04, 0.05);
+  assert.notDeepEqual(await legendPercents(), before);
+  await cdp.key('Escape', 'Escape', 27);
+  await cdp.until("document.querySelector('#editor-panel .le-exit-ask')", 'unsaved prompt');
+  await cdp.key('Escape', 'Escape', 27);
+  assert.equal(await cdp.eval("Boolean(document.querySelector('#editor-panel .le-exit-ask'))"), false, '再按 Esc 只关掉提示');
+  assert.equal(await cdp.eval("document.getElementById('editor-stage').hidden"), false, '仍在编辑');
+  await cdp.key('Escape', 'Escape', 27);
+  await clickIn('#editor-panel [data-action="le-exit-discard"]');
+  await stageClosed();
+  await clickIn('.node.layers .toolbar [data-action="layer-edit-mask"]');
+  await editorOpen('蒙版');
+  assert.deepEqual(await legendPercents(), before, '放弃改动后蒙版恢复');
+  await paintPart('后发', 0.04, 0.05);
+  await cdp.key('Escape', 'Escape', 27);
+  await clickIn('#editor-panel [data-action="le-exit-save"]');
+  await stageClosed();
+  await clickIn('.node.layers .toolbar [data-action="layer-edit-mask"]');
+  await editorOpen('蒙版');
+  assert.notDeepEqual(await legendPercents(), before, '保存并退出后改动还在');
+  assert.deepEqual(cdp.errors, []);
+});
+
+async function twinSeed() {
+  // 白底 + 左右两个同色红方块（互不相连），用来区分连续 / 不连续魔棒
+  const pixels = Buffer.alloc(charW * charH * 4, 255);
+  const square = (x0, y0, size, rgb) => { for (let y = y0; y < y0 + size; y++) for (let x = x0; x < x0 + size; x++) pixels.set([...rgb, 255], (y * charW + x) * 4); };
+  square(20, 20, 40, [220, 30, 30]);
+  square(190, 20, 40, [220, 30, 30]);
+  square(100, 200, 40, [30, 60, 220]);
+  return seedHash({ title: '双块', fields: { subject: '双块' }, references: [{ name: '双块', dataUrl: `data:image/png;base64,${encodePng(charW, charH, pixels).toString('base64')}` }] });
+}
+
+test('N3 魔棒（容差、连续、加减交、归入部位、撤销）与全部快捷键', { skip, timeout: 120_000 }, async () => {
+  await openMaskEditor('n3', [1440, 900], await twinSeed());
+  assert.equal(await toolPressed(), 'segment');
+  // 工具快捷键
+  await cdp.key('w', 'KeyW', 87);
+  assert.equal(await toolPressed(), 'wand');
+  await cdp.key('b', 'KeyB', 66);
+  assert.equal(await toolPressed(), 'brush');
+  await cdp.key('x', 'KeyX', 88);
+  assert.equal(await toolPressed(), 'erase', 'X 互换画笔 / 橡皮');
+  await cdp.key('x', 'KeyX', 88);
+  assert.equal(await toolPressed(), 'brush');
+  await cdp.key('e', 'KeyE', 69);
+  assert.equal(await toolPressed(), 'erase');
+  await cdp.key('v', 'KeyV', 86);
+  assert.equal(await toolPressed(), 'segment');
+  // [ ] 调笔刷
+  await cdp.key('b', 'KeyB', 66);
+  const radius0 = Number(await cdp.eval("document.querySelector('[data-le=\"radius\"]').value"));
+  await cdp.key(']', 'BracketRight', 221);
+  assert.equal(Number(await cdp.eval("document.querySelector('[data-le=\"radius\"]').value")), radius0 + 3);
+  await cdp.key('[', 'BracketLeft', 219);
+  await cdp.key('[', 'BracketLeft', 219);
+  assert.equal(Number(await cdp.eval("document.querySelector('[data-le=\"radius\"]').value")), radius0 - 3);
+  // 数字键切换部位（列表由上到下：脸、身体、后发）
+  await cdp.key('2', 'Digit2', 50);
+  assert.equal(await currentPart(), '身体');
+  await cdp.key('3', 'Digit3', 51);
+  assert.equal(await currentPart(), '后发');
+  await cdp.key('1', 'Digit1', 49);
+  assert.equal(await currentPart(), '脸');
+
+  // 魔棒：点左侧红块（连续）= 40×40
+  await cdp.key('w', 'KeyW', 87);
+  assert.equal(await cdp.eval("document.querySelector('[data-le=\"tol\"]').value"), '32', '默认容差 32');
+  await clickImage(40 / charW, 40 / charH);
+  assert.equal(await selCount(), 1600, '连续：只选相连的左红块');
+  assert.ok(await cdp.eval("document.getElementById('le-ants').getContext('2d').getImageData(0,0,document.getElementById('le-ants').width,document.getElementById('le-ants').height).data.some((v, i) => i % 4 === 3 && v > 0)"), '蚂蚁线画在叠加画布上');
+  // Shift 加：右红块 → 3200；Alt 减：左红块 → 1600
+  await clickImage(210 / charW, 40 / charH, 8);
+  assert.equal(await selCount(), 3200, 'Shift 加入选区');
+  await clickImage(40 / charW, 40 / charH, 1);
+  assert.equal(await selCount(), 1600, 'Alt 从选区减去');
+  // Shift+Alt 交集：与右块相交 = 不变；与左块相交 = 空
+  await clickImage(210 / charW, 40 / charH, 9);
+  assert.equal(await selCount(), 1600, 'Shift+Alt 交集（相同块）');
+  await clickImage(40 / charW, 40 / charH, 9);
+  assert.equal(await selCount(), 0, 'Shift+Alt 交集（不同块）= 空选区');
+  // 不连续：取消勾选「连续」，点一个红块会选中两块
+  await cdp.eval("document.querySelector('[data-le=\"contiguous\"]').click()");
+  await clickImage(40 / charW, 40 / charH);
+  assert.equal(await selCount(), 3200, '不连续：整图相似色（两个红块）');
+  await cdp.eval("document.querySelector('[data-le=\"contiguous\"]').click()");
+  // 容差：0 只选完全相同颜色，100 选满整张图
+  await cdp.eval("{const s=document.querySelector('[data-le=\"tol\"]'); s.value='0'; s.dispatchEvent(new Event('input',{bubbles:true}));}");
+  await clickImage(40 / charW, 40 / charH);
+  assert.equal(await selCount(), 1600, '容差 0：只选完全相同颜色的相连块');
+  await cdp.eval("{const s=document.querySelector('[data-le=\"tol\"]'); s.value='100'; s.dispatchEvent(new Event('input',{bubbles:true}));}");
+  await clickImage(40 / charW, 40 / charH);
+  assert.ok(await selCount() > 3200, `容差 100：选中范围明显变大（${await selCount()}）`);
+  await cdp.eval("{const s=document.querySelector('[data-le=\"tol\"]'); s.value='32'; s.dispatchEvent(new Event('input',{bubbles:true}));}");
+  // 反选 / 取消选择：⌘⇧I、⌘D
+  await clickImage(40 / charW, 40 / charH);
+  assert.equal(await selCount(), 1600);
+  await cdp.key('i', 'KeyI', 73, 12);
+  assert.equal(await selCount(), charW * charH - 1600, '⌘⇧I 反选');
+  await cdp.key('d', 'KeyD', 68, 4);
+  assert.equal(await selInfo(), '当前没有选区', '⌘D 取消选区');
+  // 归入当前部位：魔棒选区 → 部位占比变大，且可撤销
+  await cdp.key('1', 'Digit1', 49);
+  await clickImage(210 / charW, 40 / charH);
+  const beforeParts = await legendPercents();
+  await clickIn('[data-action="le-commit-sel"]');
+  await sleep(150);
+  assert.notDeepEqual(await legendPercents(), beforeParts, '选区归入部位后占比变化');
+  await cdp.key('z', 'KeyZ', 90, 4);
+  await sleep(150);
+  assert.deepEqual(await legendPercents(), beforeParts, '⌘Z 撤销归入');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('N4 图层视图：真实双击进入、底部无图层面板、眼睛显隐、选层出翻修卡、重新对齐按内核能力出现、提取与撤销；统一风格不变量', { skip, timeout: 120_000 }, async () => {
+  await openMaskEditor('n4');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('填补区');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('拆分');
+  await clickIn('#editor-panel [data-action="le-confirm"]');
+  await layerViewOpen();
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'ready', 40_000);
+  await cdp.key('Escape', 'Escape', 27);
+  await stageClosed();
+  // 真实双击图层组进入图层视图；不得在空白处多出画布节点
+  const nodesBefore = await cdp.eval("document.querySelectorAll('.node').length");
+  const card = await boxOf('.node.layers .node-card');
+  await doubleClick(card.x + card.w / 2, card.y + card.h / 2);
+  await layerViewOpen();
+  assert.equal(await cdp.eval("document.querySelectorAll('.node').length"), nodesBefore, '双击没有新建节点');
+  assert.equal(await cdp.eval("document.querySelectorAll('#prompt-bar .layer-row').length"), 0, '底部没有图层面板');
+  // 眼睛显隐
+  const eye = '#editor-panel .layer-row:nth-child(2) [data-action="layer-eye"]';
+  assert.equal(await cdp.eval(`document.querySelector('${eye}').getAttribute('aria-pressed')`), 'true');
+  await clickIn(eye);
+  assert.equal(await cdp.eval(`document.querySelector('${eye}').getAttribute('aria-pressed')`), 'false');
+  await clickIn(eye);
+  // 选层 → 翻修卡
+  await clickIn('#editor-panel .layer-row:nth-child(3) [data-action="layer-select"]');
+  await cdp.until("document.querySelector('#editor-panel .layer-card')", 'layer card');
+  const hasRealign = await cdp.eval("typeof CanvasRuntime.realignLayer==='function'");
+  assert.equal(await cdp.eval("Boolean(document.querySelector('#editor-panel [data-action=\"layer-realign\"]'))"), hasRealign, '重新对齐按钮与内核能力一致');
+  for (const action of ['layer-retry', 'layer-extract']) assert.ok(await cdp.eval(`Boolean(document.querySelector('#editor-panel [data-action="${action}"]'))`), action);
+  assert.equal(await cdp.eval("document.documentElement.scrollWidth > innerWidth || document.getElementById('editor-panel').scrollWidth > document.getElementById('editor-panel').clientWidth"), false, '无横向滚动条');
+  await cdp.key('Escape', 'Escape', 27);
+  await stageClosed();
+  // 统一风格：状态色只在 :root 定义一次，滚动区隐藏滚动条
+  const css = await cdp.eval("[...document.styleSheets].flatMap((s) => [...s.cssRules]).map((r) => r.cssText).join('\\n')");
+  const outsideRoot = css.split('\n').filter((rule) => !rule.startsWith(':root')).join('\n');
+  for (const hex of ['#c0392b', '#e5484d', '#2f9e44']) assert.equal(outsideRoot.toLowerCase().includes(hex), false, `状态色 ${hex} 不得在 :root 之外硬编码`);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('N6 真集成：自动重新对齐走真内核 R.realignLayer，0 次模型调用，指标更新，⌘Z 可撤销', { skip, timeout: 120_000 }, async () => {
+  await openMaskEditor('n6');
+  assert.equal(await cdp.eval("typeof CanvasRuntime.realignLayer"), 'function', '内核提供 realignLayer');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('填补区');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('拆分');
+  await clickIn('#editor-panel [data-action="le-confirm"]');
+  await layerViewOpen();
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'ready', 40_000);
+  // 「后发」是有填补区的层（自上而下第 3 行），有 rawDataUrl
+  await clickIn('#editor-panel .layer-row:nth-child(3) [data-action="layer-select"]');
+  await cdp.until("document.querySelector('#editor-panel [data-action=\"layer-realign\"]')", 'realign button');
+  const calls = { partMaps: mock.partMaps, repaints: mock.repaints };
+  const deltaBefore = await cdp.eval("document.querySelector('#editor-panel .layer-row:nth-child(3) .layer-delta')?.textContent || ''");
+  const imageBefore = await cdp.eval("document.querySelector('#editor-panel .layer-row:nth-child(3) .layer-thumb img')?.src.length || 0");
+  await clickIn('#editor-panel [data-action="layer-realign"]');
+  await cdp.until("/已重新对齐/.test(document.getElementById('toast').textContent)", 'realigned toast', 20_000);
+  assert.match(await toast(), /0 次模型调用/);
+  const deltaAfter = await cdp.eval("document.querySelector('#editor-panel .layer-row:nth-child(3) .layer-delta')?.textContent || ''");
+  const value = Number(/ΔE\s*([\d.]+)/.exec(deltaAfter)?.[1]);
+  assert.ok(Number.isFinite(value), `重新对齐后该层有有限的 ΔE：${deltaAfter}（之前 ${deltaBefore}）`);
+  assert.equal(mock.partMaps, calls.partMaps, '/generate 请求数不变');
+  assert.equal(mock.repaints, calls.repaints, '/repaint 请求数不变');
+  await sleep(300);
+  const imageAfter = await cdp.eval("document.querySelector('#editor-panel .layer-row:nth-child(3) .layer-thumb img')?.src.length || 0");
+  await cdp.key('z', 'KeyZ', 90, 4);
+  await sleep(250);
+  assert.equal(await cdp.eval("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length"), 4, '撤销后各层仍完成');
+  assert.equal(mock.repaints, calls.repaints);
+  assert.ok(imageBefore > 0 && imageAfter > 0);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('N7 大图魔棒性能：1344×1776 点选到选区描边出现 < 800ms', { skip, timeout: 90_000 }, async () => {
+  mock.mode = 'ok';
+  mock.repaintMode = 'ok';
   mock.partMapMode = 'demon';
   try {
-    for (const size of [[1440, 900], [375, 812]]) {
-      const [width, height] = size;
-      await cdp.viewport(width, height);
-      await cdp.open(`${origin}/m3-callouts-${width}/${characterSeed}`);
-      await loadDemonNode();
-      await clickIn('.node.ref.selected .toolbar [data-action="layer-split"]');
-      await cdp.until("document.querySelector('#prompt-bar [data-split=\"instruction\"]')", 'split panel');
-      const customList = '翅膀、后发、身体、衣服、手臂、脸、眼睛、嘴、前发、角、配饰';
-      await cdp.eval(`{const t=document.querySelector('#prompt-bar [data-split="instruction"]'); t.value=${JSON.stringify(customList)}; t.dispatchEvent(new Event('input',{bubbles:true}));}`);
-      await sleep(80);
-      await clickIn('#prompt-bar [data-action="split-submit"]');
-      await editorOpen('蒙版');
-      await sleep(350);
-      await assertCalloutsReadable(`callouts-mask-${width}`);
-      await shot(`mask-editor-callouts-${width}.png`);
-      await clickIn('#dialog [data-action="le-next"]');
-      await editorOpen('填补区');
-      await sleep(350);
-      await assertCalloutsReadable(`callouts-fill-${width}`);
-      await shot(`fill-editor-callouts-${width}.png`);
-    }
+    await cdp.viewport(1440, 900);
+    await cdp.open(`${origin}/n7/${characterSeed}`);
+    await loadDemonNode();
+    await clickIn('.node.ref.selected .toolbar [data-action="layer-split"]');
+    await cdp.until("document.querySelector('#prompt-bar [data-split=\"instruction\"]')", 'split panel');
+    await clickIn('#prompt-bar [data-action="split-submit"]');
+    await editorOpen('蒙版');
+    await sleep(500);
+    await cdp.key('w', 'KeyW', 87);
+    const box = await boxOf('.le-overlay');
+    const x = box.x + box.w * 0.5, y = box.y + box.h * 0.35;
+    await cdp.mouse('mouseMoved', x, y);
+    const started = Date.now();
+    await cdp.mouse('mousePressed', x, y);
+    await cdp.mouse('mouseReleased', x, y);
+    await cdp.until("(() => { const c = document.getElementById('le-ants'); return /\\d/.test(document.querySelector('[data-sel-info]')?.textContent || '') && c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v, i) => i % 4 === 3 && v > 0); })()", 'wand selection outline', 5_000);
+    const elapsed = Date.now() - started;
+    console.log(`N7 wand 1344x1776 elapsed ${elapsed}ms`);
+    assert.ok(elapsed < 800, `魔棒到描边 ${elapsed}ms`);
+    assert.deepEqual(cdp.errors, []);
   } finally {
     mock.partMapMode = 'default';
   }
+});
+
+test('N8 评审修正：四个工具图标各不相同、相机四列等宽单一高亮带、编辑时画布节点层隐藏、手机工具条单行/部位在上/toast 不压工具条', { skip, timeout: 90_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/n8/${boardSeed}`);
+  await selectNode('gen');
+  await clickIn('#prompt-bar [data-action="camera-menu"]');
+  await cdp.until("document.querySelectorAll('#popover .wheel').length===4", 'wheels');
+  const cam = await cdp.eval(`(() => { const w = [...document.querySelectorAll('#popover .wheel-slot')].map((e) => Math.round(e.getBoundingClientRect().width));
+    const pop = document.getElementById('popover').getBoundingClientRect();
+    const bands = getComputedStyle(document.querySelector('#popover .wheel-row'), '::before');
+    const slotBorders = [...document.querySelectorAll('#popover .wheel-slot, #popover .wheel')].some((e) => parseFloat(getComputedStyle(e).borderLeftWidth) > 0 || getComputedStyle(e, '::before').content !== 'none');
+    const bandBox = { left: parseFloat(bands.left), right: parseFloat(bands.right), h: parseFloat(bands.height) };
+    return { w, pop: pop.width, slotBorders, bandH: bandBox.h, truncated: [...document.querySelectorAll('#popover .wheel-item')].some((e) => getComputedStyle(e).textOverflow === 'ellipsis') }; })()`);
+  assert.equal(new Set(cam.w).size, 1, `四列等宽：${cam.w}`);
+  assert.ok(cam.pop >= 470 && cam.pop <= 500, `弹层约 480px：${cam.pop}`);
+  assert.equal(cam.slotBorders, false, '各列没有自己的描边或高亮');
+  assert.equal(cam.bandH, 32, '整个选择器只有一条 32px 高亮带');
+  assert.equal(cam.truncated, false, '文字不用省略号截断');
+  await cdp.key('Escape', 'Escape', 27);
+
+  for (const [w, h] of [[1440, 900], [375, 812]]) {
+    await openMaskEditor(`n8-${w}`, [1440, 900]);
+    await cdp.viewport(w, h);
+    await sleep(350);
+    const icons = await cdp.eval("[...document.querySelectorAll('#es-toolbar .es-tool')].map((b) => b.querySelector('path').getAttribute('d'))");
+    assert.equal(icons.length, 4);
+    assert.equal(new Set(icons).size, 4, '四个工具图标各不相同');
+    assert.equal(await cdp.eval("document.querySelector('#es-toolbar [data-value=\"wand\"]').getAttribute('aria-label')"), '魔棒 (W)');
+    assert.equal(await cdp.eval("getComputedStyle(document.getElementById('stage')).visibility"), 'hidden', '编辑时画布节点层隐藏');
+    const g = await cdp.eval(`(() => { const t = document.getElementById('es-toolbar'); const r = t.getBoundingClientRect(); const kids = [...t.children].map((c) => { const b = c.getBoundingClientRect(); return b.top + b.height / 2; });
+      const body = document.getElementById('le-side'); const part = body.querySelector('.le-legend').getBoundingClientRect(); const opts = body.querySelector('.ep-sec').getBoundingClientRect();
+      return { h: r.height, singleRow: Math.max(...kids) - Math.min(...kids) < 6, partsFirst: part.top < opts.top || innerWidth > 720 }; })()`);
+    assert.equal(g.singleRow, true, `${w}: 工具条单行`);
+    assert.equal(g.partsFirst, true, `${w}: 手机上部位列表在工具选项上方`);
+  }
+  // 375：完成拆分后的 toast 位置在工具条之下，选中层后翻修卡滚入可见
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('填补区');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('拆分');
+  await clickIn('#editor-panel [data-action="le-confirm"]');
+  await layerViewOpen();
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'ready', 40_000);
+  const toastTop = await cdp.eval("parseFloat(getComputedStyle(document.getElementById('toast')).top)");
+  const barBottom = await cdp.eval("document.getElementById('es-toolbar').getBoundingClientRect().bottom");
+  assert.ok(toastTop >= barBottom - 1, `toast(${toastTop}) 在工具条(${barBottom})之下`);
+  await clickIn('#editor-panel .layer-row:nth-child(3) [data-action="layer-select"]');
+  await cdp.until("document.querySelector('#editor-panel .layer-card')", 'card');
+  await sleep(300);
+  const vis = await cdp.eval("(() => { const c = document.querySelector('#editor-panel .layer-card').getBoundingClientRect(); const p = document.getElementById('le-side').getBoundingClientRect(); return c.top < p.bottom - 20 && c.bottom > p.top; })()");
+  assert.equal(vis, true, '选中层后翻修卡自动滚入可见');
   await cdp.viewport(1440, 900);
   assert.deepEqual(cdp.errors, []);
+});
+
+test('N5 第三轮截图：编辑模式 / 图层视图 / 相机滚轮（1440、768、375）', { skip: skip || (process.env.ROUND3_SHOTS ? false : '设置 ROUND3_SHOTS=1 才截图'), timeout: 180_000 }, async () => {
+  const { writeFileSync } = await import('node:fs');
+  const shot = async (name) => {
+    await sleep(400);
+    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(new URL(`./shots-round3/${name}.png`, import.meta.url), Buffer.from(data, 'base64'));
+  };
+  for (const [w, h] of [[1440, 900], [768, 1024], [375, 812]]) {
+    await openMaskEditor(`shot${w}`, [w, h]);
+    await shot(`edit-${w}`);
+    await clickIn('#editor-panel [data-action="le-next"]');
+    await editorOpen('填补区');
+    await clickIn('#editor-panel [data-action="le-next"]');
+    await editorOpen('拆分');
+    await clickIn('#editor-panel [data-action="le-confirm"]');
+    await layerViewOpen();
+    await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'ready', 40_000);
+    await clickIn('#editor-panel .layer-row:nth-child(2) [data-action="layer-select"]');
+    await shot(`layers-${w}`);
+    await cdp.open(`${origin}/camshot${w}/${boardSeed}`);
+    await selectNode('gen');
+    await clickIn('#prompt-bar [data-action="camera-menu"]');
+    await cdp.until("document.querySelectorAll('#popover .wheel').length===4", 'wheels');
+    await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', 100);
+    await shot(`camera-${w}`);
+  }
 });

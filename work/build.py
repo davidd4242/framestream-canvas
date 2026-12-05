@@ -44,7 +44,7 @@ replacements = {
     "STYLES": read("styles.css", args.ui_dir),
     "DEMO": json.dumps(demo, ensure_ascii=False).replace("<", "\\u003c"),
     "GRAPH": read("graph.js"),
-    "RUNTIME": "\n".join(read(name) for name in ("runtime.js", "media.js", "psd.js", "repaint.js")),
+    "RUNTIME": "\n".join(read(name) for name in ("runtime.js", "media.js", "psd.js", "repaint.js", "selection.js")),
     "UI": read("ui.js", args.ui_dir),
 }
 for label, contents in replacements.items():

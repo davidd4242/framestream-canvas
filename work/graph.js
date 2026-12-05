@@ -140,6 +140,9 @@
     const metrics = ['deltaE', 'lightness', 'contrast', 'edgeWidthRatio'];
     if (isRecord(layer.metrics) && metrics.every((key) => layer.metrics[key] === null || Number.isFinite(layer.metrics[key]))) {
       result.metrics = Object.fromEntries(metrics.map((key) => [key, layer.metrics[key]]));
+      // Wide-band ΔE is diagnostic only; older saves do not have it.
+      const band = layer.metrics.deltaEBand;
+      if (band === null || Number.isFinite(band)) result.metrics.deltaEBand = band;
     }
     if (layer.attempts === 1 || layer.attempts === 2) result.attempts = layer.attempts;
     if (typeof layer.alignmentWarning === 'string') result.alignmentWarning = layer.alignmentWarning;

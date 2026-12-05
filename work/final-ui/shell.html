@@ -95,6 +95,31 @@
       </div>
     </form>
   </aside>
+
+  <section class="editor-stage" id="editor-stage" aria-label="编辑舞台" hidden>
+    <div class="le-board" id="le-board">
+      <div class="es-view" id="es-view">
+        <div class="le-stage" id="le-stage">
+          <img data-le-source alt="" draggable="false">
+          <canvas class="es-comp" id="es-comp" hidden></canvas>
+          <canvas class="le-overlay" id="le-overlay" aria-label="在原图上标注部位"></canvas>
+        </div>
+      </div>
+      <canvas class="le-ants" id="le-ants" aria-hidden="true"></canvas>
+      <div class="le-rail left" id="le-rail-left"></div>
+      <div class="le-rail right" id="le-rail-right"></div>
+      <svg class="le-leaders" id="le-leaders" aria-hidden="true"></svg>
+      <span class="es-brush" id="es-brush" hidden></span>
+    </div>
+    <div class="es-toolbar glass" id="es-toolbar" role="toolbar" aria-label="编辑工具"></div>
+    <div class="es-help glass" id="es-help" role="dialog" aria-label="快捷键" hidden></div>
+  </section>
+
+  <aside class="editor-panel" id="editor-panel" aria-label="编辑侧栏" hidden>
+    <header class="ep-head" id="ep-head"></header>
+    <div class="ep-body" id="le-side"></div>
+    <footer class="ep-foot" id="le-foot"></footer>
+  </aside>
 </div>
 
 <div id="popover" class="glass" hidden></div>

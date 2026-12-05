@@ -1623,10 +1623,12 @@
 
   const seamBand = 24;
   const seamFeather = 4;
+  // The visible-seam metric looks only this far into the fill; wider bands mostly measure the picture's own gradients.
+  const seamNarrow = seamFeather + 2;
   const matteRadius = 8;
   const alignmentLimits = Object.freeze({ deltaETarget: 3, deltaEWarning: 5, lightness: 5, contrastMin: 0.8,
     contrastMax: 1.25, edgeWidthMin: 0.75, edgeWidthMax: 1.33 });
-  const noLayerMetrics = () => ({ deltaE: null, lightness: null, contrast: null, edgeWidthRatio: null });
+  const noLayerMetrics = () => ({ deltaE: null, deltaEBand: null, lightness: null, contrast: null, edgeWidthRatio: null });
   const matteDirections = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, -1], [-1, 1], [1, -1]];
   const keyColors = ['#00ff00', '#ff00ff', '#00ffff', '#ff0000', '#0000ff', '#ffff00'].map(rgbHex);
   const srgbLinear = Float64Array.from({ length: 256 }, (_, i) => {
@@ -1651,6 +1653,29 @@
     pixels[offset] = gamma(3.2404542 * x - 1.5371385 * yy - 0.4985314 * z);
     pixels[offset + 1] = gamma(-0.9692660 * x + 1.8760108 * yy + 0.0415560 * z);
     pixels[offset + 2] = gamma(0.0556434 * x - 0.2040259 * yy + 1.0572252 * z);
+  }
+
+  // writeLab with a tabulated sRGB encode (max error < 0.001 of a level) for the per-pixel spatial pass.
+  const srgbEncodeSteps = 16384;
+  const srgbEncode = Float64Array.from({ length: srgbEncodeSteps + 1 }, (_, i) => {
+    const value = i / srgbEncodeSteps;
+    return 255 * (value <= 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055);
+  });
+  function encodeLinear(value) {
+    if (!(value > 0)) return 0;
+    if (value >= 1) return 255;
+    const position = value * srgbEncodeSteps, index = position | 0;
+    return srgbEncode[index] + (srgbEncode[index + 1] - srgbEncode[index]) * (position - index);
+  }
+  function writeLabFast(pixels, offset, l, a, b) {
+    const y = (clamp(l, 0, 100) + 16) / 116;
+    const fx = y + a / 500, fz = y - b / 200;
+    const x = 0.95047 * (fx > 6 / 29 ? fx * fx * fx : (116 * fx - 16) / (24389 / 27));
+    const yy = y > 6 / 29 ? y * y * y : (116 * y - 16) / (24389 / 27);
+    const z = 1.08883 * (fz > 6 / 29 ? fz * fz * fz : (116 * fz - 16) / (24389 / 27));
+    pixels[offset] = encodeLinear(3.2404542 * x - 1.5371385 * yy - 0.4985314 * z);
+    pixels[offset + 1] = encodeLinear(-0.9692660 * x + 1.8760108 * yy + 0.0415560 * z);
+    pixels[offset + 2] = encodeLinear(0.0556434 * x - 0.2040259 * yy + 1.0572252 * z);
   }
 
   function deltaE2000([l1, a1, b1], [l2, a2, b2]) {
@@ -1985,39 +2010,51 @@
     return { clean, selection, geometry };
   }
 
+  // `paired` covers the whole 24px band (band statistics and deltaEBand); `seam` only the narrow ring
+  // next to the visible pixels, where a color step is what the eye reads as a seam (deltaE).
   function sampleSeam(visible, patch, fill, { toVisible, toFill }) {
-    const reference = [], painted = [], paired = [];
-    let referenceCount = 0, paintedCount = 0;
-    const bandSquared = seamBand ** 2;
+    const reference = [], painted = [], paired = [], seam = [];
+    let referenceCount = 0, paintedCount = 0, seamCount = 0;
+    const bandSquared = seamBand ** 2, narrowSquared = seamNarrow ** 2;
     for (let i = 0; i < fill.length; i += 1) {
       if (!fill[i] && toFill[i] <= bandSquared && visible[4 * i + 3] >= 128) referenceCount += 1;
-      if (fill[i] && toVisible.distances[i] <= bandSquared && patch[4 * i + 3] >= 128) paintedCount += 1;
+      if (fill[i] && toVisible.distances[i] <= bandSquared && patch[4 * i + 3] >= 128) {
+        paintedCount += 1;
+        if (toVisible.distances[i] <= narrowSquared) seamCount += 1;
+      }
     }
     const refStep = Math.max(1, Math.ceil(referenceCount / 8192));
     const patchStep = Math.max(1, Math.ceil(paintedCount / 8192));
-    let r = 0, p = 0;
+    const seamStep = Math.max(1, Math.ceil(seamCount / 8192));
+    let r = 0, p = 0, n = 0;
     for (let i = 0; i < fill.length; i += 1) {
       const off = 4 * i;
       if (!fill[i] && toFill[i] <= bandSquared && visible[off + 3] >= 128 && r++ % refStep === 0) {
         reference.push(rgbLab(visible, off));
       }
-      if (fill[i] && toVisible.distances[i] <= bandSquared && patch[off + 3] >= 128 && p++ % patchStep === 0) {
-        const lab = rgbLab(patch, off);
+      if (!fill[i] || toVisible.distances[i] > bandSquared || patch[off + 3] < 128) continue;
+      const inBand = p++ % patchStep === 0;
+      const inSeam = toVisible.distances[i] <= narrowSquared && n++ % seamStep === 0;
+      if (!inBand && !inSeam) continue;
+      const lab = rgbLab(patch, off), near = rgbLab(visible, 4 * toVisible.nearest[i]);
+      if (inBand) {
         painted.push(lab);
-        const near = toVisible.nearest[i];
-        paired.push([rgbLab(visible, 4 * near), lab]);
+        paired.push([near, lab]);
       }
+      if (inSeam) seam.push([near, lab]);
     }
-    return { reference, painted, paired };
+    return { reference, painted, paired, seam };
   }
 
+  const medianDeltaE = (pairs) => quantile(pairs.map(([a, b]) => deltaE2000(a, b)).sort((a, b) => a - b), 0.5);
+
   function scoreLayer(visible, patch, fill, geometry, width, height) {
-    const { reference, painted, paired } = sampleSeam(visible, patch, fill, geometry);
+    const { reference, painted, paired, seam } = sampleSeam(visible, patch, fill, geometry);
     const metrics = noLayerMetrics();
     if (paired.length && reference.length) {
       const clean = bandStats(reference), edited = bandStats(painted);
-      const differences = paired.map(([a, b]) => deltaE2000(a, b)).sort((a, b) => a - b);
-      metrics.deltaE = quantile(differences, 0.5);
+      metrics.deltaE = seam.length ? medianDeltaE(seam) : null;
+      metrics.deltaEBand = medianDeltaE(paired);
       metrics.lightness = edited.mean[0] - clean.mean[0];
       metrics.contrast = Math.max(1, edited.sigma[0]) / Math.max(1, clean.sigma[0]);
     }
@@ -2037,11 +2074,13 @@
       || (edgeWidthRatio !== null && (edgeWidthRatio < limit.edgeWidthMin || edgeWidthRatio > limit.edgeWidthMax));
   }
 
-  function alignPatch(original, visible, patch, fill, geometry) {
+  // `shape` covers edge width, the 1px gap and the alpha feather; `color` the global color transform.
+  function alignPatch(original, visible, patch, fill, geometry, { color = true, shape = true } = {}) {
     const { width, height } = original;
-    const { reference, painted } = sampleSeam(visible, patch, fill, geometry);
-    const shiftColor = reference.length && painted.length ? seamColorTransform(reference, painted) : null;
-    matchEdgeWidth(patch, width, height, fill, geometry.visibleWidth);
+    const { reference, painted } = color ? sampleSeam(visible, patch, fill, geometry) : {};
+    const shiftColor = color && reference.length && painted.length ? seamColorTransform(reference, painted) : null;
+    if (!shape && !shiftColor) return;
+    if (shape) matchEdgeWidth(patch, width, height, fill, geometry.visibleWidth);
     let paintedDistance;
     for (let i = 0; i < fill.length; i += 1) {
       const o = i * 4;
@@ -2050,7 +2089,7 @@
       const weight = clamp((seamFeather - distance) / (seamFeather - 1), 0, 1);
       const near = 4 * geometry.toVisible.nearest[i];
       if (!patch[o + 3]) {
-        if (distance !== 1) continue;
+        if (!shape || distance !== 1) continue;
         paintedDistance ??= maskDistances(width, height, (n) => Boolean(patch[4 * n + 3]), true);
         if (paintedDistance.distances[i] > seamFeather ** 2) continue;
         const from = 4 * paintedDistance.nearest[i];
@@ -2064,8 +2103,278 @@
         }
         writeLab(patch, o, lab);
       }
-      if (weight) patch[o + 3] += weight * (visible[near + 3] - patch[o + 3]);
+      if (weight && shape) patch[o + 3] += weight * (visible[near + 3] - patch[o + 3]);
     }
+  }
+
+  // D1: a residual, position-dependent color correction after the global transform. The correction measured on the
+  // seam is spread into the fill as a harmonic (Laplace) field on a coarse grid, so only low frequencies change.
+  const spatialStrengths = Object.freeze({
+    normal: { lightness: 30, chroma: 35, ring: 2, radius: 1 },
+    strong: { lightness: 45, chroma: 52.5, ring: 4, radius: 2 },
+  });
+  const fieldSide = 256;
+
+  function marginalMedian(samples) {
+    if (!samples.length) return null;
+    return [0, 1, 2].map((c) => {
+      const values = samples.map((lab) => lab[c]).sort((a, b) => a - b);
+      const middle = values.length >> 1;
+      return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+    });
+  }
+
+  function relaxField(state, values, width, height, iterations) {
+    const omega = 1.7;
+    for (let pass = 0; pass < iterations; pass += 1) {
+      for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) {
+        const i = y * width + x;
+        if (state[i] !== 1) continue;
+        let count = 0, l = 0, a = 0, b = 0;
+        for (let k = 0; k < 4; k += 1) {
+          const j = k === 0 ? (x > 0 ? i - 1 : -1) : k === 1 ? (x + 1 < width ? i + 1 : -1)
+            : k === 2 ? (y > 0 ? i - width : -1) : (y + 1 < height ? i + width : -1);
+          if (j < 0 || !state[j]) continue;
+          count += 1;
+          l += values[3 * j];
+          a += values[3 * j + 1];
+          b += values[3 * j + 2];
+        }
+        if (!count) continue;
+        values[3 * i] += omega * (l / count - values[3 * i]);
+        values[3 * i + 1] += omega * (a / count - values[3 * i + 1]);
+        values[3 * i + 2] += omega * (b / count - values[3 * i + 2]);
+      }
+    }
+  }
+
+  // Cells: 0 outside the fill (Neumann), 1 free, 2 fixed seam value. Coarse solutions seed the finer level.
+  function solveHarmonic(state, values, width, height) {
+    if (Math.max(width, height) <= 12) {
+      const mean = [0, 0, 0];
+      let fixed = 0;
+      for (let i = 0; i < state.length; i += 1) {
+        if (state[i] !== 2) continue;
+        fixed += 1;
+        for (let c = 0; c < 3; c += 1) mean[c] += values[3 * i + c];
+      }
+      for (let i = 0; i < state.length; i += 1) {
+        if (state[i] === 1) for (let c = 0; c < 3; c += 1) values[3 * i + c] = fixed ? mean[c] / fixed : 0;
+      }
+      relaxField(state, values, width, height, 200);
+      return;
+    }
+    const cw = Math.ceil(width / 2), ch = Math.ceil(height / 2);
+    const coarseState = new Uint8Array(cw * ch), coarse = new Float32Array(cw * ch * 3), weight = new Uint16Array(cw * ch);
+    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) {
+      const i = y * width + x, j = (y >> 1) * cw + (x >> 1);
+      if (state[i] === 2) {
+        coarseState[j] = 2;
+        weight[j] += 1;
+        for (let c = 0; c < 3; c += 1) coarse[3 * j + c] += values[3 * i + c];
+      } else if (state[i] && !coarseState[j]) coarseState[j] = 1;
+    }
+    for (let j = 0; j < weight.length; j += 1) if (weight[j]) for (let c = 0; c < 3; c += 1) coarse[3 * j + c] /= weight[j];
+    solveHarmonic(coarseState, coarse, cw, ch);
+    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) {
+      const i = y * width + x, j = (y >> 1) * cw + (x >> 1);
+      if (state[i] === 1) for (let c = 0; c < 3; c += 1) values[3 * i + c] = coarse[3 * j + c];
+    }
+    relaxField(state, values, width, height, 40);
+  }
+
+  // Fill regions without any seam sample (islands) keep a zero correction.
+  function clearUnanchored(state, values, width, height) {
+    const seen = new Uint8Array(state.length), stack = [];
+    for (let start = 0; start < state.length; start += 1) {
+      if (!state[start] || seen[start]) continue;
+      const members = [];
+      let anchored = false;
+      seen[start] = 1;
+      stack.push(start);
+      while (stack.length) {
+        const i = stack.pop(), x = i % width;
+        members.push(i);
+        anchored ||= state[i] === 2;
+        for (const j of [x > 0 ? i - 1 : -1, x + 1 < width ? i + 1 : -1, i - width, i + width]) {
+          if (j >= 0 && j < state.length && state[j] && !seen[j]) {
+            seen[j] = 1;
+            stack.push(j);
+          }
+        }
+      }
+      if (!anchored) for (const i of members) values.fill(0, 3 * i, 3 * i + 3);
+    }
+  }
+
+  function spatialAlign(visible, patch, raw, fill, geometry, width, height, strength = 'normal') {
+    const limit = spatialStrengths[strength] ?? spatialStrengths.normal;
+    const { distances, nearest } = geometry.toVisible;
+    const ringSquared = limit.ring ** 2, radius = limit.radius;
+    const scale = Math.max(1, Math.ceil(Math.max(width, height) / fieldSide));
+    const gw = Math.ceil(width / scale), gh = Math.ceil(height / scale);
+    const state = new Uint8Array(gw * gh), field = new Float32Array(gw * gh * 3), counts = new Uint32Array(gw * gh);
+    const cache = (pixels) => {
+      const labs = new Map();
+      return (i) => {
+        let lab = labs.get(i);
+        if (!lab) labs.set(i, lab = rgbLab(pixels, 4 * i));
+        return lab;
+      };
+    };
+    const visibleLab = cache(visible), patchLab = cache(patch), rawLab = cache(raw);
+    const around = (center, accept, lab) => {
+      const x = center % width, y = (center - x) / width, samples = [];
+      for (let dy = -radius; dy <= radius; dy += 1) for (let dx = -radius; dx <= radius; dx += 1) {
+        const a = x + dx, b = y + dy;
+        if (a < 0 || b < 0 || a >= width || b >= height) continue;
+        const j = b * width + a;
+        if (accept(j)) samples.push(lab(j));
+      }
+      return marginalMedian(samples);
+    };
+    const isVisible = (j) => !fill[j] && visible[4 * j + 3] >= 128;
+    let used = 0, mismatched = 0;
+    for (let i = 0; i < fill.length; i += 1) {
+      if (!fill[i]) continue;
+      const x = i % width, y = (i - x) / width, cell = Math.floor(y / scale) * gw + Math.floor(x / scale);
+      if (!state[cell]) state[cell] = 1;
+      if (patch[4 * i + 3] < 128 || distances[i] > ringSquared || nearest[i] < 0) continue;
+      const target = around(nearest[i], isVisible, visibleLab);
+      const current = around(i, (j) => fill[j] && patch[4 * j + 3] >= 128, patchLab);
+      const before = around(i, (j) => fill[j] && raw[4 * j + 3] >= 128, rawLab) ?? current;
+      if (!target || !current) continue;
+      const total = target.map((value, c) => value - before[c]);
+      if (Math.abs(total[0]) > limit.lightness || Math.abs(total[1]) > limit.chroma || Math.abs(total[2]) > limit.chroma) {
+        mismatched += 1;
+        continue;
+      }
+      used += 1;
+      state[cell] = 2;
+      counts[cell] += 1;
+      field[3 * cell] += clamp(target[0] - current[0], -limit.lightness, limit.lightness);
+      field[3 * cell + 1] += clamp(target[1] - current[1], -limit.chroma, limit.chroma);
+      field[3 * cell + 2] += clamp(target[2] - current[2], -limit.chroma, limit.chroma);
+    }
+    // No seam (island, empty fill) or mostly a different subject than its surroundings: leave it to a retry.
+    if (!used || mismatched > used) return false;
+    for (let j = 0; j < counts.length; j += 1) if (counts[j]) for (let c = 0; c < 3; c += 1) field[3 * j + c] /= counts[j];
+    solveHarmonic(state, field, gw, gh);
+    clearUnanchored(state, field, gw, gh);
+    // Bilinear upsampling that ignores cells outside the fill.
+    for (let y = 0, i = 0; y < height; y += 1) {
+      const gy = (y + 0.5) / scale - 0.5, y0 = Math.floor(gy), fy = gy - y0;
+      for (let x = 0; x < width; x += 1, i += 1) {
+        const o = 4 * i;
+        if (!fill[i] || !patch[o + 3]) continue;
+        const gx = (x + 0.5) / scale - 0.5, x0 = Math.floor(gx), fx = gx - x0;
+        let total = 0, l = 0, a = 0, b = 0;
+        for (let k = 0; k < 4; k += 1) {
+          const cx = x0 + (k & 1), cy = y0 + (k >> 1);
+          const w = (k & 1 ? fx : 1 - fx) * (k >> 1 ? fy : 1 - fy);
+          if (!w || cx < 0 || cy < 0 || cx >= gw || cy >= gh) continue;
+          const j = cy * gw + cx;
+          if (!state[j]) continue;
+          total += w;
+          l += w * field[3 * j];
+          a += w * field[3 * j + 1];
+          b += w * field[3 * j + 2];
+        }
+        if (!total) {
+          const j = Math.floor(y / scale) * gw + Math.floor(x / scale);
+          total = 1;
+          l = field[3 * j];
+          a = field[3 * j + 1];
+          b = field[3 * j + 2];
+        }
+        l /= total; a /= total; b /= total;
+        if (Math.abs(l) + Math.abs(a) + Math.abs(b) < 0.05) continue;
+        const lab = rgbLab(patch, o);
+        writeLabFast(patch, o, lab[0] + l, lab[1] + a, lab[2] + b);
+      }
+    }
+    return true;
+  }
+
+  // Rank alignment candidates: passing the retry check first, then the visible seam.
+  const alignmentRank = ({ metrics, retry }) => [retry ? 1 : 0, metrics.deltaE ?? Infinity];
+  const betterAlignment = (a, b) => {
+    const [ra, da] = alignmentRank(a), [rb, db] = alignmentRank(b);
+    return ra !== rb ? ra < rb : da < db;
+  };
+
+  // D3: global transform → score → (if not settled, or forced) spatial field → score; keep the best candidate.
+  // `strong` also evaluates the normal field, so it is never worse than `normal`.
+  function alignTwoStage(box, clean, raw, selection, geometry, { force = false, strength = 'normal' } = {}) {
+    const now = () => globalThis.performance?.now() ?? Date.now();
+    const { width, height } = box;
+    const candidate = (patch, stage) => {
+      const metrics = scoreLayer(clean, patch, selection, geometry, width, height);
+      return { patch, metrics, retry: needsAlignmentRetry(metrics, patch, selection, geometry), stage };
+    };
+    const settled = ({ metrics, retry }) => !retry && (metrics.deltaE === null || metrics.deltaE <= alignmentLimits.deltaETarget);
+    const started = now();
+    const patch = raw.slice();
+    alignPatch(box, clean, patch, selection, geometry);
+    const stages = { global: null, spatial: null, globalMs: now() - started, spatialMs: null, fieldPasses: 0 };
+    const global = candidate(patch, 'global');
+    stages.global = global.metrics;
+    if (!force && settled(global)) return { ...global, stages };
+    const fieldStarted = now();
+    let best = global, bestSpatial = null, shaped = null;
+    for (const level of strength === 'strong' ? ['normal', 'strong'] : ['normal']) {
+      const local = patch.slice();
+      stages.fieldPasses += 1;
+      if (!spatialAlign(clean, local, raw, selection, geometry, width, height, level)) continue;
+      let spatial = candidate(local, 'spatial');
+      if (!settled(spatial)) {
+        // The global gain above was fitted while the low-frequency error inflated the fill's spread. Re-order instead:
+        // field on the unscaled fill, then the global transform once, then the field again for its residual.
+        if (!shaped) {
+          shaped = raw.slice();
+          alignPatch(box, clean, shaped, selection, geometry, { color: false });
+        }
+        const refined = shaped.slice();
+        stages.fieldPasses += 2;
+        if (spatialAlign(clean, refined, raw, selection, geometry, width, height, level)) {
+          alignPatch(box, clean, refined, selection, geometry, { shape: false });
+          spatialAlign(clean, refined, raw, selection, geometry, width, height, level);
+          const second = candidate(refined, 'spatial');
+          if (betterAlignment(second, spatial)) spatial = second;
+        }
+      }
+      if (!bestSpatial || betterAlignment(spatial, bestSpatial)) bestSpatial = spatial;
+      if (betterAlignment(spatial, best)) best = spatial;
+    }
+    stages.spatialMs = now() - fieldStarted;
+    stages.spatial = bestSpatial?.metrics ?? null;
+    return { ...best, stages };
+  }
+
+  // Describe the visible surroundings of the fill for the second model attempt.
+  function surroundingHint(clean, selection, geometry, width) {
+    let r = 0, g = 0, b = 0, count = 0, sx = 0, sy = 0, sl = 0, sxx = 0, syy = 0, sxl = 0, syl = 0;
+    const bandSquared = seamBand ** 2;
+    for (let i = 0; i < selection.length; i += 1) {
+      const o = 4 * i;
+      if (selection[i] || geometry.toFill[i] > bandSquared || clean[o + 3] < 128) continue;
+      const x = i % width, y = (i - x) / width, l = rgbLab(clean, o)[0];
+      r += clean[o]; g += clean[o + 1]; b += clean[o + 2]; count += 1;
+      sx += x; sy += y; sl += l; sxx += x * x; syy += y * y; sxl += x * l; syl += y * l;
+    }
+    if (count < 12) return '';
+    const mean = [r, g, b].map((value) => Math.round(value / count));
+    const slope = (sv, svv, svl) => {
+      const variance = svv / count - (sv / count) ** 2;
+      return variance > 1 ? (svl / count - sv / count * sl / count) / variance : 0;
+    };
+    const horizontal = slope(sx, sxx, sxl), vertical = slope(sy, syy, syl);
+    const spanX = Math.sqrt(Math.max(0, sxx / count - (sx / count) ** 2)), spanY = Math.sqrt(Math.max(0, syy / count - (sy / count) ** 2));
+    const changeX = horizontal * spanX * 2, changeY = vertical * spanY * 2;
+    const directions = [];
+    if (Math.abs(changeX) >= 4) directions.push(changeX > 0 ? '左暗右亮' : '左亮右暗');
+    if (Math.abs(changeY) >= 4) directions.push(changeY > 0 ? '上暗下亮' : '上亮下暗');
+    return `周围可见区域平均色约 ${hexRgb(mean)}，明暗${directions.length ? `为${directions.join('、')}` : '较均匀'}，补画须与之衔接。`;
   }
 
   function combinePatch(visible, patch, fill, sourceWidth, box) {
@@ -2105,6 +2414,10 @@
     const { clean, selection, geometry } = layerCalibration(original, labels, partIndex, fill, visible, box);
     const prompt = `补全被遮挡的「${name}」，延续原有画风、颜色、光照与线条。仅在白色遮挡蒙版内补画当前部位。新内容应接续现有部位。其余区域保留均匀纯色键色 ${keyColor}，不得改成其他颜色、加阴影或出现纹理。保留画布与像素位置。`;
     const job = { source: { dataUrl: sourceUrl }, mask: { dataUrl: maskUrl }, prompt, layerRepaint: { keyColor } };
+    const retryJob = () => {
+      const hint = surroundingHint(clean, selection, geometry, box.width);
+      return hint ? { ...job, prompt: `${prompt}${hint}` } : job;
+    };
     let best;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       abortIfRequested(signal);
@@ -2112,7 +2425,8 @@
       onAttempt?.(attempt);
       let paintedPixels;
       try {
-        const image = await abortableLayer(() => repaint(job, { signal }), signal);
+        const request = attempt === 1 ? job : retryJob();
+        const image = await abortableLayer(() => repaint(request, { signal }), signal);
         const painted = await abortableLayer(() => imagePixels({ dataUrl: image?.dataUrl ?? image, width, height }, { signal }), signal);
         paintedPixels = cropLayerBytes(painted.pixels, width, box, 4);
       } catch (error) {
@@ -2120,12 +2434,10 @@
         if (best) return { ...best, attempts: attempt, alignmentWarning: '颜色未对齐' };
         throw layerError(error, '图层补画失败，请重试。');
       }
-      const patch = keyedPatch(box, paintedPixels, selection, key);
-      const rawDataUrl = await pixelPng(width, height, combinePatch(visible, patch, selection, width, box));
-      alignPatch(box, clean, patch, selection, geometry);
-      const metrics = scoreLayer(clean, patch, selection, geometry, box.width, box.height);
+      const raw = keyedPatch(box, paintedPixels, selection, key);
+      const rawDataUrl = await pixelPng(width, height, combinePatch(visible, raw, selection, width, box));
+      const { patch, metrics, retry } = alignTwoStage(box, clean, raw, selection, geometry);
       const dataUrl = await pixelPng(width, height, combinePatch(visible, patch, selection, width, box));
-      const retry = needsAlignmentRetry(metrics, patch, selection, geometry);
       const current = { dataUrl, rawDataUrl, metrics, attempts: attempt, alignmentWarning: retry ? '颜色未对齐' : '' };
       abortIfRequested(signal);
       if (!retry) return current;
@@ -2186,6 +2498,44 @@
     const local = layerCalibration(original, labels, partIndex, selection, visible, box);
     const patch = cropLayerBytes(result.pixels, width, box, 4);
     return scoreLayer(local.clean, patch, local.selection, local.geometry, box.width, box.height);
+  }
+
+  // D4: re-run both alignment stages on the saved pre-alignment fill. No model call.
+  async function realignLayer(request = {}) {
+    const { original, labelMap, parts, partId, fillMask, rawDataUrl, strength = 'normal' } = request ?? {};
+    if (!Object.hasOwn(spatialStrengths, strength)) throw new Error('重新对齐强度只能是 normal 或 strong。');
+    if (typeof rawDataUrl !== 'string' || !previewRaster.test(rawDataUrl)) throw new Error('缺少对齐前的补画图层，无法重新对齐。');
+    if (!fillMask) throw new Error('该图层没有填补区，无需重新对齐。');
+    const order = partLegend(parts);
+    const rank = order.findIndex(({ id }) => id === partId);
+    if (rank < 0) throw new Error('找不到要重新对齐的部位。');
+    const source = await imagePixels(original);
+    const { width, height, pixels } = source;
+    const [rawLabels, userMask, saved] = await Promise.all([
+      decodeLabelMap(labelMap, source), decodeFillMask(fillMask, source), imagePixels({ dataUrl: rawDataUrl, width, height }),
+    ]);
+    const ranks = new Int16Array(256).fill(-1);
+    order.forEach(({ index }, i) => { ranks[index] = i; });
+    const labels = rawLabels.map((value) => ranks[value] < 0 ? 0 : value);
+    const { index } = order[rank];
+    // Same selection as splitByMasks: only opaque pixels of parts stacked above this one.
+    const selection = maskMetadata(userMask.map((value, i) => ranks[labels[i]] > rank && pixels[4 * i + 3] === 255 ? value : 0),
+      width, height);
+    const backdrop = visibleBackdrop(source, labels);
+    const visible = visibleLayer(source, labels, index, backdrop, backgroundDistance(source, labels, backdrop));
+    const box = fillBox(selection, width, height);
+    if (!box) return { dataUrl: await pixelPng(width, height, visible), metrics: noLayerMetrics(), alignmentWarning: '' };
+    const { clean, selection: local, geometry } = layerCalibration(source, labels, index, selection, visible, box);
+    const raw = cropLayerBytes(saved.pixels, width, box, 4).slice();
+    for (let i = 0; i < local.length; i += 1) if (!local[i]) raw.fill(0, 4 * i, 4 * i + 4);
+    const aligned = alignTwoStage(box, clean, raw, local, geometry, { force: true, strength });
+    return {
+      dataUrl: await pixelPng(width, height, combinePatch(visible, aligned.patch, local, width, box)),
+      metrics: aligned.metrics,
+      alignmentWarning: aligned.retry ? '颜色未对齐' : '',
+      stage: aligned.stage,
+      stages: aligned.stages,
+    };
   }
 
   async function splitByMasks(request, options = {}) {
@@ -3089,6 +3439,6 @@
   globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, agentModels, runAgent, agentChat, repaintImage, readDocument, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
-    cutLayer, fillLayer, splitByMasks, adjustLayer, layerMetrics, alignmentLimits,
+    cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
     library, history, copyText, downloadJson, openStorage, readSeed, resolveImage, optimizePrompt });
 })();

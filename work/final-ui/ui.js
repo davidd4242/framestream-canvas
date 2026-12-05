@@ -27,6 +27,10 @@
     paste:'M9 4h6v3H9zM7 6H5v15h14V6h-2m-8 7h6m-6 4h6',undo:'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',redo:'m15 14 5-5-5-5m5 5H10a6 6 0 0 0 0 12h3',
     folder:'M3 6h7l2 2h9v11H3z',save:'M5 4h12l3 3v13H5zM8 4v5h7V4M8 20v-7h8v7',
     layers:'M12 3 3 8l9 5 9-5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',eyeoff:'M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6zM4 4l16 16',retry:'M4 4v6h6M20 20v-6h-6M5.6 15a8 8 0 0 0 13.4 2M18.4 9A8 8 0 0 0 5 7',
+    segment:'M9 9h6v6H9zM4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
+    wand:'m4 20 10-10M13 7l4 4M18 3v4M16 5h4M7 4v3M5.5 5.5h3M20 14v3M18.5 15.5h3',
+    brush:'M19 3l2 2-9 9-3-3zM9 12c-3 0-4 2-4 4 0 2-1 3-2 4 4 1 8 0 8-4',
+    eraser:'m4 15 9-9 6 6-6 6H7zM9 11l6 6M13 20h8',
     more:'M5 12h.01M12 12h.01M19 12h.01',grip:'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   };
   const icon = (name) => '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="' + (icons[name] || icons.image) + '"></path></svg>';
@@ -580,7 +584,8 @@
         (canSplitNode(node) ? floatTool('layers','layer-split','图层拆分',id) : '') +
         floatTool('copy','node-copy','复制',id);
     } else if (node.type==='layers') {
-      tools = floatTool('copy','node-copy','复制',id);
+      tools = floatTool('layers','layer-view','图层视图（双击）',id) +
+        (maskKernel() && node.labelMap && !layerRuns.has(node.id) ? floatTool('edit','layer-edit-mask','编辑蒙版',id) : '') + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='generate') {
       tools = floatTool('spark','optimize-prompt','优化提示词',id) + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='vision') {
@@ -1003,7 +1008,8 @@
   }
 
   function setCamera(node,camera) {
-    checkpoint();
+    // 滚轮在一次弹层会话里连续改动，合并成一个撤销步骤
+    checkpoint('camera:' + node.id);
     const text = node.fields.composition || '';
     const found = cameraPattern.exec(text);
     const base = (found ? text.slice(0,found.index) : text).trimEnd();
@@ -1013,13 +1019,121 @@
     persist();
   }
 
+  // ---- 可复用的滚轮选择器：竖向 picker，每项 32px，居中项即选中值 ----
+  // options: [{value,label}]；onChange 在滚动停止后触发（scrollend，不支持则 120ms 防抖）。
+  const wheelItemHeight = 32;
+  function wheelPicker(options,value,onChange,{label = ''} = {}) {
+    const root = document.createElement('div');
+    root.className = 'wheel';
+    root.tabIndex = 0;
+    root.setAttribute('role','listbox');
+    if (label) root.setAttribute('aria-label',label);
+    root.innerHTML = options.map((option,index) => '<div class="wheel-item" role="option" data-index="' + index + '" data-value="' + esc(option.value) + '" title="' + esc(option.label) + '">' + esc(option.label) + '</div>').join('');
+    const items = [...root.children];
+    let current = Math.max(0,options.findIndex((option) => option.value===value));
+    let timer = 0, accumulated = 0, dragging = null, suppress = false;
+    const indexAt = () => Math.max(0,Math.min(options.length-1,Math.round(root.scrollTop/wheelItemHeight)));
+    const mark = (index) => items.forEach((item,at) => {
+      const distance = Math.min(3,Math.abs(at-index));
+      item.dataset.d = String(distance);
+      item.setAttribute('aria-selected',String(at===index));
+    });
+    const settle = () => {
+      clearTimeout(timer);
+      timer = 0;
+      const index = indexAt();
+      mark(index);
+      if (index!==current) {
+        current = index;
+        onChange(options[index].value,index);
+      }
+    };
+    const later = () => { clearTimeout(timer); timer = setTimeout(settle,120); };
+    const goto = (index,smooth = true) => {
+      index = Math.max(0,Math.min(options.length-1,index));
+      root.scrollTo({top:index*wheelItemHeight,behavior:smooth ? 'smooth' : 'auto'});
+      if (!smooth) mark(index);
+      later();
+    };
+    root.addEventListener('scroll',() => { mark(indexAt()); later(); },{passive:true});
+    if ('onscrollend' in root) root.addEventListener('scrollend',() => { if (!dragging) settle(); });
+    root.addEventListener('wheel',(event) => {
+      event.preventDefault();
+      const unit = event.deltaMode===1 ? 40 : event.deltaMode===2 ? 400 : 1;
+      accumulated += event.deltaY*unit;
+      if (Math.abs(accumulated)<50) return;
+      const direction = accumulated>0 ? 1 : -1;
+      accumulated = 0;
+      goto(indexAt()+direction);
+    },{passive:false});
+    root.addEventListener('keydown',(event) => {
+      const columns = [...(root.closest('.wheel-row')?.querySelectorAll('.wheel') || [])];
+      const at = columns.indexOf(root);
+      if (event.key==='ArrowDown' || event.key==='ArrowUp') goto(indexAt() + (event.key==='ArrowDown' ? 1 : -1));
+      else if (event.key==='Home') goto(0);
+      else if (event.key==='End') goto(options.length-1);
+      else if (event.key==='ArrowRight' && columns.length) columns[Math.min(columns.length-1,at+1)].focus({preventScroll:true});
+      else if (event.key==='ArrowLeft' && columns.length) columns[Math.max(0,at-1)].focus({preventScroll:true});
+      else return;
+      event.preventDefault();
+    });
+    // 鼠标拖动列滚动；触屏交给原生滑动
+    root.addEventListener('pointerdown',(event) => {
+      if (event.pointerType==='touch' || event.button!==0) return;
+      dragging = {y:event.clientY,top:root.scrollTop,moved:false,id:event.pointerId};
+    });
+    root.addEventListener('pointermove',(event) => {
+      if (!dragging || dragging.id!==event.pointerId) return;
+      const delta = event.clientY-dragging.y;
+      if (!dragging.moved && Math.abs(delta)<4) return;
+      if (!dragging.moved) { dragging.moved = true; root.classList.add('dragging'); root.setPointerCapture(event.pointerId); }
+      root.scrollTop = dragging.top - delta;
+    });
+    const release = (event) => {
+      if (!dragging || dragging.id!==event.pointerId) return;
+      const moved = dragging.moved;
+      dragging = null;
+      root.classList.remove('dragging');
+      if (moved) { suppress = true; setTimeout(() => { suppress = false; },0); goto(indexAt()); }
+    };
+    root.addEventListener('pointerup',release);
+    root.addEventListener('pointercancel',release);
+    root.addEventListener('click',(event) => {
+      const item = event.target.closest('.wheel-item');
+      if (item && !suppress) goto(Number(item.dataset.index));
+    });
+    return {
+      element:root,
+      get value() { return options[current]?.value; },
+      sync() { root.scrollTop = current*wheelItemHeight; mark(current); },
+      set(next) { const index = Math.max(0,options.findIndex((option) => option.value===next)); current = index; goto(index,false); },
+    };
+  }
+
+  const cameraWheels = new Map();
   function cameraHtml(node) {
+    return '<div class="camera-pop" data-camera="' + esc(node.id) + '"><div class="menu-title">摄影机控制</div><div class="wheel-row">' +
+      Object.keys(cameraOptions).map((key) => '<div class="wheel-col"><span class="wheel-title">' + cameraTitles[key] + '</span><div class="wheel-slot" data-key="' + key + '"></div></div>').join('') +
+      '</div><div class="camera-foot"><span class="item-note">滚动选择，「不指定」即不写入该项。</span>' +
+      '<button type="button" class="button" data-action="camera-clear-all" data-id="' + esc(node.id) + '">清除全部</button></div></div>';
+  }
+
+  function mountCameraWheels(node) {
+    cameraWheels.clear();
     const current = cameraOf(node) || {};
-    return '<div class="camera-pop"><div class="menu-title">摄影机控制</div>' + Object.keys(cameraOptions).map((key) =>
-      '<div class="cam-row"><span>' + cameraTitles[key] + '</span><div class="cam-chips">' +
-      cameraOptions[key].map((value) => '<button type="button" role="menuitem" class="chip" data-action="camera-pick" data-id="' + esc(node.id) + '" data-key="' + key +
-        '" data-value="' + esc(value) + '" aria-current="' + (current[key]===value) + '">' + esc(value) + '</button>').join('') + '</div></div>').join('') +
-      '<p class="item-note">选项会作为英文摄影描述拼进「构图」字段，不会改动后端。</p></div>';
+    for (const slot of popover.querySelectorAll('.wheel-slot')) {
+      const key = slot.dataset.key;
+      const options = [{value:'',label:'不指定'},...cameraOptions[key].map((value) => ({value,label:value}))];
+      const wheel = wheelPicker(options,current[key] || '',(value) => {
+        const target = lookup(node.id);
+        if (!target) return;
+        setCamera(target,{...(cameraOf(target) || {}),[key]:value});
+        renderBar();
+      },{label:cameraTitles[key]});
+      slot.append(wheel.element);
+      cameraWheels.set(key,wheel);
+      wheel.sync();
+    }
   }
 
   function paramsHtml(node) {
@@ -1099,18 +1213,17 @@
     if (!state) return;
     const node = selected?.kind === 'node' ? lookup(selected.id) : null;
     const splitting = Boolean(layerSplit && node && layerSplit.id===node.id);
-    const kind = splitting ? 'split' : node?.type==='layers' ? 'layers' : node?.type==='generate' ? 'generate' : '';
-    promptBar.hidden = !kind;
-    if (!kind) {
+    const kind = splitting ? 'split' : node?.type==='generate' ? 'generate' : '';
+    promptBar.hidden = !kind || editorOpen();
+    if (layerView) renderLayerView();
+    if (!kind || editorOpen()) {
       details.innerHTML = '';
       $('#mini')?.classList.remove('bar-avoid');
       return;
     }
     promptBar.dataset.kind = kind;
-    if (layerDrag?.active) return;
-    setDetails(kind==='split' ? splitHtml(node) : kind==='layers' ? layersHtml(node) : barHtml(node));
+    setDetails(kind==='split' ? splitHtml(node) : barHtml(node));
     loadCardImages(details);
-    loadLayerThumbs(details,node);
     positionBar();
     if (kind!=='generate') dockNodeAboveBar(node);
   }
@@ -1234,6 +1347,7 @@
     const previous = currentMenu;
     currentMenu = null;
     popover.hidden = true;
+    if (previous?.kind==='camera') { history.seal(); cameraWheels.clear(); }
     if (previous?.kind === 'edge' && state) drawEdges();
   }
 
@@ -1264,11 +1378,11 @@
     popover.style.left = left + 'px';
     popover.style.top = y + 'px';
     // The @-mention list belongs to the text field and must not take focus from it.
-    if (data.kind!=='mention') popover.querySelector('[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
+    if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector('[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
   }
 
   popover.addEventListener('keydown',(event) => {
-    if (!currentMenu || currentMenu.kind==='mention') return;
+    if (!currentMenu || currentMenu.kind==='mention' || currentMenu.kind==='camera') return;
     const onInput = event.target instanceof HTMLInputElement;
     const forward = event.key==='ArrowDown' || (!onInput && event.key==='ArrowRight') || (event.key==='Tab' && !event.shiftKey);
     const backward = event.key==='ArrowUp' || (!onInput && event.key==='ArrowLeft') || (event.key==='Tab' && event.shiftKey);
@@ -1371,6 +1485,8 @@
   function openCameraMenu(anchor,node) {
     if (currentMenu?.kind==='camera' && currentMenu.id===node.id) return closePopover();
     placeMenu(anchor,cameraHtml(node),{kind:'camera',id:node.id,up:true,className:'camera-wrap'});
+    mountCameraWheels(node);
+    cameraWheels.get(Object.keys(cameraOptions)[0])?.element.focus({preventScroll:true});
   }
 
   function openColorMenu(anchor,node) {
@@ -1394,7 +1510,8 @@
     const kindTools = (node.type==='vision' ? row('describe-image','识别图像','scan') : '') +
       (node.type==='agent' ? row('edit-agent','编辑 Agent 指令','edit') + row('run-agent','运行 Agent','spark') : '') +
       (image ? row('new-vision-from','连接图像识别','scan') : '') +
-      (canSplitNode(node) ? row('layer-split','图层拆分','layers') : '');
+      (canSplitNode(node) ? row('layer-split','图层拆分','layers') : '') +
+      (node.type==='layers' ? row('layer-view','图层视图','layers','双击') : '');
     const html = '<div class="menu-title">' + esc(referenceName(node)) + '</div>' +
       (image && hasFn(R.library,'add') ? row('library-save','存到素材库','library') : '') +
       markItem('ok','标为 OK') + markItem('ng','标为 NG') + '<div class="menu-sep"></div>' +
@@ -2421,11 +2538,11 @@
     const busy = splitRunFor(node.id);
     const three = maskKernel();
     const calls = three ? '第 1 步生成蒙版：预计 1 次调用' : '预计调用 ' + names.length + ' 次';
-    const chips = layerPresetList.map(([key,label]) => '<button type="button" class="chip" data-action="split-preset" data-value="' + key + '" aria-current="' + (split.preset===key) + '">' + esc(label) + '</button>').join('');
+    const chips = layerPresetList.map(([key,label]) => '<button type="button" data-action="split-preset" data-value="' + key + '" aria-pressed="' + (split.preset===key) + '">' + esc(label) + '</button>').join('');
     return '<div class="split-panel">' +
       '<div class="split-head"><strong>图层拆分</strong><span class="split-sub">' + esc(node.name) + '</span><span class="bar-spacer"></span>' +
         iconButton('close','split-exit','退出图层拆分（Esc）') + '</div>' +
-      '<div class="split-presets" role="group" aria-label="拆分预设">' + chips + '</div>' +
+      '<div class="seg split-presets" role="group" aria-label="拆分预设">' + chips + '</div>' +
       '<label class="field"><span>说明（可选）：用顿号或换行分隔每一层</span><textarea data-split="instruction" maxlength="600" placeholder="请输入需要拆分的内容，例如：后发、身体、衣服、脸、前发">' +
         '\n' + esc(split.instruction) + '</textarea></label>' +
       '<div class="split-options"><label class="split-count"><span>层数</span><input type="number" min="2" max="12" step="1" inputmode="numeric" data-split="count" aria-label="分层层数（2 到 12）" value="' + split.count + '"></label>' +
@@ -2675,7 +2792,360 @@
       (running ? '<button type="button" data-action="cancel-run" data-id="' + esc(node.id) + '">' + icon('close') + '取消</button>' : '') + '</footer>';
   }
 
-  // ---- 提示词栏位置的图层面板 ----
+  // ---- 图层组：行状态与对齐徽标 ----
+  // ================= 编辑舞台：图层视图与蒙版编辑器共用 #editor-stage / #editor-panel =================
+  // 进入后画布被舞台盖住，右侧栏（≥721 停靠右侧，≤720 停靠底部）承载全部选项；Agent 面板和提示词栏在此期间收起。
+  const editorStage = $('#editor-stage');
+  const editorPanel = $('#editor-panel');
+  const esBoard = $('#le-board');
+  const esViewEl = $('#es-view');
+  const esFrame = $('#le-stage');
+  const esOverlay = $('#le-overlay');
+  const esComp = $('#es-comp');
+  const esAnts = $('#le-ants');
+  const esToolbar = $('#es-toolbar');
+  const esHelp = $('#es-help');
+  const esBrush = $('#es-brush');
+  const esHead = $('#ep-head');
+  const esSide = $('#le-side');
+  const esFoot = $('#le-foot');
+  const esSource = $('img[data-le-source]',editorStage);
+  const es = {s:1,x:0,y:0,fit:1,w:0,h:0,user:false,space:false,pointers:new Map(),pan:null,pinch:null,observer:null,frame:0,antTimer:0};
+  let layerView = null;
+  const hasWand = () => typeof CanvasSelection==='object' && CanvasSelection && ['wandSelect','combine','invert','grow','shrink','isEmpty','count','outlineSegments'].every((name) => hasFn(CanvasSelection,name));
+  const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const editorOpen = () => Boolean(layerEditor || layerView);
+  const editorShortcuts = [
+    ['V','选块'],['W','魔棒'],['B','画笔（增加到当前部位）'],['E','橡皮（从当前部位擦掉）'],['X','画笔 / 橡皮互换'],
+    ['[ / ]','笔刷变小 / 变大（Shift 加速）；魔棒时调容差'],['1 – 9','切换当前部位（按列表顺序）'],
+    ['Shift + 点击','加入选区'],['Alt + 点击','从选区减去'],['Shift + Alt + 点击','与选区取交集'],
+    ['Enter','把选区归入当前部位；无选区时进入下一步'],['⌘/Ctrl + D','取消选区'],['⌘/Ctrl + Shift + I','反选'],
+    ['⌘/Ctrl + Z','撤销'],['⌘/Ctrl + Shift + Z','重做'],['空格（按住）','临时平移'],['+ / − / 0 · F','缩放 / 适应窗口'],
+    ['\\（按住）','临时查看原图（隐藏蒙版）'],['Tab / Shift + Tab','下一步 / 上一步'],['Esc','先取消选区；再按退出编辑'],['?','显示或收起本列表'],
+  ];
+  const toolDefs = [['segment','选块','V','segment'],['wand','魔棒','W','wand'],['brush','画笔','B','brush'],['erase','橡皮','E','eraser']];
+
+  function stagePads() {
+    const phone = innerWidth<=720;
+    const rail = layerEditor && layerEditor.step<3 ? (phone ? 84 : innerWidth<1100 ? 112 : 150) : 0;
+    return {l:rail ? rail+10 : 16,r:rail ? rail+10 : 16,t:phone ? 92 : 56,b:16};
+  }
+
+  function fitStage() {
+    const bw = esBoard.clientWidth, bh = esBoard.clientHeight;
+    if (!bw || !bh || !es.w) return;
+    const pad = stagePads();
+    const s = Math.max(0.02,Math.min((bw-pad.l-pad.r)/es.w,(bh-pad.t-pad.b)/es.h));
+    es.fit = s;
+    es.s = s;
+    es.x = pad.l + (bw-pad.l-pad.r-es.w*s)/2;
+    es.y = pad.t + (bh-pad.t-pad.b-es.h*s)/2;
+    es.user = false;
+    applyStageView();
+  }
+
+  function applyStageView() {
+    esViewEl.style.transform = 'translate(' + es.x.toFixed(2) + 'px,' + es.y.toFixed(2) + 'px) scale(' + es.s + ')';
+    const label = $('.es-zoom',esToolbar);
+    if (label) label.textContent = Math.round(es.s*100) + '%';
+    scheduleOverlays();
+  }
+
+  function scheduleOverlays() {
+    if (es.frame) return;
+    es.frame = requestAnimationFrame(() => {
+      es.frame = 0;
+      if (!editorOpen()) return;
+      paintAnts();
+      const ed = layerEditor;
+      if (ed) layoutCallouts(ed,lookup(ed.nodeId));
+    });
+  }
+
+  function zoomStage(next,cx,cy) {
+    const bw = esBoard.clientWidth, bh = esBoard.clientHeight;
+    if (cx===undefined) { cx = bw/2; cy = bh/2; }
+    next = Math.max(es.fit*0.2,Math.min(48,next));
+    const k = next/es.s;
+    es.x = cx - (cx-es.x)*k;
+    es.y = cy - (cy-es.y)*k;
+    es.s = next;
+    es.user = true;
+    applyStageView();
+  }
+
+  function showEditorStage(w,h,mode) {
+    es.w = w;
+    es.h = h;
+    es.user = false;
+    es.pointers.clear();
+    es.pan = es.pinch = null;
+    esFrame.style.width = w + 'px';
+    esFrame.style.height = h + 'px';
+    esFrame.dataset.mode = mode;
+    esComp.hidden = mode!=='layers';
+    esOverlay.hidden = mode!=='edit';
+    esSource.hidden = mode!=='edit';
+    editorStage.hidden = false;
+    editorPanel.hidden = false;
+    editorStage.dataset.mode = editorPanel.dataset.mode = mode;
+    $('#app').classList.add('editor-open');
+    document.body.classList.add('editor-open');
+    esHelp.hidden = true;
+    closePopover();
+    if (!es.observer && typeof ResizeObserver==='function') {
+      es.observer = new ResizeObserver(() => {
+        if (!editorOpen()) return;
+        if (!es.user) fitStage(); else applyStageView();
+      });
+      es.observer.observe(esBoard);
+    }
+    fitStage();
+  }
+
+  function hideEditorStage() {
+    es.observer?.disconnect();
+    es.observer = null;
+    stopAnts();
+    editorStage.hidden = true;
+    editorPanel.hidden = true;
+    esHelp.hidden = true;
+    esBrush.hidden = true;
+    $('#app').classList.remove('editor-open');
+    document.body.classList.remove('editor-open');
+    document.body.classList.remove('es-pan');
+    es.space = false;
+    esAnts.getContext('2d')?.clearRect(0,0,esAnts.width,esAnts.height);
+    $('#le-leaders').innerHTML = '';
+    $('#le-rail-left').innerHTML = '';
+    $('#le-rail-right').innerHTML = '';
+    for (const extra of esFrame.querySelectorAll('.es-repaint,.es-repaint-rect')) extra.remove();
+  }
+
+  function setPanel(head,body,foot) {
+    const top = esSide.scrollTop;
+    esHead.innerHTML = head;
+    esSide.innerHTML = body;
+    esFoot.innerHTML = foot || '';
+    esFoot.hidden = !foot;
+    esSide.scrollTop = top;
+  }
+
+  const stepsHtml = (current,mode,node) => '<div class="le-steps" id="le-steps" role="list" aria-label="拆分步骤">' + [['1','蒙版'],['2','填补区'],['3','拆分']].map(([n,label]) => {
+    const number = Number(n);
+    const body = '<b>' + n + '</b>' + label;
+    const cls = 'le-step' + (number===current ? ' on' : '') + (number<current ? ' done' : '');
+    if (number<current && mode==='edit') return '<button type="button" class="' + cls + '" role="listitem" data-action="le-goto" data-value="' + n + '">' + body + '</button>';
+    if (number<current && mode==='layers' && node) return '<button type="button" class="' + cls + '" role="listitem" data-action="' + (number===1 ? 'layer-edit-mask' : 'layer-edit-fill') + '" data-id="' + esc(node.id) + '">' + body + '</button>';
+    return '<span class="' + cls + '" role="listitem"' + (number===current ? ' aria-current="step"' : '') + '>' + body + '</span>';
+  }).join('<i></i>') + '</div>';
+
+  function toolbarHtml() {
+    const ed = layerEditor;
+    const sep = '<i class="es-sep"></i>';
+    const zoom = '<button type="button" class="icon-button" data-action="es-zoom-out" aria-label="缩小（−）" title="缩小（−）">' + icon('minus') + '</button>' +
+      '<output class="es-zoom" aria-label="缩放比例">' + Math.round(es.s*100) + '%</output>' +
+      '<button type="button" class="icon-button" data-action="es-zoom-in" aria-label="放大（+）" title="放大（+）">' + icon('plus') + '</button>' +
+      '<button type="button" class="icon-button" data-action="es-fit" aria-label="适应窗口（0 / F）" title="适应窗口（0 / F）">' + icon('fit') + '</button>';
+    const help = '<button type="button" class="icon-button" data-action="es-help-toggle" aria-label="快捷键（?）" title="快捷键（?）" aria-pressed="' + !esHelp.hidden + '">' + icon('help') + '</button>';
+    const back = '<button type="button" class="button es-back" data-action="es-exit" title="返回画布（Esc）">' + icon('chevron') + '返回画布</button>';
+    if (!ed) return back + sep + zoom + sep + help;
+    const tools = toolDefs.filter(([key]) => (key!=='wand' || hasWand()) && (key!=='segment' || ed.step===1)).map(([key,label,hotkey,mark]) =>
+      '<button type="button" class="icon-button es-tool" data-action="le-tool" data-value="' + key + '" aria-pressed="' + (ed.tool===key) + '" aria-label="' + label + ' (' + hotkey + ')" title="' + label + ' (' + hotkey + ')" aria-keyshortcuts="' + hotkey + '"' +
+      (ed.step>2 ? ' disabled' : '') + '>' + icon(mark) + '</button>').join('');
+    return back + sep + tools + sep +
+      '<button type="button" class="icon-button" data-action="le-undo" aria-label="撤销（⌘Z）" title="撤销（⌘Z）"' + (ed.undo.length ? '' : ' disabled') + '>' + icon('undo') + '</button>' +
+      '<button type="button" class="icon-button" data-action="le-redo" aria-label="重做（⇧⌘Z）" title="重做（⇧⌘Z）"' + (ed.redo.length ? '' : ' disabled') + '>' + icon('redo') + '</button>' + sep +
+      '<button type="button" class="icon-button" data-action="le-mask-toggle" aria-pressed="' + ed.maskVisible + '" aria-label="显示或隐藏蒙版（按住 \\ 临时看原图）" title="显示或隐藏蒙版（按住 \\ 临时看原图）">' + icon(ed.maskVisible ? 'preview' : 'eyeoff') + '</button>' + sep + zoom + sep + help;
+  }
+
+  function renderStageToolbar() {
+    esToolbar.innerHTML = toolbarHtml();
+  }
+
+  function helpHtml() {
+    return '<div class="es-help-head"><strong>快捷键</strong>' + iconButton('close','es-help-toggle','关闭') + '</div><dl class="es-keys">' +
+      editorShortcuts.map(([keys,text]) => '<dt>' + esc(keys) + '</dt><dd>' + esc(text) + '</dd>').join('') + '</dl>';
+  }
+
+  function toggleHelp(force) {
+    const open = force===undefined ? esHelp.hidden : force;
+    if (open) esHelp.innerHTML = helpHtml();
+    esHelp.hidden = !open;
+    const toggle = $('[data-action="es-help-toggle"]',esToolbar);
+    if (toggle) toggle.setAttribute('aria-pressed',String(open));
+  }
+
+  // ---- 舞台手势：滚轮缩放、空格 / 中键平移、双指缩放 ----
+  esBoard.addEventListener('wheel',(event) => {
+    if (!editorOpen()) return;
+    event.preventDefault();
+    const factor = event.deltaMode===1 ? 16 : event.deltaMode===2 ? 240 : 1;
+    const box = esBoard.getBoundingClientRect();
+    zoomStage(es.s*Math.exp(-Math.max(-180,Math.min(180,event.deltaY*factor))*.0027),event.clientX-box.left,event.clientY-box.top);
+  },{passive:false});
+
+  function stagePixel(event,clamp=false) {
+    const box = esFrame.getBoundingClientRect();
+    if (!box.width || !box.height) return null;
+    const fx = (event.clientX-box.left)/box.width*es.w, fy = (event.clientY-box.top)/box.height*es.h;
+    if (!clamp && (fx<0 || fy<0 || fx>=es.w || fy>=es.h)) return null;
+    return {x:Math.max(0,Math.min(es.w-1,Math.floor(fx))),y:Math.max(0,Math.min(es.h-1,Math.floor(fy)))};
+  }
+
+  function beginStagePan(event) {
+    es.pan = {id:event.pointerId,sx:event.clientX,sy:event.clientY,x:es.x,y:es.y};
+    esBoard.setPointerCapture(event.pointerId);
+    document.body.classList.add('es-pan');
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function pinchMetrics() {
+    const [a,b] = [...es.pointers.values()];
+    return {dist:Math.hypot(a.x-b.x,a.y-b.y) || 1,x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+  }
+
+  esBoard.addEventListener('pointerdown',(event) => {
+    if (!editorOpen() || event.target.closest('.le-callout')) return;
+    if (event.pointerType==='touch') {
+      es.pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+      if (es.pointers.size===2) {
+        cancelStroke();
+        es.pinch = {...pinchMetrics(),s:es.s,ox:es.x,oy:es.y};
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+    }
+    if (event.button===1 || (event.button===0 && es.space)) return beginStagePan(event);
+    if (event.button!==0) return;
+    if (layerEditor) editorPointerDown(event);
+  },true);
+
+  esBoard.addEventListener('pointermove',(event) => {
+    if (!editorOpen()) return;
+    if (es.pointers.has(event.pointerId)) es.pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if (es.pinch && es.pointers.size>=2) {
+      const now = pinchMetrics();
+      const box = esBoard.getBoundingClientRect();
+      const next = Math.max(es.fit*0.2,Math.min(48,es.pinch.s*now.dist/es.pinch.dist));
+      const k = next/es.pinch.s;
+      const cx = es.pinch.x-box.left, cy = es.pinch.y-box.top;
+      es.s = next;
+      es.x = cx - (cx-es.pinch.ox)*k + (now.x-es.pinch.x);
+      es.y = cy - (cy-es.pinch.oy)*k + (now.y-es.pinch.y);
+      es.user = true;
+      applyStageView();
+      return;
+    }
+    if (es.pan?.id===event.pointerId) {
+      es.x = es.pan.x + event.clientX-es.pan.sx;
+      es.y = es.pan.y + event.clientY-es.pan.sy;
+      es.user = true;
+      applyStageView();
+      return;
+    }
+    if (layerEditor) editorPointerMove(event);
+  });
+
+  function endStagePointer(event,cancelled) {
+    es.pointers.delete(event.pointerId);
+    if (es.pointers.size<2) es.pinch = null;
+    if (es.pan?.id===event.pointerId) {
+      es.pan = null;
+      document.body.classList.remove('es-pan');
+      if (esBoard.hasPointerCapture?.(event.pointerId)) esBoard.releasePointerCapture(event.pointerId);
+    }
+    if (layerEditor) editorPointerUp(event,cancelled);
+  }
+  esBoard.addEventListener('pointerup',(event) => endStagePointer(event,false));
+  esBoard.addEventListener('pointercancel',(event) => endStagePointer(event,true));
+  esBoard.addEventListener('pointerleave',() => { esBrush.hidden = true; });
+
+  // ---- 蚂蚁线：选区描边画在屏幕坐标的叠加画布上 ----
+  function mergeOutline(segments) {
+    const horizontal = new Map(), vertical = new Map();
+    for (let i = 0; i<segments.length; i += 4) {
+      if (segments[i+1]===segments[i+3]) { const line = horizontal.get(segments[i+1]); if (line) line.push(segments[i]); else horizontal.set(segments[i+1],[segments[i]]); }
+      else { const line = vertical.get(segments[i]); if (line) line.push(segments[i+1]); else vertical.set(segments[i],[segments[i+1]]); }
+    }
+    const out = [];
+    const walk = (lines,emit) => {
+      for (const [at,values] of lines) {
+        values.sort((a,b) => a-b);
+        let start = values[0], previous = values[0];
+        for (let k = 1; k<values.length; k++) {
+          if (values[k]!==previous+1) { emit(at,start,previous+1); start = values[k]; }
+          previous = values[k];
+        }
+        emit(at,start,previous+1);
+      }
+    };
+    walk(horizontal,(y,from,to) => out.push(from,y,to,y));
+    walk(vertical,(x,from,to) => out.push(x,from,x,to));
+    return Int32Array.from(out);
+  }
+
+  function paintAnts() {
+    const bw = esBoard.clientWidth, bh = esBoard.clientHeight;
+    const ratio = window.devicePixelRatio || 1;
+    if (esAnts.width!==Math.round(bw*ratio) || esAnts.height!==Math.round(bh*ratio)) {
+      esAnts.width = Math.round(bw*ratio);
+      esAnts.height = Math.round(bh*ratio);
+    }
+    const context = esAnts.getContext('2d');
+    context.setTransform(ratio,0,0,ratio,0,0);
+    context.clearRect(0,0,bw,bh);
+    const ed = layerEditor;
+    if (!ed?.selRuns || ed.peek) return;
+    const runs = ed.selRuns;
+    context.beginPath();
+    for (let i = 0; i<runs.length; i += 4) {
+      context.moveTo(runs[i]*es.s+es.x,runs[i+1]*es.s+es.y);
+      context.lineTo(runs[i+2]*es.s+es.x,runs[i+3]*es.s+es.y);
+    }
+    context.lineWidth = 1;
+    context.setLineDash([]);
+    context.strokeStyle = '#fff';
+    context.stroke();
+    context.setLineDash([4,4]);
+    context.lineDashOffset = -ed.antPhase;
+    context.strokeStyle = '#000';
+    context.stroke();
+  }
+
+  function startAnts() {
+    if (es.antTimer || reducedMotion()) return;
+    es.antTimer = setInterval(() => {
+      const ed = layerEditor;
+      if (!ed?.selRuns) return stopAnts();
+      ed.antPhase = (ed.antPhase+1) % 8;
+      paintAnts();
+    },110);
+  }
+
+  function stopAnts() {
+    clearInterval(es.antTimer);
+    es.antTimer = 0;
+  }
+
+  function loadPicture(url) {
+    return new Promise((resolve,reject) => {
+      const picture = new Image();
+      picture.onload = () => resolve(picture);
+      picture.onerror = () => reject(new Error('图片载入失败'));
+      picture.src = url;
+    });
+  }
+
+  // 一份带尺寸信息的标签 / 填补区副本（运行时的 encode* 需要 width / height）
+  function labelCopy(ed,source) {
+    const copy = R.emptyLabelMap(ed.w,ed.h);
+    if (source) copy.set(source);
+    return copy;
+  }
+
   function deltaBadge(layer) {
     const value = layerIssue(layer);
     if (layer.alignmentWarning && !(value>5)) return '<span class="layer-delta bad" title="补画颜色没有对齐，可手动微调或重试">颜色未对齐</span>';
@@ -2691,58 +3161,290 @@
     return layerStatusText[layer.status];
   }
 
-  function layerRow(node,layer,busy) {
+  // ================= 图层视图（双击图层组节点进入） =================
+  const layerBitmaps = new Map();
+  const layerRepaintReady = () => Boolean(localGenerationEndpoint) && hasFn(R,'repaintImage') && typeof CanvasRepaint==='object' && Boolean(CanvasRepaint);
+  const selectedLayerOf = (node) => layerSel?.id===node?.id ? layerList(node).find((item) => item.id===layerSel.layer) : null;
+
+  function layerSummary(node) {
+    const layers = layerList(node);
+    const run = layerRuns.get(node.id);
+    const ready = layers.filter((layer) => layer.status==='ready').length;
+    const failed = layers.filter((layer) => layer.status==='error').length;
+    if (run) return run.kind==='mask' ? '识别蒙版中…' : run.kind==='repaint' ? '局部重绘中…' : '生成中 ' + ready + '/' + layers.length;
+    return {mask:'第 1 步 · 蒙版待确认',fill:'第 2 步 · 填补区待确认'}[node.stage] || (failed ? failed + ' 层失败' : ready + '/' + layers.length + ' 层完成');
+  }
+
+  function openLayerView(node) {
+    if (!node || node.type!=='layers' || layerEditor) return;
+    layerView = {nodeId:node.id,solo:false,token:0,paintKey:'',repaint:null,confirmDelete:null,stale:false};
+    layerBitmaps.clear();
+    setSelection('node',node.id);
+    showEditorStage(node.width || 512,node.height || 512,'layers');
+    renderLayerView(true);
+  }
+
+  function closeLayerView() {
+    if (!layerView) return;
+    layerView = null;
+    layerBitmaps.clear();
+    hideEditorStage();
+    renderGraph();
+    renderBar();
+  }
+
+  function layerBitmap(node,layer,raw) {
+    const url = raw ? layer.rawDataUrl : layer.dataUrl;
+    const key = node.id + ':' + layer.id + ':' + (raw ? 'raw' : 'main');
+    const hit = layerBitmaps.get(key);
+    if (hit && hit.url===url) return hit.promise;
+    const promise = loadPicture(url);
+    layerBitmaps.set(key,{url,promise});
+    return promise;
+  }
+
+  async function paintLayerStage(node) {
+    const view = layerView;
+    if (!view) return;
+    const layers = layerList(node);
+    const selectedId = layerSel?.id===node.id ? layerSel.layer : null;
+    const before = layerCompare?.id===node.id && layerCompare.before;
+    const key = [selectedId,view.solo,before,view.repaint?.layerId].concat(layers.map((layer) => layer.id + ':' + (layerVisible(layer) ? 1 : 0) + ':' + (layer.dataUrl ? layer.dataUrl.length : 0) + ':' + (layer.rawDataUrl ? layer.rawDataUrl.length : 0))).join('|');
+    if (view.paintKey===key) return;
+    view.paintKey = key;
+    const token = ++view.token;
+    const drawn = [];
+    for (const layer of layers) {
+      if (!layerVisible(layer) || !layer.dataUrl) continue;
+      try { drawn.push([layer,await layerBitmap(node,layer,before && layer.rawDataUrl ? true : false)]); } catch { /* 解码失败的层跳过 */ }
+      if (layerView!==view || view.token!==token) return;
+    }
+    esComp.width = node.width || es.w;
+    esComp.height = node.height || es.h;
+    const context = esComp.getContext('2d');
+    for (const [layer,picture] of drawn) {
+      const dim = selectedId && layer.id!==selectedId;
+      context.globalAlpha = dim ? (view.solo ? 0 : 0.28) : 1;
+      if (context.globalAlpha>0) context.drawImage(picture,0,0,esComp.width,esComp.height);
+    }
+    context.globalAlpha = 1;
+  }
+
+  function layerRowHtml(node,layer) {
     const id = esc(node.id), lid = esc(layer.id);
     const raw = layerCompare?.id===node.id && layerCompare.before && layer.rawDataUrl;
     const thumb = layer.dataUrl ? '<img data-layer-img="' + lid + '"' + (raw ? ' data-raw="1"' : '') + ' alt="" draggable="false">' :
       (layer.status==='running' ? '<span class="layer-spin"></span>' : icon('image'));
     const failure = layer.status==='error' && layer.error ? '<small class="layer-err" title="' + esc(layer.error) + '">' + esc(layer.error.split('\n')[0]) + '</small>' : '';
-    return '<div class="layer-row' + (layerSel?.id===node.id && layerSel.layer===layer.id ? ' on' : '') + '" role="listitem" data-layer="' + lid + '" data-status="' + layer.status + '" data-hidden="' + !layerVisible(layer) + '">' +
-      '<span class="layer-grip" data-layer-grip="' + lid + '" title="拖动排序；拖出面板、放到画布空白处可拖出为参考节点">' + icon('grip') + '<span class="layer-thumb">' + thumb + '</span></span>' +
+    const on = layerSel?.id===node.id && layerSel.layer===layer.id;
+    return '<div class="layer-row' + (on ? ' on' : '') + '" role="listitem" data-layer="' + lid + '" data-status="' + layer.status + '" data-hidden="' + !layerVisible(layer) + '">' +
+      '<span class="layer-grip" data-layer-grip="' + lid + '" title="拖动排序">' + icon('grip') + '</span>' +
+      '<span class="layer-thumb">' + thumb + '</span>' +
       '<div class="layer-main" data-action="layer-select" data-id="' + id + '" data-layer="' + lid + '"><span class="layer-name" data-layer-name="' + lid + '" title="双击重命名">' + esc(layer.name) + '</span>' +
-        '<small class="layer-state">' + layerStateText(node,layer) + '</small>' + deltaBadge(layer) + failure + '</div>' +
-      '<button type="button" class="icon-button layer-eye" data-action="layer-eye" data-id="' + id + '" data-layer="' + lid + '" aria-pressed="' + layerVisible(layer) + '" aria-label="' + (layerVisible(layer) ? '隐藏' : '显示') + '图层" title="显示 / 隐藏">' + icon(layerVisible(layer) ? 'preview' : 'eyeoff') + '</button>' +
-      (layer.status==='ready' || layer.status==='error' ? '<button type="button" class="icon-button layer-retry" data-action="layer-retry" data-id="' + id + '" data-layer="' + lid + '" aria-label="重试这一层" title="只重试这一层"' + (busy ? ' disabled' : '') + '>' + icon('retry') + '</button>' : '') +
-      '<button type="button" class="icon-button" data-action="layer-menu" data-id="' + id + '" data-layer="' + lid + '" aria-haspopup="menu" aria-label="更多" title="更多">' + icon('more') + '</button></div>';
+        '<small class="layer-state">' + esc(layerStateText(node,layer)) + '</small>' + deltaBadge(layer) + failure + '</div>' +
+      '<button type="button" class="icon-button layer-eye" data-action="layer-eye" data-id="' + id + '" data-layer="' + lid + '" aria-pressed="' + layerVisible(layer) + '" aria-label="' + (layerVisible(layer) ? '隐藏' : '显示') + '图层" title="显示 / 隐藏">' + icon(layerVisible(layer) ? 'preview' : 'eyeoff') + '</button></div>';
   }
 
-  function adjustHtml(node) {
-    if (!hasFn(R,'adjustLayer') || layerSel?.id!==node.id) return '';
-    const layer = layerList(node).find((item) => item.id===layerSel.layer);
-    if (!layer?.dataUrl) return '';
+  function adjustHtml(node,layer) {
+    if (!hasFn(R,'adjustLayer') || !layer?.dataUrl) return '';
     const key = node.id + ':' + layer.id;
     const values = adjustMemory.get(key)?.values || {brightness:0,contrast:0,hue:0,saturation:0,feather:0};
     const sliders = [['brightness','明度',-100,100],['contrast','对比度',-100,100],['hue','色相',-180,180],['saturation','饱和度',-100,100],['feather','边缘羽化',0,20]];
-    return '<div class="layer-adjust" aria-label="微调「' + esc(layer.name) + '」"><div class="layer-adjust-head"><strong>微调 · ' + esc(layer.name) + '</strong>' +
-      '<button type="button" class="button subtle" data-action="layer-adjust-reset" data-id="' + esc(node.id) + '">还原</button></div>' +
-      sliders.map(([name,label,min,max]) => '<label class="processing-row"><span>' + label + '</span><input type="range" min="' + min + '" max="' + max + '" step="1" value="' + values[name] +
-        '" data-adjust="' + name + '" data-id="' + esc(node.id) + '" data-layer="' + esc(layer.id) + '" aria-label="' + label + '"><output>' + values[name] + '</output></label>').join('') + '</div>';
+    const part = partById(node,layer.id);
+    const realign = hasFn(R,'realignLayer') && part && node.labelMap && layer.rawDataUrl ?
+      '<button type="button" class="lc-btn" data-action="layer-realign" data-id="' + esc(node.id) + '" data-layer="' + esc(layer.id) + '"' + (layerRunBusy(node) ? ' disabled' : '') + '>' + icon('retry') + '<span>自动重新对齐</span><small>本地计算 · 0 次调用</small></button>' : '';
+    return '<div class="lc-sec" aria-label="微调「' + esc(layer.name) + '」"><div class="lc-sec-head"><strong>颜色微调</strong>' +
+      '<button type="button" class="button" data-action="layer-adjust-reset" data-id="' + esc(node.id) + '">还原</button></div>' +
+      sliders.map(([name,label,min,max]) => '<label class="ctl-row"><span>' + label + '</span><input type="range" min="' + min + '" max="' + max + '" step="1" value="' + values[name] +
+        '" data-adjust="' + name + '" data-id="' + esc(node.id) + '" data-layer="' + esc(layer.id) + '" aria-label="' + label + '"><output>' + values[name] + '</output></label>').join('') + realign + '</div>';
   }
 
-  function layersHtml(node) {
+  function repaintFormHtml(node,layer) {
+    const rp = layerView.repaint;
+    return '<div class="lc-sec" data-layer-repaint><div class="lc-sec-head"><strong>局部重绘 · ' + esc(layer.name) + '</strong></div>' +
+      '<p class="item-note">在左侧画面里涂抹或框选要修改的范围，写一句提示词。只会改这一层，调用 1 次。</p>' +
+      '<div class="seg" role="group" aria-label="选区方式"><button type="button" data-action="layer-repaint-mode" data-value="brush" aria-pressed="' + (rp.mode!=='rectangle') + '">画笔</button>' +
+      '<button type="button" data-action="layer-repaint-mode" data-value="rectangle" aria-pressed="' + (rp.mode==='rectangle') + '">框选</button></div>' +
+      '<label class="ctl-row"><span>笔刷</span><input type="range" min="8" max="160" value="' + rp.size + '" data-lrp="size" aria-label="笔刷大小"' + (rp.mode==='rectangle' ? ' disabled' : '') + '><output>' + rp.size + '</output></label>' +
+      '<label class="field"><span>重绘指令</span><textarea data-lrp="prompt" maxlength="4000" rows="3" placeholder="例如：把发梢改成浅蓝色">' + '\n' + esc(rp.prompt) + '</textarea></label>' +
+      '<div class="inline-actions"><button type="button" class="button generate-button" data-action="layer-repaint-submit" data-id="' + esc(node.id) + '" data-layer="' + esc(layer.id) + '"' + (rp.has ? '' : ' disabled') + '>' + icon('spark') + '重绘选区 · 1 次调用</button>' +
+      '<button type="button" class="button" data-action="layer-repaint-clear">清空选区</button>' +
+      '<button type="button" class="button" data-action="layer-repaint-cancel">取消</button></div></div>';
+  }
+
+  function layerCardHtml(node,layer,busy) {
+    const id = esc(node.id), lid = esc(layer.id);
+    const part = partById(node,layer.id);
+    const view = layerView;
+    const item = (mark,actionName,label,hint,extra = '',disabled = false) => '<button type="button" class="lc-btn ' + extra + '" data-action="' + actionName + '" data-id="' + id + '" data-layer="' + lid + '"' + (disabled ? ' disabled' : '') + '>' + icon(mark) + '<span>' + label + '</span>' + (hint ? '<small>' + hint + '</small>' : '') + '</button>';
+    const editable = Boolean(part && node.labelMap && maskKernel());
+    const deleting = view.confirmDelete===layer.id;
+    const repainting = view.repaint?.layerId===layer.id;
+    return '<section class="layer-card" aria-label="单层翻修：' + esc(layer.name) + '"><header class="lc-head"><strong>' + esc(layer.name) + '</strong><small>' + esc(layerStateText(node,layer)) + '</small></header>' +
+      '<div class="lc-list">' +
+        item('retry','layer-retry','重新生成此层','1 次调用 · 保留蒙版与填补区','',busy) +
+        (layerRepaintReady() && layer.dataUrl && layer.status==='ready' ? item('edit','layer-repaint','局部重绘此层','1 次调用','',busy || Boolean(view.repaint)) : '') +
+        (editable && layer.id!==otherId() ? item('scan','layer-edit-fill-one','修改此层补画区','确认后只重跑这一层','',busy) : '') +
+        (editable && layer.id!==otherId() ? item('segment','layer-edit-mask-one','修改此层蒙版范围','改完只重跑受影响的层','',busy) : '') +
+      '</div>' + (repainting ? repaintFormHtml(node,layer) : '') + adjustHtml(node,layer) +
+      '<div class="lc-list">' +
+        item('edit','layer-rename','重命名','') +
+        item('output','layer-extract','拖出为画布节点','',layer.dataUrl && layer.status==='ready' ? '' : 'is-disabled',!(layer.dataUrl && layer.status==='ready')) +
+        (editable && layer.id!==otherId() ? item('trash','layer-delete',deleting ? '再点一次确认删除' : '删除此层',deleting ? '像素会并入「其他」，⌘Z 可撤销' : '','danger',busy) : '') +
+      '</div></section>';
+  }
+
+  function renderLayerView(force = false) {
+    const view = layerView;
+    if (!view) return;
+    const node = lookup(view.nodeId);
+    if (!node || node.type!=='layers') return closeLayerView();
+    if (layerDrag?.active) return;
+    const active = document.activeElement;
+    if (!force && active instanceof Element && esSide.contains(active) && active.matches('input,textarea')) { view.stale = true; paintLayerStage(node); return; }
+    view.stale = false;
     const layers = layerList(node);
-    const id = esc(node.id);
     const run = layerRuns.get(node.id);
     const busy = Boolean(run);
-    const ready = layers.filter((layer) => layer.status==='ready').length;
+    const id = esc(node.id);
     const failed = layers.filter((layer) => layer.status==='error').length;
-    const summary = busy ? (run.kind==='mask' ? '识别蒙版中…' : '生成中 ' + ready + '/' + layers.length) :
-      ({mask:'第 1 步 · 蒙版待确认',fill:'第 2 步 · 填补区待确认'}[node.stage] || (failed ? failed + ' 层失败' : ready + '/' + layers.length + ' 层完成'));
     const hasRaw = layers.some((layer) => layer.rawDataUrl);
-    const stageButtons = node.stage==='mask' || node.stage==='fill' || (node.labelMap && !busy) ?
-      '<div class="layer-stage">' +
-        (node.labelMap ? button('edit','layer-edit-mask','返回修改蒙版',node.id,'subtle') + button('scan','layer-edit-fill','返回修改填补区',node.id,'subtle') :
-          button('spark','layer-mask-ai','识别蒙版（1 次调用）',node.id,'generate-button') + button('edit','layer-mask-manual','手动标注',node.id,'subtle')) +
-      '</div>' : '';
-    return '<div class="layer-panel"><div class="layer-head"><strong>图层</strong><span class="layer-sub" aria-live="polite">' + esc(summary) + '</span><span class="bar-spacer"></span>' +
-      (hasRaw ? '<span class="layer-compare" role="group" aria-label="对齐前后对比"><button type="button" class="chip" data-action="layer-compare" data-id="' + id + '" data-value="before" aria-current="' + Boolean(layerCompare?.id===node.id && layerCompare.before) + '">对齐前</button>' +
-        '<button type="button" class="chip" data-action="layer-compare" data-id="' + id + '" data-value="after" aria-current="' + !(layerCompare?.id===node.id && layerCompare.before) + '">对齐后</button></span>' : '') +
-      (busy ? '<button type="button" class="send-pill running" data-action="cancel-run" data-id="' + id + '" aria-label="取消拆分">' + icon('stop') + '<span>取消</span></button>' :
-        failed ? '<button type="button" class="button subtle" data-action="layer-retry-failed" data-id="' + id + '">' + icon('retry') + '重试失败的层</button>' : '') +
-      '</div>' + stageButtons +
-      '<div class="layer-list" role="list" aria-label="图层列表（由上到下）">' + layers.map((layer,index) => layerRow(node,layers[layers.length-1-index],busy)).join('') + '</div>' +
-      '<div class="layer-adjust-slot">' + adjustHtml(node) + '</div>' +
-      '<p class="item-note layer-note">拖动缩略图排序；拖出面板、放到画布空白处可新建参考节点。</p></div>';
+    const before = Boolean(layerCompare?.id===node.id && layerCompare.before);
+    const selectedLayer = selectedLayerOf(node);
+    if (view.confirmDelete && view.confirmDelete!==selectedLayer?.id) view.confirmDelete = null;
+    if (view.repaint && view.repaint.layerId!==selectedLayer?.id) cancelLayerRepaint(false);
+    const head = '<div class="ep-title"><strong>图层</strong><span class="ep-sub" aria-live="polite">' + esc(layerSummary(node)) + '</span></div>' + (node.labelMap ? stepsHtml(3,'layers',node) : '');
+    const seg = '<div class="ep-tools">' +
+      '<div class="seg" role="group" aria-label="画面显示"><button type="button" data-action="layer-solo" data-id="' + id + '" data-value="comp" aria-pressed="' + !view.solo + '">合成图</button>' +
+        '<button type="button" data-action="layer-solo" data-id="' + id + '" data-value="solo" aria-pressed="' + view.solo + '" title="只显示选中的那一层">单层独显</button></div>' +
+      (hasRaw ? '<div class="seg" role="group" aria-label="对齐前后对比"><button type="button" data-action="layer-compare" data-id="' + id + '" data-value="before" aria-pressed="' + before + '">对齐前</button>' +
+        '<button type="button" data-action="layer-compare" data-id="' + id + '" data-value="after" aria-pressed="' + !before + '">对齐后</button></div>' : '') + '</div>';
+    const runRow = busy ? '<div class="ep-run"><span class="ep-sub">' + esc(layerSummary(node)) + '</span><button type="button" class="button" data-action="cancel-run" data-id="' + id + '" aria-label="取消拆分">' + icon('stop') + '取消</button></div>' :
+      failed ? '<div class="ep-run"><span class="ep-sub">' + failed + ' 层失败</span><button type="button" class="button" data-action="layer-retry-failed" data-id="' + id + '">' + icon('retry') + '重试失败的层</button></div>' : '';
+    const stageRow = node.labelMap && maskKernel() && !busy ?
+      '<div class="inline-actions">' + button('edit','layer-edit-mask','返回修改蒙版',node.id) + button('scan','layer-edit-fill','返回修改填补区',node.id) + '</div>' :
+      !node.labelMap && maskKernel() && !busy ? '<div class="inline-actions">' + button('spark','layer-mask-ai','识别蒙版（1 次调用）',node.id,'generate-button') + button('edit','layer-mask-manual','手动标注',node.id) + '</div>' : '';
+    const body = seg + runRow + stageRow +
+      '<div class="layer-list" role="list" aria-label="图层列表（由上到下）">' + layers.map((layer,index) => layerRowHtml(node,layers[layers.length-1-index])).join('') + '</div>' +
+      (selectedLayer ? layerCardHtml(node,selectedLayer,busy) : '<p class="item-note ep-hint">点一行选中该层：画面只高亮它，下面出现单层翻修选项。拖动 ⠿ 排序，👁 显示或隐藏。</p>');
+    setPanel(head,body,'');
+    if (selectedLayer && view.lastScrolled!==selectedLayer.id) {
+      view.lastScrolled = selectedLayer.id;
+      requestAnimationFrame(() => $('.layer-card',esSide)?.scrollIntoView({block:'nearest'}));
+    } else if (!selectedLayer) view.lastScrolled = null;
+    loadLayerThumbs(esSide,node);
+    renderStageToolbar();
+    paintLayerStage(node);
+  }
+
+  // ---- 单层局部重绘 ----
+  function startLayerRepaint(node,layer) {
+    const view = layerView;
+    if (!view || view.repaint || !layerRepaintReady()) return;
+    const canvasEl = document.createElement('canvas');
+    canvasEl.className = 'es-repaint';
+    const rectangle = document.createElement('span');
+    rectangle.className = 'es-repaint-rect';
+    rectangle.hidden = true;
+    esFrame.append(canvasEl,rectangle);
+    const rp = view.repaint = {layerId:layer.id,mode:'brush',size:48,prompt:'',has:false,editor:null,controller:null};
+    rp.editor = CanvasRepaint.mount(canvasEl,rectangle,node.width,node.height,(has) => {
+      rp.has = has;
+      const submit = $('[data-action="layer-repaint-submit"]',esSide);
+      if (submit) submit.disabled = !has;
+    });
+    rp.editor.setSize(rp.size);
+    view.paintKey = '';
+    renderLayerView(true);
+  }
+
+  function cancelLayerRepaint(render = true) {
+    const view = layerView;
+    if (!view?.repaint) return;
+    view.repaint = null;
+    for (const extra of esFrame.querySelectorAll('.es-repaint,.es-repaint-rect')) extra.remove();
+    view.paintKey = '';
+    if (render) renderLayerView(true);
+  }
+
+  async function submitLayerRepaint(node,layerId) {
+    const view = layerView;
+    const rp = view?.repaint;
+    const layer = layerList(node).find((item) => item.id===layerId);
+    if (!rp || !layer?.dataUrl || layerRunBusy(node)) return;
+    const prompt = ($('[data-lrp="prompt"]',esSide)?.value || rp.prompt).trim();
+    if (!prompt) return toast('请输入重绘指令');
+    const mask = rp.editor.dataUrl();
+    if (!mask) return toast('请先涂抹或框选需要重绘的区域');
+    if (!localGenerationEndpoint) return toast('请在本机预览中使用局部重绘');
+    if (needsGenerationConfirm() && !(await confirmGeneration(1,'image'))) return;
+    if (lookup(node.id)!==node || layerView!==view) return;
+    const controller = new AbortController();
+    layerRuns.set(node.id,{controller,kind:'repaint'});
+    cancelLayerRepaint(false);
+    G.updateLayer(state,node.id,layerId,{status:'running',error:''});
+    renderGraph();
+    renderBar();
+    try {
+      const image = await R.repaintImage({prompt,source:{dataUrl:layer.dataUrl},mask:{dataUrl:mask},processing:{denoise:true}},{signal:controller.signal});
+      if (lookup(node.id)!==node || controller.signal.aborted) throw controller.signal.reason || userCancel;
+      step(() => G.updateLayer(state,node.id,layerId,{dataUrl:image.dataUrl,status:'ready',error:''}));
+      adjustMemory.delete(node.id + ':' + layerId);
+      toast('「' + layer.name + '」局部重绘完成，⌘Z 可撤销');
+    } catch (error) {
+      G.updateLayer(state,node.id,layerId,{status:'ready',error:''});
+      if (controller.signal.aborted) { if (controller.signal.reason===userCancel) toast('已取消重绘'); }
+      else report(error);
+    } finally {
+      if (layerRuns.get(node.id)?.controller===controller) layerRuns.delete(node.id);
+      renderGraph();
+      renderBar();
+      persistNow();
+    }
+  }
+
+  // ---- 单层：删除、自动重新对齐 ----
+  async function deleteLayerPart(node,layerId) {
+    const part = partById(node,layerId);
+    if (!part || !node.labelMap || layerRunBusy(node)) return;
+    layerView.confirmDelete = null;
+    try {
+      const size = {width:node.width,height:node.height};
+      const map = await R.decodeLabelMap(node.labelMap,size);
+      const png = await R.encodeLabelMap(R.remapLabels(map,{[part.index]:0}));
+      if (lookup(node.id)!==node) return;
+      step(() => G.removePart(state,node.id,layerId,png));
+      layerSel = null;
+      adjustMemory.delete(node.id + ':' + layerId);
+      renderGraph();
+      renderBar();
+      persistNow();
+      toast('已删除「' + part.name + '」，像素并入「其他」，⌘Z 可撤销');
+      if (layerList(node).some((layer) => layer.id===otherId() && layer.status!=='ready')) runLayerJob(node,[otherId()]);
+    } catch (error) { report(error); }
+  }
+
+  const realigned = new Set();
+  async function realignOne(node,layerId) {
+    const layer = layerList(node).find((item) => item.id===layerId);
+    const source = lookup(node.sourceId);
+    if (!hasFn(R,'realignLayer') || !layer?.rawDataUrl || !canSeeImage(source) || layerRunBusy(node)) return;
+    const key = node.id + ':' + layerId;
+    const strength = realigned.has(key) ? 'strong' : 'normal';
+    const picture = {dataUrl:source.dataUrl,width:source.width,height:source.height,name:source.name};
+    try {
+      const out = await R.realignLayer({original:picture,source:picture,labelMap:node.labelMap,parts:node.parts,partId:layerId,fillMask:node.fillMasks?.[layerId],rawDataUrl:layer.rawDataUrl,strength});
+      if (lookup(node.id)!==node || !out?.dataUrl) return;
+      const was = layerIssue(layer);
+      step(() => G.updateLayer(state,node.id,layerId,{dataUrl:out.dataUrl,metrics:out.metrics ?? layer.metrics,alignmentWarning:out.alignmentWarning ?? null,status:'ready',error:''}));
+      adjustMemory.delete(key);
+      realigned.add(key);
+      const now = out.metrics?.deltaE;
+      toast('已重新对齐' + (Number.isFinite(was) && Number.isFinite(now) ? '：ΔE ' + was.toFixed(1) + ' → ' + now.toFixed(1) : '') + '（0 次模型调用）');
+      renderGraph();
+      renderBar();
+      persistNow();
+    } catch (error) { report(error); }
   }
 
   function loadLayerThumbs(scope,node) {
@@ -2758,23 +3460,6 @@
   }
 
   const liveImages = () => state.nodes.flatMap((node) => node.type==='layers' ? layerList(node).flatMap((layer) => [layer.dataUrl,layer.rawDataUrl]) : [node.dataUrl]);
-
-  // 面板里的行操作 --------------------------------------------------------
-  function setLayerField(node,layerId,patch) {
-    step(() => G.updateLayer(state,node.id,layerId,patch));
-    renderGraph();
-    renderBar();
-  }
-
-  function openLayerMenu(anchor,node,layerId) {
-    const layer = layerList(node).find((item) => item.id===layerId);
-    if (!layer) return;
-    if (currentMenu?.kind==='layer-menu' && currentMenu.layer===layerId) return closePopover();
-    placeMenu(anchor,'<div class="menu-title">' + esc(layer.name) + '</div>' +
-      menuItem('layer-extract','拖出为节点',node.id,layerId,false,'output',layer.dataUrl ? '' : 'is-disabled') +
-      menuItem('layer-retry','重试这一层',node.id,layerId,false,'retry') +
-      menuItem('layer-rename','重命名',node.id,layerId,false,'edit'),{kind:'layer-menu',id:node.id,layer:layerId,align:'right'});
-  }
 
   function renameInline(element,commit) {
     if (!element || element.querySelector('input')) return;
@@ -2804,12 +3489,6 @@
     field.addEventListener('blur',() => finish(true));
   }
 
-  function startLayerRename(node,layerId) {
-    const element = details.querySelector('[data-layer-name="' + CSS.escape(layerId) + '"]');
-    renameInline(element,(value) => setLayerField(node,layerId,{name:value}));
-  }
-
-  // 拖出为节点：落点在画布，或菜单里放到图层组右侧
   function extractLayer(node,layerId,point) {
     const layer = layerList(node).find((item) => item.id===layerId);
     if (!layer?.dataUrl || layer.status!=='ready') return toast('这一层还没有生成好');
@@ -2831,24 +3510,25 @@
     return {x,y};
   }
 
-  // 一次拖动手势：面板内 = 排序；拖出面板 = 落到画布空白处新建参考节点
-  function blankCanvasAt(x,y) {
-    const hit = document.elementFromPoint(x,y);
-    return Boolean(hit && canvas.contains(hit) && !hit.closest('.node,[data-action],#empty,#drop-overlay,.edge-label'));
+  // 面板里的行操作 --------------------------------------------------------
+  function setLayerField(node,layerId,patch) {
+    step(() => G.updateLayer(state,node.id,layerId,patch));
+    renderGraph();
+    renderBar();
   }
 
-  function layerDragTarget(drag,event) {
-    const box = promptBar.getBoundingClientRect();
-    const inside = event.clientX>=box.left && event.clientX<=box.right && event.clientY>=box.top && event.clientY<=box.bottom;
-    return {inside};
+  function startLayerRename(node,layerId) {
+    const element = esSide.querySelector('[data-layer-name="' + CSS.escape(layerId) + '"]');
+    renameInline(element,(value) => setLayerField(node,layerId,{name:value}));
   }
 
-  details.addEventListener('pointerdown',(event) => {
+  // 拖动排序：列表内上下拖动缩略图左侧的把手
+  esSide.addEventListener('pointerdown',(event) => {
     const grip = event.target.closest('[data-layer-grip]');
-    if (!grip || event.button!==0 || layerDrag || !state) return;
-    const node = lookup(selected?.id);
-    if (node?.type!=='layers') return;
-    layerDrag = {nodeId:node.id,layerId:grip.dataset.layerGrip,pointer:event.pointerId,start:{x:event.clientX,y:event.clientY},active:false,mode:'sort',to:null,grip};
+    if (!grip || event.button!==0 || layerDrag || !state || !layerView) return;
+    const node = lookup(layerView.nodeId);
+    if (!node) return;
+    layerDrag = {nodeId:node.id,layerId:grip.dataset.layerGrip,pointer:event.pointerId,start:{x:event.clientX,y:event.clientY},active:false,to:null,grip};
     grip.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
@@ -2872,22 +3552,13 @@
     }
     drag.ghost.style.left = event.clientX + 12 + 'px';
     drag.ghost.style.top = event.clientY + 12 + 'px';
-    const {inside} = layerDragTarget(drag,event);
-    drag.mode = inside ? 'sort' : 'out';
-    document.body.classList.toggle('layer-dragging-out',!inside);
-    const rows = [...details.querySelectorAll('.layer-row')].filter((row) => row!==drag.row);
+    const rows = [...esSide.querySelectorAll('.layer-row')].filter((row) => row!==drag.row);
     rows.forEach((row) => row.classList.remove('drop-before','drop-after'));
-    if (inside) {
-      let index = 0;
-      for (const row of rows) { const box = row.getBoundingClientRect(); if (event.clientY>box.top+box.height/2) index++; }
-      drag.to = index;
-      const mark = rows[index] ? [rows[index],'drop-before'] : rows.length ? [rows[rows.length-1],'drop-after'] : null;
-      mark?.[0].classList.add(mark[1]);
-    } else {
-      drag.to = null;
-      drag.valid = blankCanvasAt(event.clientX,event.clientY);
-      drag.ghost.classList.toggle('ok',drag.valid);
-    }
+    let index = 0;
+    for (const row of rows) { const box = row.getBoundingClientRect(); if (event.clientY>box.top+box.height/2) index++; }
+    drag.to = index;
+    const mark = rows[index] ? [rows[index],'drop-before'] : rows.length ? [rows[rows.length-1],'drop-after'] : null;
+    mark?.[0].classList.add(mark[1]);
   }
 
   function layerDragEnd(event,cancelled=false) {
@@ -2895,50 +3566,57 @@
     if (!drag || event.pointerId!==drag.pointer) return;
     layerDrag = null;
     drag.ghost?.remove();
-    document.body.classList.remove('layer-dragging-out');
     drag.row?.classList.remove('dragging');
     if (drag.grip.hasPointerCapture?.(drag.pointer)) drag.grip.releasePointerCapture(drag.pointer);
     const node = lookup(drag.nodeId);
-    if (drag.active && node && !cancelled) {
-      if (drag.mode==='out') {
-        if (blankCanvasAt(event.clientX,event.clientY)) {
-          const world = worldPoint(localPoint(event.clientX,event.clientY));
-          extractLayer(node,drag.layerId,{x:world.x-cardSize/2,y:world.y-cardSize/2});
-        } else toast('请把图层放到画布空白处');
-      } else if (drag.to!==null && !layerRunBusy(node)) {
-        const layers = layerList(node);
-        const toIndex = layers.length-1-drag.to;
-        if (layers.findIndex((layer) => layer.id===drag.layerId)!==toIndex) {
-          step(() => G.moveLayer(state,node.id,drag.layerId,toIndex));
-          renderGraph();
-        }
+    if (drag.active && node && !cancelled && drag.to!==null && !layerRunBusy(node)) {
+      const layers = layerList(node);
+      const toIndex = layers.length-1-drag.to;
+      if (layers.findIndex((layer) => layer.id===drag.layerId)!==toIndex) {
+        step(() => G.moveLayer(state,node.id,drag.layerId,toIndex));
+        renderGraph();
       }
     }
     renderBar();
+    renderLayerView(true);
   }
 
-  details.addEventListener('pointermove',layerDragMove);
-  details.addEventListener('pointerup',(event) => layerDragEnd(event));
-  details.addEventListener('pointercancel',(event) => layerDragEnd(event,true));
-  dialog.addEventListener('dblclick',(event) => {
-    const name = event.target.closest('[data-le-name]');
-    const node = lookup(layerEditor?.nodeId);
-    if (name && node) renameInline(name,(value) => renamePart(node,name.dataset.leName,value));
-  });
-  details.addEventListener('dblclick',(event) => {
+  esSide.addEventListener('pointermove',layerDragMove);
+  esSide.addEventListener('pointerup',(event) => layerDragEnd(event));
+  esSide.addEventListener('pointercancel',(event) => layerDragEnd(event,true));
+  esSide.addEventListener('dblclick',(event) => {
+    const partName = event.target.closest('[data-le-name]');
+    if (partName && layerEditor) {
+      const node = lookup(layerEditor.nodeId);
+      if (node) renameInline(partName,(value) => renamePart(node,partName.dataset.leName,value));
+      return;
+    }
     const name = event.target.closest('[data-layer-name]');
-    const node = lookup(selected?.id);
+    const node = lookup(layerView?.nodeId);
     if (name && node?.type==='layers') startLayerRename(node,name.dataset.layerName);
   });
 
   // 手动微调：本地像素运算，结果写回图层并可撤销
-  details.addEventListener('input',(event) => {
+  esSide.addEventListener('input',(event) => {
     const slider = event.target.closest?.('input[data-adjust]');
-    if (!slider) return;
-    const output = slider.parentElement.querySelector('output');
-    if (output) output.textContent = slider.value;
+    if (slider) {
+      const output = slider.parentElement.querySelector('output');
+      if (output) output.textContent = slider.value;
+      return;
+    }
+    const repaintField = event.target.closest?.('[data-lrp]');
+    const rp = layerView?.repaint;
+    if (repaintField && rp) {
+      if (repaintField.dataset.lrp==='prompt') rp.prompt = repaintField.value;
+      else if (repaintField.dataset.lrp==='size') {
+        rp.size = Number(repaintField.value);
+        rp.editor.setSize(rp.size);
+        const output = repaintField.parentElement.querySelector('output');
+        if (output) output.textContent = repaintField.value;
+      }
+    }
   });
-  details.addEventListener('change',async (event) => {
+  esSide.addEventListener('change',async (event) => {
     const slider = event.target.closest?.('input[data-adjust]');
     if (!slider || !hasFn(R,'adjustLayer')) return;
     const node = lookup(slider.dataset.id);
@@ -2948,7 +3626,7 @@
     let memory = adjustMemory.get(key);
     if (!memory || memory.result!==layer.dataUrl) memory = {base:layer.dataUrl,result:layer.dataUrl,values:{brightness:0,contrast:0,hue:0,saturation:0,feather:0}};
     memory.values = {...memory.values};
-    for (const input of details.querySelectorAll('input[data-adjust]')) memory.values[input.dataset.adjust] = Number(input.value);
+    for (const input of esSide.querySelectorAll('input[data-adjust]')) memory.values[input.dataset.adjust] = Number(input.value);
     adjustMemory.set(key,memory);
     try {
       const url = await R.adjustLayer(memory.base,memory.values);
@@ -2967,10 +3645,13 @@
     if (!memory || memory.result!==layer.dataUrl) return;
     adjustMemory.delete(node.id + ':' + layer.id);
     setLayerField(node,layer.id,{dataUrl:memory.base});
+    renderLayerView(true);
     persistNow();
   }
 
-  // ---- 第 1/2 步：蒙版与填补区编辑器（对话框）。像素运算全部走 R.*，部位数据全部走 G.* ----
+  // ================= 第 1/2/3 步：蒙版、填补区、拆分（画布内编辑模式） =================
+  // 像素运算全部走 R.*，部位数据全部走 G.*；侧栏与舞台由上面的 es* 共用。
+
   const partByIndex = (node,index) => (node.parts || []).find((part) => part.index===index);
   const partById = (node,id) => (node.parts || []).find((part) => part.id===id);
   const fillCount = (array) => { let n = 0; for (let i = 0; i<array.length; i++) if (array[i]) n++; return n; };
@@ -3070,73 +3751,6 @@
     return list;
   }
 
-  async function openLayerEditor(node,stepNumber=1) {
-    if (!node || node.type!=='layers' || !maskKernel()) return;
-    const source = lookup(node.sourceId);
-    if (!canSeeImage(source)) return toast('找不到原图，无法编辑蒙版');
-    if (layerRunBusy(node)) return toast('正在运行，请先等待或取消');
-    const w = source.width, h = source.height;
-    const size = {width:w,height:h};
-    const map = node.labelMap ? await R.decodeLabelMap(node.labelMap,size) : R.emptyLabelMap(w,h);
-    const fill = {};
-    for (const part of node.parts || []) {
-      const stored = node.fillMasks?.[part.id];
-      if (stored) fill[part.id] = await R.decodeFillMask(stored,size);
-    }
-    const ed = layerEditor = {nodeId:node.id,step:1,w,h,map,fill,noFill:new Set(node.noFill || []),tool:'segment',radius:30,
-      picture:{dataUrl:source.dataUrl,width:w,height:h},active:(node.parts || [])[0]?.index ?? 0,fillPart:(node.parts || [])[0]?.id,
-      visitedFill:Boolean(node.noFill?.length || Object.keys(node.fillMasks || {}).length),hoverPart:null,confirmFace:false,faceBusy:false,faceController:null,
-      anchorCache:null,resizeObserver:null,
-      undo:[],redo:[],segs:null,initial:{map,fill:{...fill},noFill:new Set(node.noFill || []),partIds:(node.parts || []).map((part) => part.id)}};
-    showDialog('图层拆分 · ' + node.name,
-      '<div class="le-steps" id="le-steps"></div><div class="le-layout"><div class="le-board" id="le-board">' +
-      '<div class="le-rail left" id="le-rail-left"></div>' +
-      '<div class="le-stage" id="le-stage" style="--ratio:' + w/h + '"><img data-le-source alt="原图" draggable="false"><canvas class="le-overlay" aria-label="在原图上标注部位"></canvas></div>' +
-      '<div class="le-rail right" id="le-rail-right"></div>' +
-      '<svg class="le-leaders" id="le-leaders" aria-hidden="true"></svg></div>' +
-      '<aside class="le-side" id="le-side"></aside></div><div class="inline-actions le-foot" id="le-foot"></div>','layer-edit');
-    const imgEl = $('img[data-le-source]',dialog);
-    imgEl.onload = () => { if (layerEditor===ed && dialog.open) layoutCallouts(ed,lookup(ed.nodeId)); };
-    imgEl.src = source.dataUrl;
-    bindEditorCanvas();
-    bindEditorBoard();
-    await setEditorStep(stepNumber);
-  }
-
-  async function setEditorStep(next) {
-    const ed = layerEditor;
-    const node = lookup(ed?.nodeId);
-    if (!node) return;
-    if (next===2) {
-      const radius = Math.round(Math.min(ed.w,ed.h)*0.06);
-      for (const part of node.parts || []) {
-        if (ed.fill[part.id]) continue;
-        try { ed.fill[part.id] = R.suggestFillMask(ed.map,node.parts,part.index,{radius}); }
-        catch { ed.fill[part.id] = new Uint8Array(ed.w*ed.h); }
-      }
-      if (!ed.visitedFill) {
-        ed.visitedFill = true;
-        let suggested = [];
-        if (hasFn(R,'suggestNoFill')) {
-          try { suggested = R.suggestNoFill(ed.map,node.parts || [],ed.fill) || []; }
-          catch { suggested = []; }
-        } else {
-          suggested = (node.parts || []).filter((part) => !fillCount(ed.fill[part.id] || []) || smallPartFallbackRe.test(part.name)).map((part) => part.id);
-        }
-        for (const id of suggested) ed.noFill.add(id);
-      }
-      if (!partById(node,ed.fillPart)) ed.fillPart = (node.parts || [])[0]?.id;
-      ed.tool = 'brush';
-    } else ed.tool = 'segment';
-    ed.step = next;
-    ed.hoverPart = null;
-    ed.confirmFace = false;
-    ed.undo = [];
-    ed.redo = [];
-    G.setPartLabel(state,node.id,{stage:next===1 ? 'mask' : 'fill'});
-    renderEditor();
-  }
-
   function editorCounts(ed) {
     const counts = new Map();
     for (let i = 0; i<ed.map.length; i++) counts.set(ed.map[i],(counts.get(ed.map[i]) || 0)+1);
@@ -3144,95 +3758,6 @@
   }
 
   const fillSummary = (ed,node) => (node.parts || []).filter((part) => !ed.noFill.has(part.id) && ed.fill[part.id] && fillCount(ed.fill[part.id])>0);
-
-  async function runFaceRefine(node) {
-    const ed = layerEditor;
-    if (!ed || !node || ed.faceBusy || !hasFn(R,'requestFacePartMap')) return;
-    const target = generationTarget();
-    if (!target) return toast('放大识别脸部只使用本机生图，请在本机预览中使用');
-    const controller = new AbortController();
-    ed.faceBusy = true;
-    ed.confirmFace = false;
-    ed.faceController = controller;
-    renderEditor();
-    try {
-      const refined = await R.requestFacePartMap(target,{source:ed.picture,parts:node.parts,labelMap:ed.map,confirmed:true},{signal:controller.signal});
-      if (layerEditor!==ed || controller.signal.aborted || lookup(node.id)!==node) return;
-      pushEditorUndo(ed);
-      ed.map = refined;
-      ed.fill = {};
-      ed.visitedFill = false;
-      ed.anchorCache = null;
-      toast('已完成脸部放大识别');
-    } catch (error) {
-      if (!controller.signal.aborted) report(error);
-    } finally {
-      if (ed.faceController===controller) ed.faceController = null;
-      ed.faceBusy = false;
-      if (layerEditor===ed && dialog.open) renderEditor();
-    }
-  }
-
-  function renderEditor() {
-    const ed = layerEditor;
-    const node = lookup(ed?.nodeId);
-    if (!ed || !node || !dialog.open) return;
-    const parts = node.parts || [];
-    $('#le-steps',dialog).innerHTML = [['1','蒙版'],['2','填补区'],['3','拆分']].map(([n,label]) =>
-      '<span class="le-step' + (Number(n)===ed.step ? ' on' : '') + (Number(n)<ed.step ? ' done' : '') + '"><b>' + n + '</b>' + label + '</span>').join('<i></i>');
-    const total = ed.w*ed.h;
-    const counts = editorCounts(ed);
-    const tools = (list) => '<div class="le-tools" role="group" aria-label="工具">' + list.map(([key,label]) =>
-      '<button type="button" class="chip" data-action="le-tool" data-value="' + key + '" aria-current="' + (ed.tool===key) + '">' + label + '</button>').join('') +
-      '<label class="repaint-size"><span>笔刷</span><input type="range" min="1" max="100" value="' + ed.radius + '" data-le="radius" aria-label="笔刷大小"></label></div>';
-    let side;
-    if (ed.step===1) {
-      const legend = parts.slice().reverse().map((part) => {
-        const count = counts.get(part.index) || 0;
-        const empty = count===0;
-        return '<button type="button" class="le-part' + (empty ? ' is-empty' : '') + '" data-action="le-part" data-value="' + part.index + '" aria-current="' + (ed.active===part.index) + '">' +
-          '<i style="background:' + esc(part.color) + '"></i><span class="le-name" data-le-name="' + esc(part.id) + '">' + esc(part.name) + '</span><small>' + (empty ? '未识别' : (count/total*100).toFixed(1) + '%') + '</small></button>';
-      }).join('') +
-        '<div class="le-part static"><i class="none"></i><span class="le-name">未认领（归入「其他」）</span><small>' + ((counts.get(0) || 0)/total*100).toFixed(1) + '%</small></div>';
-      const active = partByIndex(node,ed.active);
-      const others = parts.filter((part) => part.index!==ed.active);
-      const faceBtn = hasFn(R,'requestFacePartMap') ?
-        '<div class="inline-actions"><button type="button" class="button subtle" data-action="le-face"' + (ed.faceBusy ? ' disabled' : '') + '>' + icon('scan') + (ed.faceBusy ? '识别脸部中…' : '放大识别脸部（1 次调用）') + '</button></div>' : '';
-      const faceConfirm = ed.confirmFace && !ed.faceBusy ?
-        '<div class="le-face-confirm" role="alertdialog" aria-label="确认放大识别脸部"><p>将裁出脸部放大并额外调用 <strong>1</strong> 次生图细化五官，可能消耗积分。</p>' +
-        '<div class="inline-actions"><button type="button" class="button generate-button" data-action="le-face-confirm">' + icon('spark') + '确认调用</button>' +
-        '<button type="button" class="button subtle" data-action="le-face-cancel">取消</button></div></div>' : '';
-      side = tools([['segment','选块'],['brush','画笔'],['erase','橡皮']]) +
-        '<div class="le-legend" aria-label="图例">' + legend + '</div>' +
-        '<div class="inline-actions"><button type="button" class="button subtle" data-action="le-add-part"' + (parts.length<12 ? '' : ' disabled') + '>' + icon('plus') + '新增部位</button>' +
-        '<button type="button" class="button subtle" data-action="le-del-part"' + (active && parts.length>2 ? '' : ' disabled') + '>' + icon('trash') + '删除</button>' +
-        '<select class="form-input le-merge" data-le="merge" aria-label="合并到"' + (others.length ? '' : ' disabled') + '><option value="">合并到…</option>' +
-        others.map((part) => '<option value="' + esc(part.id) + '">' + esc(part.name) + '</option>').join('') + '</select></div>' +
-        faceBtn + faceConfirm +
-        '<p class="item-note">选中图例或两侧引线标签后，点分区或涂抹即可改归属；双击部位名可改名。第 1 步之后不再有额外调用。</p>';
-    } else {
-      const need = fillSummary(ed,node);
-      const rows = parts.slice().reverse().map((part) => {
-        const empty = (counts.get(part.index) || 0)===0;
-        return '<div class="le-part' + (empty ? ' is-empty' : '') + '" data-action="le-fill-part" data-value="' + esc(part.id) + '" role="button" tabindex="0" aria-current="' + (ed.fillPart===part.id) + '">' +
-          '<i style="background:' + esc(part.color) + '"></i><span class="le-name">' + esc(part.name) + '</span>' +
-          (empty ? '<small>未识别</small>' : '') +
-          '<label class="le-nofill"><input type="checkbox" data-le-nofill="' + esc(part.id) + '"' + (ed.noFill.has(part.id) ? ' checked' : '') + '><span>此层不需要补画</span></label></div>';
-      }).join('');
-      side = tools([['brush','画笔（增加）'],['erase','橡皮（减少）']]) + '<div class="le-legend" aria-label="图层">' + rows + '</div>' +
-        '<p class="le-summary" aria-live="polite">需补画 <b>' + need.length + '</b> 层 · 预计调用 <b>' + need.length + '</b> 次（其余层直接用原图像素，0 次调用）</p>' +
-        '<p class="item-note">红色斜线 = 建议填补区（被上层盖住、紧邻可见部分的一圈）。</p>';
-    }
-    $('#le-side',dialog).innerHTML = side;
-    $('#le-foot',dialog).innerHTML =
-      '<button type="button" class="button subtle" data-action="le-undo"' + (ed.undo.length ? '' : ' disabled') + '>撤销</button>' +
-      '<button type="button" class="button subtle" data-action="le-redo"' + (ed.redo.length ? '' : ' disabled') + '>重做</button>' +
-      '<span class="bar-spacer"></span>' +
-      (ed.step===2 ? '<button type="button" class="button subtle" data-action="le-back">上一步</button>' : '') +
-      (ed.step===1 ? '<button type="button" class="button generate-button" data-action="le-next">下一步：填补区</button>' :
-        '<button type="button" class="button generate-button" data-action="le-confirm">' + icon('spark') + '确认拆分</button>');
-    paintEditor();
-  }
 
   function hexRgb(hex) {
     const value = /^#[\da-f]{6}$/i.test(hex) ? parseInt(hex.slice(1),16) : 0x9aa8b8;
@@ -3260,16 +3785,219 @@
     return pos;
   }
 
+
+  let editorOpening = false;
+  async function openLayerEditor(node,stepNumber=1,options = {}) {
+    if (!node || node.type!=='layers' || !maskKernel() || layerEditor || editorOpening) return;
+    const source = lookup(node.sourceId);
+    if (!canSeeImage(source)) return toast('找不到原图，无法编辑蒙版');
+    if (layerRunBusy(node)) return toast('正在运行，请先等待或取消');
+    editorOpening = true;
+    try {
+      const w = source.width, h = source.height;
+      const size = {width:w,height:h};
+      const map = node.labelMap ? await R.decodeLabelMap(node.labelMap,size) : R.emptyLabelMap(w,h);
+      const fill = {};
+      for (const part of node.parts || []) {
+        const stored = node.fillMasks?.[part.id];
+        if (stored) fill[part.id] = await R.decodeFillMask(stored,size);
+      }
+      const returnTo = layerView ? 'layers' : null;
+      if (layerView) { cancelLayerRepaint(false); layerView = null; layerBitmaps.clear(); }
+      const wanted = options.partId ? partById(node,options.partId) : null;
+      const ed = layerEditor = {nodeId:node.id,step:1,w,h,map,fill,noFill:new Set(node.noFill || []),tool:'segment',touched:false,radius:30,
+        picture:{dataUrl:source.dataUrl,width:w,height:h},active:wanted?.index ?? (node.parts || [])[0]?.index ?? 0,fillPart:wanted?.id ?? (node.parts || [])[0]?.id,
+        visitedFill:Boolean(node.noFill?.length || Object.keys(node.fillMasks || {}).length),hoverPart:null,confirmFace:false,faceBusy:false,faceController:null,
+        anchorCache:null,undo:[],redo:[],segs:null,painting:null,last:null,
+        sel:null,selRuns:null,antPhase:0,wand:{tol:32,contiguous:true,instant:false},pixels:null,maskVisible:true,peek:false,dirty:false,exitAsk:false,
+        prevStage:node.stage,returnTo,initialGraph:G.snapshotGraph(state),
+        initial:{map,fill:{...fill},noFill:new Set(node.noFill || []),partIds:(node.parts || []).map((part) => part.id)}};
+      showEditorStage(w,h,'edit');
+      esSource.src = source.dataUrl;
+      await setEditorStep(stepNumber);
+    } finally { editorOpening = false; }
+  }
+
+  function setEditSel(ed,mask) {
+    const has = mask && hasWand() && !CanvasSelection.isEmpty(mask);
+    ed.sel = has ? mask : null;
+    ed.selRuns = has ? mergeOutline(CanvasSelection.outlineSegments(mask,ed.w,ed.h)) : null;
+    if (has) startAnts();
+    paintAnts();
+    refreshSelUi(ed);
+  }
+
+  function refreshSelUi(ed) {
+    const info = $('[data-sel-info]',esSide);
+    if (info) info.textContent = ed.sel ? '选区 ' + CanvasSelection.count(ed.sel).toLocaleString('zh-CN') + ' 像素' : '当前没有选区';
+    const commit = $('[data-action="le-commit-sel"]',esSide);
+    if (commit) commit.disabled = !ed.sel;
+  }
+
+  async function setEditorStep(next) {
+    const ed = layerEditor;
+    const node = lookup(ed?.nodeId);
+    if (!node) return;
+    if (next===2) {
+      const radius = Math.round(Math.min(ed.w,ed.h)*0.06);
+      for (const part of node.parts || []) {
+        if (ed.fill[part.id]) continue;
+        try { ed.fill[part.id] = R.suggestFillMask(ed.map,node.parts,part.index,{radius}); }
+        catch { ed.fill[part.id] = new Uint8Array(ed.w*ed.h); }
+      }
+      if (!ed.visitedFill) {
+        ed.visitedFill = true;
+        let suggested = [];
+        if (hasFn(R,'suggestNoFill')) {
+          try { suggested = R.suggestNoFill(ed.map,node.parts || [],ed.fill) || []; }
+          catch { suggested = []; }
+        } else {
+          suggested = (node.parts || []).filter((part) => !fillCount(ed.fill[part.id] || []) || smallPartFallbackRe.test(part.name)).map((part) => part.id);
+        }
+        for (const id of suggested) ed.noFill.add(id);
+      }
+    }
+    if (!partById(node,ed.fillPart)) ed.fillPart = (node.parts || [])[0]?.id;
+    if (!ed.touched) ed.tool = next===1 ? 'segment' : 'brush';
+    else if (next>1 && ed.tool==='segment') ed.tool = 'brush';
+    ed.step = next;
+    ed.hoverPart = null;
+    ed.confirmFace = false;
+    ed.exitAsk = false;
+    ed.undo = [];
+    ed.redo = [];
+    setEditSel(ed,null);
+    G.setPartLabel(state,node.id,{stage:next===1 ? 'mask' : 'fill'});
+    fitStage();
+    renderEditor();
+  }
+
+  async function runFaceRefine(node) {
+    const ed = layerEditor;
+    if (!ed || !node || ed.faceBusy || !hasFn(R,'requestFacePartMap')) return;
+    const target = generationTarget();
+    if (!target) return toast('放大识别脸部只使用本机生图，请在本机预览中使用');
+    const controller = new AbortController();
+    ed.faceBusy = true;
+    ed.confirmFace = false;
+    ed.faceController = controller;
+    renderEditor();
+    try {
+      const refined = await R.requestFacePartMap(target,{source:ed.picture,parts:node.parts,labelMap:ed.map,confirmed:true},{signal:controller.signal});
+      if (layerEditor!==ed || controller.signal.aborted || lookup(node.id)!==node) return;
+      pushEditorUndo(ed);
+      ed.map = refined;
+      ed.fill = {};
+      ed.visitedFill = false;
+      ed.anchorCache = null;
+      toast('已完成脸部放大识别');
+    } catch (error) {
+      if (!controller.signal.aborted) report(error);
+    } finally {
+      if (ed.faceController===controller) ed.faceController = null;
+      ed.faceBusy = false;
+      if (layerEditor===ed) renderEditor();
+    }
+  }
+
+  const checkHtml = (label,attrs,checked) => '<label class="check"><input type="checkbox" ' + attrs + (checked ? ' checked' : '') + '><span>' + label + '</span></label>';
+  const rangeHtml = (label,attrs,value,min,max,suffix = '') => '<label class="ctl-row"><span>' + label + '</span><input type="range" min="' + min + '" max="' + max + '" value="' + value + '" ' + attrs + ' aria-label="' + label + '"><output>' + value + suffix + '</output></label>';
+  const displayedParts = (node) => (node.parts || []).slice().reverse();
+
+  function toolOptionsHtml(ed,node) {
+    const parts = [];
+    if (ed.tool==='wand') {
+      parts.push(rangeHtml('容差','data-le="tol"',ed.wand.tol,0,100));
+      parts.push('<div class="ep-checks">' + checkHtml('连续','data-le="contiguous"',ed.wand.contiguous) + checkHtml('点击即归属','data-le="instant"',ed.wand.instant) + '</div>');
+    } else if (ed.tool==='segment') {
+      parts.push('<p class="item-note">点一块直接归入当前部位；Shift / Alt + 点击改为加入 / 减去选区。</p>');
+    } else parts.push(rangeHtml('笔刷','data-le="radius"',ed.radius,1,100));
+    if (hasWand() && ed.step<3 && (ed.tool==='wand' || ed.sel || ed.tool==='segment')) {
+      const target = ed.step===1 ? partByIndex(node,ed.active) : partById(node,ed.fillPart);
+      parts.push('<div class="ep-selbar"><small data-sel-info>' + (ed.sel ? '选区 ' + CanvasSelection.count(ed.sel).toLocaleString('zh-CN') + ' 像素' : '当前没有选区') + '</small>' +
+        '<div class="seg" role="group" aria-label="选区操作">' + [['all','全选'],['none','取消选择'],['invert','反选'],['grow','扩大 1px'],['shrink','收缩 1px']].map(([key,label]) =>
+          '<button type="button" data-action="le-sel" data-value="' + key + '">' + label + '</button>').join('') + '</div>' +
+        '<button type="button" class="button generate-button" data-action="le-commit-sel"' + (ed.sel ? '' : ' disabled') + '>' + icon('check') + (ed.step===1 ? '归入「' + esc(target?.name || '部位') + '」' : '加入「' + esc(target?.name || '部位') + '」的填补区') + '</button></div>');
+    }
+    return '<section class="ep-sec"><h4>工具选项</h4>' + parts.join('') + '</section>';
+  }
+
+  function renderEditor() {
+    const ed = layerEditor;
+    const node = lookup(ed?.nodeId);
+    if (!ed || !node) return;
+    const parts = node.parts || [];
+    const shown = displayedParts(node);
+    const total = ed.w*ed.h;
+    const counts = editorCounts(ed);
+    let body;
+    if (ed.step===1) {
+      const legend = shown.map((part,index) => {
+        const count = counts.get(part.index) || 0;
+        const empty = count===0;
+        return '<button type="button" class="le-part' + (empty ? ' is-empty' : '') + '" data-action="le-part" data-value="' + part.index + '" aria-current="' + (ed.active===part.index) + '">' +
+          '<kbd>' + (index<9 ? index+1 : '') + '</kbd><i style="background:' + esc(part.color) + '"></i><span class="le-name" data-le-name="' + esc(part.id) + '">' + esc(part.name) + '</span><small>' + (empty ? '未识别' : (count/total*100).toFixed(1) + '%') + '</small></button>';
+      }).join('') +
+        '<div class="le-part static"><kbd></kbd><i class="none"></i><span class="le-name">未认领（归入「其他」）</span><small>' + ((counts.get(0) || 0)/total*100).toFixed(1) + '%</small></div>';
+      const active = partByIndex(node,ed.active);
+      const others = parts.filter((part) => part.index!==ed.active);
+      const faceBtn = hasFn(R,'requestFacePartMap') ?
+        '<button type="button" class="lc-btn" data-action="le-face"' + (ed.faceBusy ? ' disabled' : '') + '>' + icon('scan') + '<span>' + (ed.faceBusy ? '识别脸部中…' : '放大识别脸部') + '</span><small>1 次调用</small></button>' : '';
+      const faceConfirm = ed.confirmFace && !ed.faceBusy ?
+        '<div class="le-face-confirm" role="alertdialog" aria-label="确认放大识别脸部"><p>将裁出脸部放大并额外调用 <strong>1</strong> 次生图细化五官，可能消耗积分。</p>' +
+        '<div class="inline-actions"><button type="button" class="button generate-button" data-action="le-face-confirm">' + icon('spark') + '确认调用</button>' +
+        '<button type="button" class="button" data-action="le-face-cancel">取消</button></div></div>' : '';
+      body = toolOptionsHtml(ed,node) +
+        '<section class="ep-sec"><h4>部位</h4><div class="le-legend" aria-label="图例">' + legend + '</div>' +
+        '<div class="inline-actions"><button type="button" class="button" data-action="le-add-part"' + (parts.length<12 ? '' : ' disabled') + '>' + icon('plus') + '新增</button>' +
+        '<button type="button" class="button" data-action="le-del-part"' + (active && parts.length>2 ? '' : ' disabled') + '>' + icon('trash') + '删除</button>' +
+        '<select class="form-input le-merge" data-le="merge" aria-label="合并到"' + (others.length ? '' : ' disabled') + '><option value="">合并到…</option>' +
+        others.map((part) => '<option value="' + esc(part.id) + '">' + esc(part.name) + '</option>').join('') + '</select></div>' +
+        faceBtn + faceConfirm +
+        '<p class="item-note">选中部位后点分区或涂抹即可改归属；双击部位名改名；第 1 步之后不再有额外调用。</p></section>';
+    } else if (ed.step===2) {
+      const need = fillSummary(ed,node);
+      const rows = shown.map((part,index) => {
+        const empty = (counts.get(part.index) || 0)===0;
+        return '<div class="le-part' + (empty ? ' is-empty' : '') + '" data-action="le-fill-part" data-value="' + esc(part.id) + '" role="button" tabindex="0" aria-current="' + (ed.fillPart===part.id) + '">' +
+          '<kbd>' + (index<9 ? index+1 : '') + '</kbd><i style="background:' + esc(part.color) + '"></i><span class="le-name">' + esc(part.name) + '</span>' +
+          (empty ? '<small>未识别</small>' : '') +
+          '<label class="check le-nofill"><input type="checkbox" data-le-nofill="' + esc(part.id) + '"' + (ed.noFill.has(part.id) ? ' checked' : '') + '><span>此层不需要补画</span></label></div>';
+      }).join('');
+      body = toolOptionsHtml(ed,node) + '<section class="ep-sec"><h4>逐层补画区</h4><div class="le-legend" aria-label="图层">' + rows + '</div>' +
+        '<p class="le-summary" aria-live="polite">需补画 <b>' + need.length + '</b> 层 · 预计调用 <b>' + need.length + '</b> 次（其余层直接用原图像素，0 次调用）</p>' +
+        '<p class="item-note">红色斜线 = 建议填补区（被上层盖住、紧邻可见部分的一圈）。</p></section>';
+    } else {
+      const ids = affectedLayers(ed,node);
+      const need = fillSummary(ed,node).filter((part) => ids.includes(part.id));
+      body = '<section class="ep-sec"><h4>确认拆分</h4>' + (ids.length ?
+        '<p class="le-summary" aria-live="polite">本次重跑 <b>' + ids.length + '</b> 层 · 需补画 <b>' + need.length + '</b> 层 · 预计调用 <b>' + need.length + '</b> 次</p>' +
+        '<div class="le-legend">' + shown.filter((part) => ids.includes(part.id)).map((part) => '<div class="le-part static"><kbd></kbd><i style="background:' + esc(part.color) + '"></i><span class="le-name">' + esc(part.name) + '</span><small>' +
+          (need.includes(part) ? '补画' : '用原图像素') + '</small></div>').join('') + '</div>' :
+        '<p class="le-summary">蒙版和填补区没有改动，图层保持不变。</p>') +
+        '<p class="item-note">开始后会回到图层视图查看进度；可随时取消，也可只重试某一层。</p></section>';
+    }
+    const ask = ed.exitAsk ? '<div class="le-exit-ask" role="alertdialog" aria-label="有未保存的改动"><p>有改动还没有确认拆分。保存后可随时回来继续。</p>' +
+      '<div class="inline-actions"><button type="button" class="button generate-button" data-action="le-exit-save">保存并退出</button>' +
+      '<button type="button" class="button" data-action="le-exit-discard">放弃改动</button>' +
+      '<button type="button" class="button" data-action="le-exit-cancel">继续编辑</button></div></div>' : '';
+    const foot = ed.step===1 ? '<button type="button" class="button generate-button" data-action="le-next">下一步：填补区</button>' :
+      ed.step===2 ? '<button type="button" class="button" data-action="le-back">上一步</button><button type="button" class="button generate-button" data-action="le-next">下一步：确认</button>' :
+      '<button type="button" class="button" data-action="le-back">上一步</button><button type="button" class="button generate-button" data-action="le-confirm">' + icon('spark') + '开始拆分</button>';
+    setPanel('<div class="ep-title"><strong>图层拆分</strong><span class="ep-sub">' + esc(node.name) + '</span></div>' + stepsHtml(ed.step,'edit',node),ask + body,foot);
+    renderStageToolbar();
+    paintEditor();
+  }
+
   function updateCalloutHighlight(ed) {
-    const board = $('#le-board',dialog);
-    if (!board || !ed) return;
+    if (!ed) return;
     const hover = ed.hoverPart;
-    for (const btn of board.querySelectorAll('.le-callout')) {
+    for (const btn of editorStage.querySelectorAll('.le-callout')) {
       const idx = Number(btn.dataset.index);
       btn.classList.toggle('is-hot',hover!==null && idx===hover);
       btn.classList.toggle('is-dim',hover!==null && idx!==hover);
     }
-    for (const grp of board.querySelectorAll('.le-leader')) {
+    for (const grp of editorStage.querySelectorAll('.le-leader')) {
       const idx = Number(grp.dataset.index);
       grp.classList.toggle('is-hot',hover!==null && idx===hover);
       grp.classList.toggle('is-dim',hover!==null && idx!==hover);
@@ -3277,12 +4005,16 @@
   }
 
   function layoutCallouts(ed,node) {
-    const board = $('#le-board',dialog);
-    const stage = $('#le-stage',dialog);
-    const leftRail = $('#le-rail-left',dialog);
-    const rightRail = $('#le-rail-right',dialog);
-    const svg = $('#le-leaders',dialog);
-    if (!ed || !node || !board || !stage || !leftRail || !rightRail || !svg) return;
+    const leftRail = $('#le-rail-left');
+    const rightRail = $('#le-rail-right');
+    const svg = $('#le-leaders');
+    if (!ed || !node || layerEditor!==ed) return;
+    if (ed.step>2) {
+      leftRail.innerHTML = '';
+      rightRail.innerHTML = '';
+      svg.innerHTML = '';
+      return;
+    }
     const parts = node.parts || [];
     const anchors = editorAnchors(ed,parts);
     const total = ed.w*ed.h;
@@ -3310,10 +4042,6 @@
     const compact = window.innerWidth <= 760;
     const tagH = compact ? 21 : 24;
     const gap = compact ? 4 : 5;
-    const maxCol = Math.max(leftItems.length,rightItems.length);
-    const neededH = maxCol ? maxCol*(tagH + gap) + 10 : 0;
-    board.style.minHeight = neededH ? neededH + 'px' : '';
-
     const renderBtn = (entry) => {
       const {part,pct} = entry;
       const current = ed.step===1 ? ed.active===part.index : ed.fillPart===part.id;
@@ -3324,23 +4052,19 @@
     leftRail.innerHTML = leftItems.map(renderBtn).join('');
     rightRail.innerHTML = rightItems.map(renderBtn).join('');
 
-    const bRect = board.getBoundingClientRect();
-    const sRect = stage.getBoundingClientRect();
-    if (sRect.width < 8 || sRect.height < 8 || bRect.width < 8) {
-      requestAnimationFrame(() => { if (layerEditor===ed && dialog.open) layoutCallouts(ed,lookup(ed.nodeId)); });
-      return;
-    }
-    const stageLeft = sRect.left - bRect.left;
-    const stageTop = sRect.top - bRect.top;
-    const boardH = Math.max(bRect.height,neededH);
-    const toStage = (entry) => {
-      entry.ax = stageLeft + (entry.anchor.x + 0.5)/ed.w*sRect.width;
-      entry.ay = stageTop + (entry.anchor.y + 0.5)/ed.h*sRect.height;
+    const bRect = esBoard.getBoundingClientRect();
+    const sRect = esFrame.getBoundingClientRect();
+    if (bRect.width < 8 || bRect.height < 8) return;
+    const toBoard = (entry) => {
+      entry.ax = sRect.left - bRect.left + (entry.anchor.x + 0.5)/ed.w*sRect.width;
+      entry.ay = sRect.top - bRect.top + (entry.anchor.y + 0.5)/ed.h*sRect.height;
     };
-    leftItems.forEach(toStage);
-    rightItems.forEach(toStage);
-
+    leftItems.forEach(toBoard);
+    rightItems.forEach(toBoard);
+    const boardH = bRect.height;
     const placeColumn = (rail,items) => {
+      // 锚点在视野外时先夹回舞台范围，避免标签堆到边缘外
+      for (const entry of items) entry.ay = Math.max(tagH,Math.min(boardH-tagH,entry.ay));
       const ys = solveCalloutColumn(items,tagH,gap,boardH);
       const buttons = [...rail.querySelectorAll('.le-callout')];
       const railTop = rail.getBoundingClientRect().top - bRect.top;
@@ -3352,10 +4076,6 @@
     placeColumn(leftRail,leftItems);
     placeColumn(rightRail,rightItems);
 
-    const bRect2 = board.getBoundingClientRect();
-    const sRect2 = stage.getBoundingClientRect();
-    const sLeft2 = sRect2.left - bRect2.left, sRight2 = sRect2.right - bRect2.left;
-    const sTop2 = sRect2.top - bRect2.top;
     const lines = [];
     const drawSide = (rail,items,side) => {
       const buttons = [...rail.querySelectorAll('.le-callout')];
@@ -3363,11 +4083,12 @@
         const btn = buttons[i];
         if (!btn) return;
         const r = btn.getBoundingClientRect();
-        const sx = side==='left' ? (r.right - bRect2.left) : (r.left - bRect2.left);
-        const sy = r.top - bRect2.top + r.height/2;
-        const ax = sLeft2 + (entry.anchor.x + 0.5)/ed.w*sRect2.width;
-        const ay = sTop2 + (entry.anchor.y + 0.5)/ed.h*sRect2.height;
-        const elbow = side==='left' ? Math.max(sx + 4,sLeft2 - 5) : Math.min(sx - 4,sRight2 + 5);
+        const sx = side==='left' ? (r.right - bRect.left) : (r.left - bRect.left);
+        const sy = r.top - bRect.top + r.height/2;
+        const ax = sRect.left - bRect.left + (entry.anchor.x + 0.5)/ed.w*sRect.width;
+        const ay = sRect.top - bRect.top + (entry.anchor.y + 0.5)/ed.h*sRect.height;
+        const sLeft = sRect.left - bRect.left, sRight = sRect.right - bRect.left;
+        const elbow = side==='left' ? Math.max(sx + 4,Math.min(sLeft - 5,ax)) : Math.min(sx - 4,Math.max(sRight + 5,ax));
         const pts = sx.toFixed(1) + ',' + sy.toFixed(1) + ' ' + elbow.toFixed(1) + ',' + sy.toFixed(1) + ' ' + ax.toFixed(1) + ',' + ay.toFixed(1);
         const color = esc(entry.part.color);
         lines.push('<g class="le-leader" data-index="' + entry.part.index + '">' +
@@ -3379,7 +4100,7 @@
     };
     drawSide(leftRail,leftItems,'left');
     drawSide(rightRail,rightItems,'right');
-    svg.setAttribute('viewBox','0 0 ' + Math.round(bRect2.width) + ' ' + Math.round(bRect2.height));
+    svg.setAttribute('viewBox','0 0 ' + Math.round(bRect.width) + ' ' + Math.round(bRect.height));
     svg.innerHTML = lines.join('');
     updateCalloutHighlight(ed);
   }
@@ -3387,11 +4108,11 @@
   function paintEditorPixels() {
     const ed = layerEditor;
     const node = lookup(ed?.nodeId);
-    const overlay = $('.le-overlay',dialog);
-    if (!ed || !node || !overlay) return;
-    overlay.width = ed.w;
-    overlay.height = ed.h;
-    const context = overlay.getContext('2d');
+    if (!ed || !node) return;
+    esOverlay.style.visibility = ed.maskVisible && !ed.peek ? '' : 'hidden';
+    esOverlay.width = ed.w;
+    esOverlay.height = ed.h;
+    const context = esOverlay.getContext('2d');
     const image = context.createImageData(ed.w,ed.h);
     const colors = new Map((node.parts || []).map((part) => [part.index,hexRgb(part.color)]));
     const hover = ed.hoverPart;
@@ -3429,35 +4150,27 @@
     if (!ed || !node) return;
     paintEditorPixels();
     layoutCallouts(ed,node);
+    paintAnts();
   }
 
-  function bindEditorBoard() {
-    const board = $('#le-board',dialog);
+  // 标签悬停：高亮对应部位并压暗其余部位
+  editorStage.addEventListener('pointerover',(event) => {
     const ed = layerEditor;
-    if (!board || !ed) return;
-    const setHover = (next) => {
-      if (layerEditor!==ed || ed.hoverPart===next) return;
-      ed.hoverPart = next;
+    const btn = event.target.closest?.('.le-callout');
+    if (ed && btn && ed.hoverPart!==Number(btn.dataset.index)) {
+      ed.hoverPart = Number(btn.dataset.index);
       updateCalloutHighlight(ed);
       paintEditorPixels();
-    };
-    board.addEventListener('pointerover',(event) => {
-      const btn = event.target.closest?.('.le-callout');
-      if (btn) setHover(Number(btn.dataset.index));
-    });
-    board.addEventListener('pointerout',(event) => {
-      const btn = event.target.closest?.('.le-callout');
-      if (!btn) return;
-      const to = event.relatedTarget?.closest?.('.le-callout');
-      if (!to) setHover(null);
-    });
-    if (typeof ResizeObserver==='function') {
-      ed.resizeObserver = new ResizeObserver(() => {
-        if (layerEditor===ed && dialog.open) layoutCallouts(ed,lookup(ed.nodeId));
-      });
-      ed.resizeObserver.observe(board);
     }
-  }
+  });
+  editorStage.addEventListener('pointerout',(event) => {
+    const ed = layerEditor;
+    const btn = event.target.closest?.('.le-callout');
+    if (!ed || !btn || event.relatedTarget?.closest?.('.le-callout')) return;
+    ed.hoverPart = null;
+    updateCalloutHighlight(ed);
+    paintEditorPixels();
+  });
 
   // 编辑器内撤销：像素数组是不可变的（paintLabel 返回新数组），图层组数据用整图快照恢复。
   const editorSnapshot = (ed) => ({map:ed.map,fill:{...ed.fill},noFill:new Set(ed.noFill),graph:G.snapshotGraph(state)});
@@ -3466,6 +4179,7 @@
     ed.map = snapshot.map;
     ed.fill = {...snapshot.fill};
     ed.noFill = new Set(snapshot.noFill);
+    ed.anchorCache = null;
     G.restoreGraph(state,snapshot.graph);
   }
 
@@ -3473,55 +4187,168 @@
     ed.undo.push(editorSnapshot(ed));
     if (ed.undo.length>30) ed.undo.shift();
     ed.redo = [];
+    ed.dirty = true;
   }
 
-  function bindEditorCanvas() {
-    const overlay = $('.le-overlay',dialog);
-    let last = null;
-    const pixel = (event) => {
-      const box = overlay.getBoundingClientRect();
-      const ed = layerEditor;
-      return {x:Math.max(0,Math.min(ed.w-1,Math.floor((event.clientX-box.left)/box.width*ed.w))),y:Math.max(0,Math.min(ed.h-1,Math.floor((event.clientY-box.top)/box.height*ed.h)))};
-    };
-    const apply = async (point) => {
-      const ed = layerEditor;
-      const node = lookup(ed?.nodeId);
-      if (!node) return;
-      const radius = Math.max(1,Math.round(ed.radius/100*0.2*Math.max(ed.w,ed.h)));
-      const points = last ? [last,point] : [point];
-      const mode = ed.tool==='erase' ? 'erase' : 'brush';
-      if (ed.step===1) {
-        if (ed.tool==='segment') {
-          if (!ed.segs) ed.segs = await R.superpixels(ed.picture);
-          ed.map = R.paintLabel(ed.map,{mode:'segment',segmentId:ed.segs.segments[point.y*ed.w+point.x],index:ed.active,segments:ed.segs.segments});
-        } else ed.map = R.paintLabel(ed.map,{mode,points,radius,index:ed.active});
-      } else if (ed.fillPart) {
-        ed.fill[ed.fillPart] = R.paintLabel(ed.fill[ed.fillPart] || new Uint8Array(ed.w*ed.h),{mode,points,radius,index:255,width:ed.w,height:ed.h});
-        ed.noFill.delete(ed.fillPart);
-      }
-      last = point;
-      paintEditor();
-    };
-    overlay.addEventListener('pointerdown',async (event) => {
-      const ed = layerEditor;
-      if (!ed || event.button!==0) return;
-      event.preventDefault();
-      overlay.setPointerCapture(event.pointerId);
+  function editorHistory(kind) {
+    const ed = layerEditor;
+    if (!ed) return;
+    const from = kind==='undo' ? ed.undo : ed.redo;
+    const to = kind==='undo' ? ed.redo : ed.undo;
+    const snapshot = from.pop();
+    if (!snapshot) return;
+    to.push(editorSnapshot(ed));
+    restoreEditorSnapshot(ed,snapshot);
+    renderEditor();
+  }
+
+  const brushRadiusPx = (ed) => Math.max(1,Math.round(ed.radius/100*0.2*Math.max(ed.w,ed.h)));
+
+  async function strokeApply(ed,point) {
+    const node = lookup(ed.nodeId);
+    if (!node) return;
+    const radius = brushRadiusPx(ed);
+    const points = ed.last ? [ed.last,point] : [point];
+    const mode = ed.tool==='erase' ? 'erase' : 'brush';
+    if (ed.step===1) {
+      if (ed.tool==='segment') {
+        if (!ed.segs) ed.segs = await R.superpixels(ed.picture);
+        ed.map = R.paintLabel(ed.map,{mode:'segment',segmentId:ed.segs.segments[point.y*ed.w+point.x],index:ed.active,segments:ed.segs.segments});
+      } else ed.map = R.paintLabel(ed.map,{mode,points,radius,index:ed.active});
+      ed.anchorCache = null;
+    } else if (ed.fillPart) {
+      ed.fill[ed.fillPart] = R.paintLabel(ed.fill[ed.fillPart] || new Uint8Array(ed.w*ed.h),{mode,points,radius,index:255,width:ed.w,height:ed.h});
+      ed.noFill.delete(ed.fillPart);
+    }
+    ed.last = point;
+    if (!ed.paintFrame) ed.paintFrame = requestAnimationFrame(() => { ed.paintFrame = 0; if (layerEditor===ed) paintEditorPixels(); });
+  }
+
+  async function editorPixels(ed) {
+    if (ed.pixels) return ed.pixels;
+    const picture = await loadPicture(ed.picture.dataUrl);
+    const surface = document.createElement('canvas');
+    surface.width = ed.w;
+    surface.height = ed.h;
+    const context = surface.getContext('2d',{willReadFrequently:true});
+    context.drawImage(picture,0,0,ed.w,ed.h);
+    ed.pixels = {data:context.getImageData(0,0,ed.w,ed.h).data,width:ed.w,height:ed.h};
+    return ed.pixels;
+  }
+
+  function applySelection(ed,add,event) {
+    const mode = event.shiftKey && event.altKey ? 'intersect' : event.shiftKey ? 'add' : event.altKey ? 'subtract' : 'replace';
+    setEditSel(ed,CanvasSelection.combine(ed.sel,add,mode));
+    if (ed.wand.instant && ed.tool==='wand' && ed.sel) commitSelection(ed);
+  }
+
+  async function wandClick(ed,point,event) {
+    const pixels = await editorPixels(ed);
+    if (layerEditor!==ed) return;
+    applySelection(ed,CanvasSelection.wandSelect(pixels,point.x,point.y,{tolerance:ed.wand.tol,contiguous:ed.wand.contiguous}),event);
+  }
+
+  async function segmentSelect(ed,point,event) {
+    if (!ed.segs) ed.segs = await R.superpixels(ed.picture);
+    if (layerEditor!==ed) return;
+    const segments = ed.segs.segments;
+    const id = segments[point.y*ed.w+point.x];
+    const add = new Uint8Array(ed.w*ed.h);
+    for (let i = 0; i<add.length; i++) if (segments[i]===id) add[i] = 255;
+    applySelection(ed,add,event);
+  }
+
+  // Enter / 归入按钮：把当前选区写入当前部位（第 1 步）或当前层的填补区（第 2 步），算一个编辑器撤销步骤
+  function commitSelection(ed) {
+    const node = lookup(ed.nodeId);
+    if (!node || !ed.sel) return;
+    if (ed.step===1) {
+      if (!partByIndex(node,ed.active)) return toast('请先选中一个部位');
       pushEditorUndo(ed);
-      last = null;
-      ed.painting = event.pointerId;
-      try { await apply(pixel(event)); } catch (error) { report(error); }
-    });
-    overlay.addEventListener('pointermove',(event) => { if (layerEditor?.painting===event.pointerId) apply(pixel(event)).catch(report); });
-    const finish = (event) => {
-      const ed = layerEditor;
-      if (!ed || ed.painting!==event.pointerId) return;
-      ed.painting = null;
-      last = null;
-      renderEditor();
-    };
-    overlay.addEventListener('pointerup',finish);
-    overlay.addEventListener('pointercancel',finish);
+      const next = labelCopy(ed,ed.map);
+      for (let i = 0; i<next.length; i++) if (ed.sel[i]) next[i] = ed.active;
+      ed.map = next;
+      ed.anchorCache = null;
+    } else if (ed.step===2 && ed.fillPart) {
+      pushEditorUndo(ed);
+      const next = labelCopy(ed,ed.fill[ed.fillPart]);
+      for (let i = 0; i<next.length; i++) if (ed.sel[i]) next[i] = 255;
+      ed.fill[ed.fillPart] = next;
+      ed.noFill.delete(ed.fillPart);
+    } else return;
+    setEditSel(ed,null);
+    renderEditor();
+  }
+
+  function selectionOp(ed,kind) {
+    if (!hasWand()) return;
+    const n = ed.w*ed.h;
+    if (kind==='all') setEditSel(ed,new Uint8Array(n).fill(255));
+    else if (kind==='none') setEditSel(ed,null);
+    else if (kind==='invert') setEditSel(ed,CanvasSelection.invert(ed.sel || new Uint8Array(n)));
+    else if (ed.sel && kind==='grow') setEditSel(ed,CanvasSelection.grow(ed.sel,ed.w,ed.h,1));
+    else if (ed.sel && kind==='shrink') setEditSel(ed,CanvasSelection.shrink(ed.sel,ed.w,ed.h,1));
+  }
+
+  function editorPointerDown(event) {
+    const ed = layerEditor;
+    if (!ed || ed.step>2 || ed.painting!==null) return;
+    const point = stagePixel(event);
+    if (!point) return;
+    if (ed.tool==='wand') {
+      if (!hasWand()) return;
+      event.preventDefault();
+      wandClick(ed,point,event).catch(report);
+      return;
+    }
+    if (ed.tool==='segment' && (event.shiftKey || event.altKey) && hasWand()) {
+      event.preventDefault();
+      segmentSelect(ed,point,event).catch(report);
+      return;
+    }
+    if (ed.tool==='segment' && ed.step!==1) return;
+    event.preventDefault();
+    esBoard.setPointerCapture(event.pointerId);
+    pushEditorUndo(ed);
+    ed.last = null;
+    ed.painting = event.pointerId;
+    strokeApply(ed,point).catch(report);
+  }
+
+  function editorPointerMove(event) {
+    const ed = layerEditor;
+    if (!ed) return;
+    if (ed.painting===event.pointerId) {
+      const point = stagePixel(event,true);
+      if (point) strokeApply(ed,point).catch(report);
+    }
+    const brushy = ['brush','erase'].includes(ed.tool) && ed.step<3 && !es.space && !es.pan && event.pointerType!=='touch' && !event.target.closest?.('.le-callout');
+    if (brushy) {
+      const box = esBoard.getBoundingClientRect();
+      const diameter = Math.max(4,brushRadiusPx(ed)*2*es.s);
+      esBrush.hidden = false;
+      esBrush.style.width = esBrush.style.height = diameter + 'px';
+      esBrush.style.left = event.clientX-box.left + 'px';
+      esBrush.style.top = event.clientY-box.top + 'px';
+    } else esBrush.hidden = true;
+  }
+
+  function editorPointerUp(event,cancelled) {
+    const ed = layerEditor;
+    if (!ed || ed.painting!==event.pointerId) return;
+    ed.painting = null;
+    ed.last = null;
+    if (esBoard.hasPointerCapture?.(event.pointerId)) esBoard.releasePointerCapture(event.pointerId);
+    renderEditor();
+  }
+
+  function cancelStroke() {
+    const ed = layerEditor;
+    if (!ed || ed.painting===null) return;
+    ed.painting = null;
+    ed.last = null;
+    const snapshot = ed.undo.pop();
+    if (snapshot) { restoreEditorSnapshot(ed,snapshot); renderEditor(); }
   }
 
   // 部位增删改合并：G.addPart / renamePart / mergeParts / removePart；合并、删除前先用 R.remapLabels 重新分配像素
@@ -3546,6 +4373,7 @@
       const png = await R.encodeLabelMap(map);
       if (target) G.mergeParts(state,node.id,[partId],target.id,png); else G.removePart(state,node.id,partId,png);
       ed.map = map;
+      ed.anchorCache = null;
       delete ed.fill[partId];
       ed.noFill.delete(partId);
       ed.active = target ? target.index : (node.parts || [])[0]?.index ?? 0;
@@ -3586,36 +4414,173 @@
     return ids;
   }
 
+  function requestExitEditor() {
+    const ed = layerEditor;
+    if (!ed) return;
+    if (ed.dirty && !ed.exitAsk) { ed.exitAsk = true; renderEditor(); return; }
+    return leaveEditor('save');
+  }
+
+  // 退出编辑：保存 = 写回蒙版 / 填补区 / 不补画清单；放弃 = 恢复到进入时的图层组快照
+  async function leaveEditor(mode = 'save') {
+    const ed = layerEditor;
+    if (!ed) return;
+    ed.faceController?.abort();
+    layerEditor = null;
+    stopAnts();
+    let node = lookup(ed.nodeId);
+    try {
+      if (node && mode==='discard') { G.restoreGraph(state,ed.initialGraph); node = lookup(ed.nodeId); }
+      else if (node) {
+        await commitEditor(ed,node);
+        if (!ed.dirty && ed.prevStage==='done') G.setPartLabel(state,node.id,{stage:'done'});
+      }
+    } catch (error) { report(error); }
+    hideEditorStage();
+    renderGraph();
+    renderBar();
+    persist();
+    if (ed.returnTo==='layers' && node && lookup(node.id)) openLayerView(lookup(node.id));
+  }
+
   async function confirmEditor() {
     const ed = layerEditor;
     const node = lookup(ed?.nodeId);
     if (!node) return;
     const ids = affectedLayers(ed,node);
     const calls = fillSummary(ed,node).filter((part) => ids.includes(part.id)).length;
-    ed.resizeObserver?.disconnect();
     ed.faceController?.abort();
     layerEditor = null;
-    await commitEditor(ed,node,{stage:ids.length ? 'split' : 'done',affectedIds:ids});
-    dialog.close();
+    stopAnts();
+    try { await commitEditor(ed,node,{stage:ids.length ? 'split' : 'done',affectedIds:ids}); }
+    catch (error) { report(error); }
+    hideEditorStage();
     persist();
+    openLayerView(lookup(node.id));
     if (!ids.length) { renderGraph(); renderBar(); persistNow(); return toast('蒙版和填补区没有改动，图层保持不变'); }
     if (calls>0 && (calls>4 || needsGenerationConfirm())) {
       const accepted = await confirmGeneration(calls,'layer');
       if (!accepted || lookup(node.id)!==node) { G.setPartLabel(state,node.id,{stage:'fill'}); renderGraph(); renderBar(); return; }
     }
-    return runLayerJob(node,ids);
+    return runLayerJob(lookup(node.id),ids);
   }
 
+  // ---- 键盘：只在编辑舞台打开、焦点不在输入框时生效 ----
+  function setEditorTool(ed,tool) {
+    if (tool==='wand' && !hasWand()) return;
+    if (tool==='segment' && ed.step!==1) return;
+    if (ed.step>2) return;
+    ed.tool = tool;
+    ed.touched = true;
+    renderEditor();
+  }
+
+  function editorKeydown(event) {
+    if (dialog.open) return;
+    const ed = layerEditor;
+    const key = event.key;
+    const lower = key.length===1 ? key.toLowerCase() : key;
+    const mod = event.metaKey || event.ctrlKey;
+    if (key==='Escape') {
+      if (typing(event.target) && event.target.closest('#editor-panel')) return;
+      event.preventDefault();
+      if (!esHelp.hidden) return toggleHelp(false);
+      if (ed) {
+        if (ed.exitAsk) { ed.exitAsk = false; return renderEditor(); }
+        if (ed.sel) return setEditSel(ed,null);
+        return requestExitEditor();
+      }
+      if (layerView?.repaint) return cancelLayerRepaint();
+      return closeLayerView();
+    }
+    if (typing(event.target)) return;
+    if (mod && !event.altKey && (lower==='z' || (event.ctrlKey && !event.metaKey && lower==='y'))) {
+      event.preventDefault();
+      const redo = lower==='y' || event.shiftKey;
+      if (ed) return editorHistory(redo ? 'redo' : 'undo');
+      applyHistory(redo ? 1 : -1);
+      return;
+    }
+    if (event.code==='Space') {
+      if (event.target instanceof Element && event.target.closest('button,[role="button"]')) return;
+      event.preventDefault();
+      es.space = true;
+      document.body.classList.add('es-pan-ready');
+      return;
+    }
+    if (key==='?') { event.preventDefault(); return toggleHelp(); }
+    if (mod) {
+      if (ed && ed.step<3 && lower==='d') { event.preventDefault(); setEditSel(ed,null); }
+      else if (ed && ed.step<3 && lower==='i' && event.shiftKey) { event.preventDefault(); selectionOp(ed,'invert'); }
+      return;
+    }
+    if (event.altKey) return;
+    if (key==='0' || lower==='f') { event.preventDefault(); return fitStage(); }
+    if (key==='+' || key==='=') { event.preventDefault(); return zoomStage(es.s*1.25); }
+    if (key==='-' || key==='_') { event.preventDefault(); return zoomStage(es.s/1.25); }
+    if (!ed) return;
+    if (key==='\\') {
+      if (!ed.peek) { ed.peek = true; paintEditorPixels(); paintAnts(); }
+      event.preventDefault();
+      return;
+    }
+    if (key==='Tab') {
+      event.preventDefault();
+      if (event.shiftKey) { if (ed.step>1) setEditorStep(ed.step-1).catch(report); }
+      else if (ed.step<3) setEditorStep(ed.step+1).catch(report);
+      return;
+    }
+    if (key==='Enter') {
+      if (event.target instanceof Element && event.target.closest('button,[role="button"],a')) return;
+      event.preventDefault();
+      if (ed.sel) commitSelection(ed);
+      else if (ed.step<3) setEditorStep(ed.step+1).catch(report);
+      return;
+    }
+    if (ed.step>2) return;
+    if (lower==='v') return setEditorTool(ed,'segment');
+    if (lower==='w') return setEditorTool(ed,'wand');
+    if (lower==='b') return setEditorTool(ed,'brush');
+    if (lower==='e') return setEditorTool(ed,'erase');
+    if (lower==='x') return setEditorTool(ed,ed.tool==='brush' ? 'erase' : 'brush');
+    if (key==='[' || key==='{' || key===']' || key==='}') {
+      const sign = key==='[' || key==='{' ? -1 : 1;
+      if (ed.tool==='wand') ed.wand.tol = Math.max(0,Math.min(100,ed.wand.tol + sign*(event.shiftKey ? 10 : 2)));
+      else ed.radius = Math.max(1,Math.min(100,ed.radius + sign*(event.shiftKey ? 10 : 3)));
+      event.preventDefault();
+      return renderEditor();
+    }
+    if (/^[1-9]$/.test(key)) {
+      const node = lookup(ed.nodeId);
+      const part = node && displayedParts(node)[Number(key)-1];
+      if (!part) return;
+      if (ed.step===1) ed.active = part.index; else ed.fillPart = part.id;
+      renderEditor();
+    }
+  }
+
+  window.addEventListener('keyup',(event) => {
+    if (!editorOpen()) return;
+    if (event.code==='Space') { es.space = false; document.body.classList.remove('es-pan-ready'); }
+    if (event.key==='\\' && layerEditor?.peek) { layerEditor.peek = false; paintEditorPixels(); paintAnts(); }
+  });
+  window.addEventListener('blur',() => {
+    es.space = false;
+    document.body.classList.remove('es-pan-ready');
+    if (layerEditor?.peek) { layerEditor.peek = false; paintEditorPixels(); paintAnts(); }
+  });
+
   const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
-    'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-pick','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
+    'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
     'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','run-agent','edit-agent','anchor-document','download-document','detach-document',
     'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','focus-ref','mention','edit-prompt','upload-node',
     'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
-    'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-menu','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
-    'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill']);
+    'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
+    'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
+    'layer-edit-mask-one','layer-edit-fill-one','camera-clear-all']);
   // Openers toggle themselves and in-place updaters keep their popover on screen, so these do not close it first.
   const keepMenuOpen = new Set(['edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
-    'share-menu','search-open','ref-role','set-ratio','set-resolution','set-output-format','camera-pick','layer-menu']);
+    'share-menu','search-open','ref-role','set-ratio','set-resolution','set-output-format','camera-clear-all']);
 
   function focusPrompt() {
     const field = $('textarea[data-field="subject"]',details);
@@ -3694,11 +4659,9 @@
       case 'split-submit': return submitSplit(node);
       case 'layer-select': {
         const lid = control.dataset.layer;
+        if (layerSel?.id===node.id && layerSel.layer===lid) return;
         layerSel = {id:node.id,layer:lid};
-        for (const row of details.querySelectorAll('.layer-row')) row.classList.toggle('on',row.dataset.layer===lid);
-        const slot = $('.layer-adjust-slot',details);
-        if (slot) slot.innerHTML = adjustHtml(node);
-        return;
+        return renderLayerView(true);
       }
       case 'layer-eye': {
         const layer = layerList(node).find((item) => item.id===control.dataset.layer);
@@ -3706,19 +4669,51 @@
       }
       case 'layer-retry': return retryLayers(node,[control.dataset.layer || value]);
       case 'layer-retry-failed': return retryLayers(node,layerList(node).filter((layer) => layer.status==='error').map((layer) => layer.id));
-      case 'layer-menu': return openLayerMenu(control,node,control.dataset.layer);
-      case 'layer-extract': return extractLayer(node,value,spotRightOf(node));
-      case 'layer-rename': return startLayerRename(node,value);
+      case 'layer-extract': return extractLayer(node,control.dataset.layer || value,spotRightOf(node));
+      case 'layer-rename': return startLayerRename(node,control.dataset.layer || value);
       case 'layer-compare':
         layerCompare = {id:node.id,before:value==='before'};
         renderGraph();
-        return renderBar();
+        renderBar();
+        return renderLayerView(true);
+      case 'layer-solo':
+        if (layerView) { layerView.solo = value==='solo'; layerView.paintKey = ''; renderLayerView(true); }
+        return;
       case 'layer-adjust-reset': return resetAdjust(node);
+      case 'layer-realign': return realignOne(node,control.dataset.layer);
+      case 'layer-delete': {
+        const lid = control.dataset.layer;
+        if (!layerView) return;
+        if (layerView.confirmDelete!==lid) { layerView.confirmDelete = lid; return renderLayerView(true); }
+        return deleteLayerPart(node,lid);
+      }
+      case 'layer-repaint': {
+        const layer = layerList(node).find((item) => item.id===control.dataset.layer);
+        return layer && startLayerRepaint(node,layer);
+      }
+      case 'layer-repaint-mode': {
+        const rp = layerView?.repaint;
+        if (!rp) return;
+        rp.mode = value==='rectangle' ? 'rectangle' : 'brush';
+        rp.editor.setMode(rp.mode);
+        return renderLayerView(true);
+      }
+      case 'layer-repaint-clear': return layerView?.repaint?.editor.clear();
+      case 'layer-repaint-cancel': return cancelLayerRepaint();
+      case 'layer-repaint-submit': return submitLayerRepaint(node,control.dataset.layer);
+      case 'layer-view': return openLayerView(node);
       case 'layer-mask-ai': return runMask(node);
       case 'layer-mask-manual': return runMask(node,true);
       case 'layer-edit-mask': return openLayerEditor(node,1);
       case 'layer-edit-fill': return openLayerEditor(node,2);
-      case 'le-tool': if (layerEditor) { layerEditor.tool = value; renderEditor(); } return;
+      case 'layer-edit-mask-one': return openLayerEditor(node,1,{partId:control.dataset.layer});
+      case 'layer-edit-fill-one': return openLayerEditor(node,2,{partId:control.dataset.layer});
+      case 'es-exit': return layerEditor ? requestExitEditor() : closeLayerView();
+      case 'es-zoom-in': return zoomStage(es.s*1.25);
+      case 'es-zoom-out': return zoomStage(es.s/1.25);
+      case 'es-fit': return fitStage();
+      case 'es-help-toggle': return toggleHelp();
+      case 'le-tool': return layerEditor && setEditorTool(layerEditor,value);
       case 'le-part': if (layerEditor) { layerEditor.active = Number(value); renderEditor(); } return;
       case 'le-callout':
         if (layerEditor) {
@@ -3735,20 +4730,17 @@
       case 'le-face-confirm': return layerEditor && runFaceRefine(lookup(layerEditor.nodeId));
       case 'le-add-part': return layerEditor && addPart(lookup(layerEditor.nodeId));
       case 'le-del-part': { const ed = layerEditor; const node = lookup(ed?.nodeId); const part = node && partByIndex(node,ed.active); return part && removePart(node,part.id); }
-      case 'le-undo':
-      case 'le-redo': {
-        const ed = layerEditor;
-        if (!ed) return;
-        const from = command==='le-undo' ? ed.undo : ed.redo;
-        const to = command==='le-undo' ? ed.redo : ed.undo;
-        const snapshot = from.pop();
-        if (!snapshot) return;
-        to.push(editorSnapshot(ed));
-        restoreEditorSnapshot(ed,snapshot);
-        return renderEditor();
-      }
-      case 'le-next': return setEditorStep(2);
-      case 'le-back': return setEditorStep(1);
+      case 'le-undo': return editorHistory('undo');
+      case 'le-redo': return editorHistory('redo');
+      case 'le-mask-toggle': if (layerEditor) { layerEditor.maskVisible = !layerEditor.maskVisible; renderEditor(); } return;
+      case 'le-sel': return layerEditor && selectionOp(layerEditor,value);
+      case 'le-commit-sel': return layerEditor && commitSelection(layerEditor);
+      case 'le-goto': return layerEditor && Number(value)<layerEditor.step && setEditorStep(Number(value));
+      case 'le-exit-save': return leaveEditor('save');
+      case 'le-exit-discard': return leaveEditor('discard');
+      case 'le-exit-cancel': if (layerEditor) { layerEditor.exitAsk = false; renderEditor(); } return;
+      case 'le-next': return layerEditor && layerEditor.step<3 && setEditorStep(layerEditor.step+1);
+      case 'le-back': return layerEditor && layerEditor.step>1 && setEditorStep(layerEditor.step-1);
       case 'le-confirm': return confirmEditor();
       case 'settings': return openSettings();
       case 'help': return openHelp();
@@ -3845,16 +4837,13 @@
         return toast('在素材库点选一张图作为风格参考');
       case 'style-upload': return chooseImage(center(),{id,role:'画风参考'});
       case 'camera-menu': return openCameraMenu(control,node);
-      case 'camera-pick': {
-        const camera = {...(cameraOf(node) || {})};
-        camera[key] = camera[key]===value ? '' : value;
-        setCamera(node,camera);
-        popover.innerHTML = cameraHtml(node);
-        renderBar();
-        return;
-      }
       case 'camera-clear':
         setCamera(node,null);
+        renderBar();
+        return;
+      case 'camera-clear-all':
+        setCamera(node,null);
+        for (const wheel of cameraWheels.values()) wheel.set('');
         renderBar();
         return;
       case 'voice': return toggleVoice(node);
@@ -4473,7 +5462,11 @@
       const ed = layerEditor;
       const node = lookup(ed?.nodeId);
       if (!ed || !node) return;
-      if (control.dataset.le==='radius') ed.radius = Number(control.value);
+      const output = control.parentElement?.querySelector?.('output');
+      if (control.dataset.le==='radius') { ed.radius = Number(control.value); if (output) output.textContent = control.value; }
+      else if (control.dataset.le==='tol') { ed.wand.tol = Number(control.value); if (output) output.textContent = control.value; }
+      else if (control.dataset.le==='contiguous') ed.wand.contiguous = control.checked;
+      else if (control.dataset.le==='instant') ed.wand.instant = control.checked;
       else if (control.dataset.le==='merge' && control.value) { const part = partByIndex(node,ed.active); if (part) removePart(node,part.id,control.value).catch(report); }
       return;
     }
@@ -4550,15 +5543,6 @@
 
   dialog.addEventListener('close',() => {
     if (state) renderGraph();
-    // 直接关闭编辑器（×、Esc）：已做的标注照样写回图层组。
-    const ed = layerEditor;
-    layerEditor = null;
-    if (ed) {
-      ed.resizeObserver?.disconnect();
-      ed.faceController?.abort();
-    }
-    const node = lookup(ed?.nodeId);
-    if (ed && node) commitEditor(ed,node).then(() => { persist(); renderGraph(); renderBar(); }).catch(report);
   });
 
   // Leaving a field ends its typing step; the next edit there is a new undo step.
@@ -4630,6 +5614,8 @@
     // F3: keys that belong to an IME composition (confirming or cancelling a candidate) are not shortcuts.
     if (event.isComposing || event.keyCode===229) return;
     if (!state) return;
+    // 编辑舞台打开时，键盘全部交给它（图层视图 / 蒙版编辑器），画布快捷键暂停。
+    if (editorOpen()) { editorKeydown(event); return; }
     if (event.key==='Escape') {
       // F4: an open dialog owns Esc.
       if (dialog.open) return;
@@ -4697,6 +5683,7 @@
       const target = lookup(event.target.dataset.node);
       setSelection('node',event.target.dataset.node);
       if (target?.type==='text') startNoteEdit(target);
+      else if (target?.type==='layers') openLayerView(target);
       else if (target?.type==='generate') focusPrompt();
     }
   });
@@ -4961,12 +5948,16 @@
 
   canvas.addEventListener('dblclick',(event) => {
     if (!state) return;
-    const card = event.target.closest(nodeSelector);
+    // 第一次点击触发选中重绘时卡片 DOM 会被替换，dblclick 可能落在画布上：按坐标再找一次卡片
+    const card = event.target.closest(nodeSelector) || document.elementFromPoint(event.clientX,event.clientY)?.closest(nodeSelector);
     if (card) {
       const node = lookup(card.dataset.node);
       if (event.target.closest('[data-preview]') && canSeeImage(node)) {
         event.preventDefault();
         openImage(node);
+      } else if (node?.type==='layers' && !event.target.closest('.node-header,button,[data-action]')) {
+        event.preventDefault();
+        openLayerView(node);
       } else if (event.target.closest('.node-header')) rename(node);
       else if (node?.type==='text' && event.target.closest('.node-card') && !event.target.closest('textarea')) startNoteEdit(node);
       return;
