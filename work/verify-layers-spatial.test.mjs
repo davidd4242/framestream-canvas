@@ -183,6 +183,25 @@ const samples = {
       painted: (x, y) => add([128, 112, 104], 8 * noise(x, y, 8)),
     };
   },
+  // `gradient-small-ideal` and `vignette` paint 4–4.5× the backdrop's texture amplitude (9 or 8 vs 2), which is a real
+  // contrast difference. These two keep their low-frequency setup but paint the backdrop's own texture amplitude.
+  'gradient-small-matched': () => {
+    const width = 160, ramp = horizontal(width);
+    return {
+      width, height: 128, inside: circle(80, 64, 34),
+      background: (x, y) => add(ramp(x), 8 * noise(x, y, 3)),
+      painted: (x, y) => add(ramp(x), 8 * noise(x, y, 5)),
+    };
+  },
+  'vignette-matched': () => {
+    const width = 180, height = 140;
+    const back = (x, y) => add([150, 132, 118], -95 * (((x - 90) / 90) ** 2 + ((y - 70) / 70) ** 2) / 2);
+    return {
+      width, height, inside: (x, y) => ((x - 70) / 46) ** 2 + ((y - 80) / 36) ** 2 <= 1,
+      background: (x, y) => add(back(x, y), 8 * noise(x, y, 7)),
+      painted: (x, y) => add([128, 112, 104], 8 * noise(x, y, 8)),
+    };
+  },
   // Spec test 3: flat background, the model got it right.
   flat: () => ({
     width: 120, height: 96, inside: circle(60, 48, 26),
@@ -293,19 +312,25 @@ test('S1 横向渐变 + 圆形主体：偏色、纵向错位和噪声的补画�
 
 test('S2 空间校色只改低频：补画内部拉普拉斯方差保留 ≥ 70%', async (t) => {
   const sandbox = pixelSandbox(t);
-  for (const name of ['gradient', 'vignette']) {
+  // `vignette` paints 4× the backdrop's texture amplitude (8 vs 2). The global transform now matches the detrended
+  // spread, so it deliberately compresses that texture by its 0.8 gain cap (variance × 0.64); before, a gain fitted on
+  // the trend-inflated spread amplified it to ~153%. The field itself must still not remove texture on top of that.
+  const floors = { gradient: 0.7, 'gradient-ideal': 0.7, 'gradient-small-matched': 0.7, 'vignette-matched': 0.7, vignette: 0.8 ** 2 * 0.95 };
+  for (const [name, floor] of Object.entries(floors)) {
     const scene = layerScene(sandbox, samples[name]());
     const layer = await scene.split();
     const inside = (x, y) => x >= 0 && y >= 0 && x < scene.width && y < scene.height && scene.inside(x, y);
     const ratio = laplacianVariance(sandbox.image(layer.dataUrl), inside) / laplacianVariance(sandbox.image(layer.rawDataUrl), inside);
     t.diagnostic(`${name} 纹理保留率 ${ratio.toFixed(3)}`);
-    assert.ok(ratio >= 0.7, `${name} 纹理保留率 ${ratio}`);
+    assert.ok(ratio >= floor, `${name} 纹理保留率 ${ratio}`);
     // The global transform may raise the spread by its 1.25 gain cap once; the field must not compound it.
     assert.ok(ratio <= 1.25 ** 2 + 0.05, `${name} 纹理被放大 ${ratio}`);
+    // A fill already more textured than its surroundings is never amplified further.
+    if (name === 'vignette') assert.ok(ratio <= 1, `${name} 纹理被放大 ${ratio}`);
     const realigned = await scene.realign(layer.rawDataUrl, 'strong');
     const strongRatio = laplacianVariance(sandbox.image(realigned.dataUrl), inside)
       / laplacianVariance(sandbox.image(layer.rawDataUrl), inside);
-    assert.ok(strongRatio >= 0.7, `${name} strong 纹理保留率 ${strongRatio}`);
+    assert.ok(strongRatio >= floor, `${name} strong 纹理保留率 ${strongRatio}`);
   }
 });
 
@@ -419,15 +444,21 @@ test('S6 realignLayer：ΔE>5 的对齐前图层零调用重新对齐到更低 �
 test('S7 拆分结果的 deltaEBand 随图层保存，旧存档没有该字段也能读回', () => {
   const G = globalThis.CanvasGraph;
   const dataUrl = 'data:image/png;base64,iVBORw0KGgo=';
-  const metrics = { deltaE: 1.5, deltaEBand: 7.25, lightness: 0.4, contrast: 1.02, edgeWidthRatio: null };
+  const metrics = { deltaE: 1.5, deltaEBand: 7.25, lightness: 0.4, contrast: 1.02, contrastRaw: 0.7, edgeWidthRatio: null };
   const state = G.create({ nodes: [
-    { id: 'g', type: 'layers', layers: [{ id: 'a', dataUrl, metrics }, { id: 'b', dataUrl, metrics: { ...metrics, deltaEBand: undefined } },
-      { id: 'c', dataUrl, metrics: { ...metrics, deltaEBand: 'bad' } }] },
+    { id: 'g', type: 'layers', layers: [{ id: 'a', dataUrl, metrics },
+      { id: 'b', dataUrl, metrics: { ...metrics, deltaEBand: undefined, contrastRaw: undefined } },
+      { id: 'c', dataUrl, metrics: { ...metrics, deltaEBand: 'bad', contrastRaw: 'bad' } },
+      { id: 'd', dataUrl, metrics: { ...metrics, contrastRaw: null } }] },
   ] });
-  const [a, b, c] = state.nodes[0].layers;
+  const [a, b, c, d] = state.nodes[0].layers;
   assert.deepEqual(a.metrics, metrics);
-  assert.equal('deltaEBand' in b.metrics, false);
-  assert.equal('deltaEBand' in c.metrics, false);
+  for (const layer of [b, c]) {
+    assert.equal('deltaEBand' in layer.metrics, false);
+    assert.equal('contrastRaw' in layer.metrics, false);
+    assert.equal(layer.metrics.contrast, 1.02);
+  }
+  assert.equal(d.metrics.contrastRaw, null);
 });
 
 test('S8 性能：1344×1776 背景层的一次空间校色 ≤ 400ms', { timeout: 120_000 }, async (t) => {
@@ -447,6 +478,113 @@ test('S8 性能：1344×1776 背景层的一次空间校色 ≤ 400ms', { timeou
   t.diagnostic(`metrics raw→final ${JSON.stringify((await scene.metrics(layer.rawDataUrl)))} → ${JSON.stringify(runs[0].metrics)}`);
   assert.ok(perPass[2] <= 400, `一次空间校色 ${perPass[2]}ms`);
   assert.ok(runs[0].metrics.deltaE <= limits.deltaETarget, JSON.stringify(runs[0].metrics));
+  // The mock paints 4× the backdrop's texture amplitude (8 vs 2). The old whole-band ratio (0.84) passed only because the
+  // backdrop's diagonal gradient and vignette inflated both spreads; detrended, the fill is clearly too grainy, the 0.8
+  // gain cap cannot bring it into range, so the second call is spent and the layer is flagged.
+  assert.equal(layer.attempts, 2, JSON.stringify(layer.metrics));
+  assert.equal(layer.alignmentWarning, '颜色未对齐');
+  assert.ok(layer.metrics.deltaE <= limits.deltaETarget, JSON.stringify(layer.metrics));
+  assert.ok(layer.metrics.contrast > limits.contrastMax, JSON.stringify(layer.metrics));
+});
+
+// Fixtures for the contrast yardstick: backdrop = trend + 12 · texture; the fill = the same trend + k · 12 · texture
+// (another noise seed). k = 1 is a perfect fill, 0.5 a flattened one, 2 an over-sharpened one.
+const contrastBackdrops = {
+  flat: { width: 160, height: 128, inside: circle(80, 64, 34), trend: () => [118, 140, 164] },
+  gradient: { width: 160, height: 128, inside: circle(80, 64, 34), trend: horizontal(160) },
+  'gradient-large-hole': { width: 240, height: 200, inside: circle(120, 100, 60), trend: horizontal(240) },
+  vignette: {
+    width: 180, height: 140, inside: (x, y) => ((x - 70) / 46) ** 2 + ((y - 80) / 36) ** 2 <= 1,
+    trend: (x, y) => add([150, 132, 118], -95 * (((x - 90) / 90) ** 2 + ((y - 70) / 70) ** 2) / 2),
+  },
+};
+const textureScene = (sandbox, backdrop, k, painted = (x, y) => add(backdrop.trend(x, y), k * 12 * noise(x, y, 5))) => layerScene(sandbox, {
+  ...backdrop, background: (x, y) => add(backdrop.trend(x, y), 12 * noise(x, y, 3)), painted,
+});
+
+test('S9 对比度去趋势：完美补画在 0.8–1.25，纹理压平到 50% 判 <0.8、放大到 200% 判 >1.25（平/渐变/暗角背景）', async (t) => {
+  const sandbox = pixelSandbox(t);
+  for (const [name, backdrop] of Object.entries(contrastBackdrops)) {
+    const values = {};
+    for (const k of [1, 0.5, 2]) {
+      const scene = textureScene(sandbox, backdrop, k);
+      // Score the fill as painted, without any alignment: this tests the yardstick itself.
+      const layer = sandbox.raster(scene.width, scene.height, (x, y) => [...(scene.inside(x, y)
+        ? add(backdrop.trend(x, y), k * 12 * noise(x, y, 5)) : scene.background(x, y)), 255]);
+      values[k] = await scene.metrics(layer.dataUrl);
+    }
+    t.diagnostic(`${name}: ${[1, 0.5, 2].map((k) => `×${k} 新 ${values[k].contrast.toFixed(2)} 旧 ${values[k].contrastRaw.toFixed(2)}`).join('，')}`);
+    assert.ok(values[1].contrast >= limits.contrastMin && values[1].contrast <= limits.contrastMax, `${name} 完美补画 ${values[1].contrast}`);
+    assert.ok(values[0.5].contrast < limits.contrastMin, `${name} 压平 ${values[0.5].contrast}`);
+    assert.ok(values[2].contrast > limits.contrastMax, `${name} 放大 ${values[2].contrast}`);
+    // Each band's own trend is removed, so the perfect fill sits close to 1 whatever area the two bands cover.
+    assert.ok(Math.abs(values[1].contrast - 1) < 0.1, `${name} 完美补画 ${values[1].contrast}`);
+  }
+  // The former whole-band ratio misjudges the perfect fill on the vignette (the reference ring spans more of the falloff).
+  const vignette = textureScene(sandbox, contrastBackdrops.vignette, 1);
+  const perfect = sandbox.raster(vignette.width, vignette.height, (x, y) => [...(vignette.inside(x, y)
+    ? add(contrastBackdrops.vignette.trend(x, y), 12 * noise(x, y, 5)) : vignette.background(x, y)), 255]);
+  const measured = await vignette.metrics(perfect.dataUrl);
+  assert.ok(measured.contrastRaw < limits.contrastMin, JSON.stringify(measured));
+});
+
+test('S10 对比度门槛经完整拆分流程仍抓得住：压平/放大纹理两次调用后告警，完美纹理一次通过', async (t) => {
+  const sandbox = pixelSandbox(t);
+  for (const name of ['flat', 'gradient']) {
+    const backdrop = contrastBackdrops[name];
+    for (const k of [1, 0.5, 2]) {
+      const scene = textureScene(sandbox, backdrop, k);
+      const layer = await scene.split();
+      const { metrics } = layer;
+      t.diagnostic(`${name} ×${k}: 调用 ${scene.calls.length} ${layer.alignmentWarning || 'OK'} 对比度 ${metrics.contrast.toFixed(2)} `
+        + `(旧口径 ${metrics.contrastRaw.toFixed(2)}) ΔE ${metrics.deltaE.toFixed(2)}`);
+      if (k === 1) {
+        assert.equal(scene.calls.length, 1, `${name} ${JSON.stringify(metrics)}`);
+        assert.equal(layer.alignmentWarning, '');
+        assert.ok(metrics.contrast >= limits.contrastMin && metrics.contrast <= limits.contrastMax, JSON.stringify(metrics));
+      } else {
+        // The global gain is capped at 0.8–1.25, so it cannot hide a 2× texture error.
+        assert.equal(scene.calls.length, 2, `${name} ×${k} ${JSON.stringify(metrics)}`);
+        assert.equal(layer.alignmentWarning, '颜色未对齐');
+        assert.ok(k < 1 ? metrics.contrast < limits.contrastMin : metrics.contrast > limits.contrastMax, `${name} ×${k} ${JSON.stringify(metrics)}`);
+      }
+    }
+  }
+});
+
+test('S11 BENCH 样例在新对比度口径下的结果与模型调用次数', async (t) => {
+  const sandbox = pixelSandbox(t);
+  const inRange = (c) => c >= limits.contrastMin && c <= limits.contrastMax;
+  // [calls, warning, contrast check]. `large` is asserted in S8 (same split).
+  const expected = {
+    gradient: [1, '', inRange],
+    'gradient-ideal': [1, '', inRange],
+    // Old yardstick: 2 calls + warning (0.68 / 0.59). The fills carry the backdrop's own texture amplitude.
+    'gradient-small-matched': [1, '', inRange],
+    'vignette-matched': [1, '', inRange],
+    // 4–4.5× the backdrop's texture amplitude: a real contrast error now, no longer an artefact of the gradient.
+    'gradient-small': [2, '颜色未对齐', (c) => c > limits.contrastMax],
+    'gradient-small-ideal': [2, '颜色未对齐', (c) => c > limits.contrastMax],
+    vignette: [2, '颜色未对齐', (c) => c > limits.contrastMax],
+    flat: [1, '', (c) => Math.abs(c - 1) < 0.01],
+    'flat-cast': [1, '', (c) => Math.abs(c - 1) < 0.01],
+    corner: [1, '', inRange],
+    mismatch: [2, '颜色未对齐', () => true],
+  };
+  for (const [name, [calls, warning, contrastOk]] of Object.entries(expected)) {
+    const scene = layerScene(sandbox, samples[name]());
+    const layer = await scene.split();
+    const { metrics } = layer;
+    t.diagnostic(`${name}: 调用 ${scene.calls.length} ${layer.alignmentWarning || 'OK'} ΔE ${metrics.deltaE.toFixed(2)} `
+      + `对比度 ${metrics.contrast.toFixed(2)}（旧口径 ${metrics.contrastRaw.toFixed(2)}）`);
+    assert.equal(scene.calls.length, calls, `${name} ${JSON.stringify(metrics)}`);
+    assert.equal(layer.alignmentWarning, warning, name);
+    assert.ok(contrastOk(metrics.contrast), `${name} ${JSON.stringify(metrics)}`);
+    assert.ok(Number.isFinite(metrics.contrastRaw), name);
+    if (name === 'mismatch') assert.ok(metrics.deltaE > limits.deltaEWarning, JSON.stringify(metrics));
+    else assert.ok(metrics.deltaE <= limits.deltaETarget, `${name} ${JSON.stringify(metrics)}`);
+    assert.deepEqual(await scene.metrics(layer.dataUrl), metrics, `${name} 指标可由结果图独立重算`);
+  }
 });
 
 test('BENCH 新旧口径与校色前后对照表', { skip: !process.env.ALIGN_BENCH && '设置 ALIGN_BENCH=1 才输出对照表' }, async (t) => {
@@ -499,3 +637,52 @@ test('BENCH 新旧口径与校色前后对照表', { skip: !process.env.ALIGN_BE
   console.log(table);
 });
 
+
+// Contrast yardstick: old (whole-band L spread) vs new (L spread after each band's own trend is removed), old vs new
+// pipeline on the same mocks. ALIGN_BENCH_OLD must point at the pre-change runtime.js for the "旧版" columns.
+test('BENCH 对比度口径对照表', { skip: !process.env.ALIGN_BENCH && '设置 ALIGN_BENCH=1 才输出对照表' }, async (t) => {
+  const sandbox = pixelSandbox(t);
+  let old = null;
+  if (process.env.ALIGN_BENCH_OLD) {
+    const current = globalThis.CanvasRuntime;
+    delete globalThis.CanvasRuntime;
+    await import(`${pathToFileURL(process.env.ALIGN_BENCH_OLD).href}?contrast`);
+    old = globalThis.CanvasRuntime;
+    globalThis.CanvasRuntime = current;
+  }
+  const f = (v) => v === null || v === undefined ? '—' : v.toFixed(2);
+  const rows = [];
+  const cases = Object.entries(samples).map(([name, make]) => [name, () => layerScene(sandbox, make())]);
+  for (const name of ['flat', 'gradient', 'vignette']) for (const k of [1, 0.5, 2]) {
+    cases.push([`纹理×${k} ${name}`, () => textureScene(sandbox, contrastBackdrops[name], k)]);
+  }
+  for (const [name, make] of cases) {
+    const scene = make();
+    const { image } = sandbox;
+    const within = (x, y) => x >= 0 && y >= 0 && x < scene.width && y < scene.height && scene.inside(x, y);
+    const texture = (url, rawUrl) => {
+      const before = laplacianVariance(image(rawUrl), within);
+      return before > 1e-9 ? `${(100 * laplacianVariance(image(url), within) / before).toFixed(0)}%` : '—';
+    };
+    const truth = (url) => f(groundTruthError(image(url), scene.inside, scene.background));
+    const layer = await scene.split();
+    const calls = scene.calls.length;
+    const raw = await scene.metrics(layer.rawDataUrl);
+    let cells = ['—', '—', '—', '—', '—', '—', '—'];
+    if (old) {
+      scene.calls.length = 0;
+      const previous = await scene.split(old);
+      const remeasured = await scene.metrics(previous.dataUrl);
+      cells = [String(scene.calls.length), previous.alignmentWarning || 'OK', f(previous.metrics.deltaE), f(previous.metrics.contrast),
+        f(remeasured.contrast), texture(previous.dataUrl, previous.rawDataUrl), truth(previous.dataUrl)];
+    }
+    const m = layer.metrics;
+    rows.push([name, `${f(raw.contrastRaw)} / ${f(raw.contrast)}`, ...cells, String(calls), layer.alignmentWarning || 'OK', f(m.deltaE),
+      f(m.contrastRaw), f(m.contrast), texture(layer.dataUrl, layer.rawDataUrl), truth(layer.dataUrl)]);
+  }
+  const header = ['样例', '补画原图 对比度 旧/新口径', '旧版调用', '旧版告警', '旧版 ΔE', '旧版对比度(旧口径)', '旧版结果按新口径',
+    '旧版纹理保留', '旧版低频误差', '新版调用', '新版告警', '新版 ΔE', '新版结果按旧口径', '新版对比度(新口径)', '新版纹理保留', '新版低频误差'];
+  const table = [header, header.map(() => '---'), ...rows].map((row) => `| ${row.join(' | ')} |`).join('\n');
+  t.diagnostic(`\n${table}`);
+  console.log(table);
+});

@@ -985,9 +985,11 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const metrics = ['deltaE', 'lightness', 'contrast', 'edgeWidthRatio'];
     if (isRecord(layer.metrics) && metrics.every((key) => layer.metrics[key] === null || Number.isFinite(layer.metrics[key]))) {
       result.metrics = Object.fromEntries(metrics.map((key) => [key, layer.metrics[key]]));
-      // Wide-band ΔE is diagnostic only; older saves do not have it.
-      const band = layer.metrics.deltaEBand;
-      if (band === null || Number.isFinite(band)) result.metrics.deltaEBand = band;
+      // Wide-band ΔE and the trend-inclusive contrast are diagnostic only; older saves do not have them.
+      for (const key of ['deltaEBand', 'contrastRaw']) {
+        const value = layer.metrics[key];
+        if (value === null || Number.isFinite(value)) result.metrics[key] = value;
+      }
     }
     if (layer.attempts === 1 || layer.attempts === 2) result.attempts = layer.attempts;
     if (typeof layer.alignmentWarning === 'string') result.alignmentWarning = layer.alignmentWarning;
@@ -3689,7 +3691,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const matteRadius = 8;
   const alignmentLimits = Object.freeze({ deltaETarget: 3, deltaEWarning: 5, lightness: 5, contrastMin: 0.8,
     contrastMax: 1.25, edgeWidthMin: 0.75, edgeWidthMax: 1.33 });
-  const noLayerMetrics = () => ({ deltaE: null, deltaEBand: null, lightness: null, contrast: null, edgeWidthRatio: null });
+  const noLayerMetrics = () => ({ deltaE: null, deltaEBand: null, lightness: null, contrast: null, contrastRaw: null,
+    edgeWidthRatio: null });
   const matteDirections = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, -1], [-1, 1], [1, -1]];
   const keyColors = ['#00ff00', '#ff00ff', '#00ffff', '#ff0000', '#0000ff', '#ffff00'].map(rgbHex);
   const srgbLinear = Float64Array.from({ length: 256 }, (_, i) => {
@@ -3786,12 +3789,75 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     return { mean, sigma: squares, tones: [0.1, 0.5, 0.9].map((q) => quantile(lights, q)) };
   }
 
-  function seamColorTransform(reference, patch) {
+  // Per-channel standard deviation left after removing a low-order spatial trend fitted to this band alone
+  // (quadratic surface, or a plane for small bands). The reference band outside the fill and the painted band
+  // inside it cover different areas; with each band's own gradient/vignette removed, their spread compares
+  // texture with texture instead of "how much of the gradient each band happens to span".
+  // `at` holds the pixel index of each sample; the divisor is n − terms so the fit does not eat texture on small bands.
+  function detrendedSigma(samples, at, width) {
+    const count = samples.length;
+    const terms = count >= 48 ? 6 : count >= 12 ? 3 : 1;
+    if (terms === 1) return bandStats(samples).sigma;
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (const i of at) {
+      const x = i % width, y = (i - x) / width;
+      left = Math.min(left, x); right = Math.max(right, x);
+      top = Math.min(top, y); bottom = Math.max(bottom, y);
+    }
+    const cx = (left + right) / 2, cy = (top + bottom) / 2, scale = Math.max(1, (right - left) / 2, (bottom - top) / 2);
+    const basis = (i, row) => {
+      const x = i % width, u = (x - cx) / scale, v = ((i - x) / width - cy) / scale;
+      row[0] = 1; row[1] = u; row[2] = v;
+      if (terms === 6) { row[3] = u * u; row[4] = u * v; row[5] = v * v; }
+      return row;
+    };
+    // Normal equations, three right-hand sides (L, a, b). A tiny ridge keeps degenerate shapes (a 1px strip) solvable.
+    const matrix = Array.from({ length: terms }, () => new Float64Array(terms + 3)), row = new Float64Array(terms);
+    for (let s = 0; s < count; s += 1) {
+      basis(at[s], row);
+      const lab = samples[s];
+      for (let r = 0; r < terms; r += 1) {
+        const target = matrix[r];
+        for (let c = r; c < terms; c += 1) target[c] += row[r] * row[c];
+        for (let c = 0; c < 3; c += 1) target[terms + c] += row[r] * lab[c];
+      }
+    }
+    for (let r = 0; r < terms; r += 1) {
+      for (let c = 0; c < r; c += 1) matrix[r][c] = matrix[c][r];
+      if (r) matrix[r][r] += 1e-9 * count;
+    }
+    for (let p = 0; p < terms; p += 1) {
+      let pivot = p;
+      for (let r = p + 1; r < terms; r += 1) if (Math.abs(matrix[r][p]) > Math.abs(matrix[pivot][p])) pivot = r;
+      [matrix[p], matrix[pivot]] = [matrix[pivot], matrix[p]];
+      const head = matrix[p];
+      if (!head[p]) continue;
+      for (let r = 0; r < terms; r += 1) {
+        if (r === p || !matrix[r][p]) continue;
+        const factor = matrix[r][p] / head[p];
+        for (let c = p; c < terms + 3; c += 1) matrix[r][c] -= factor * head[c];
+      }
+    }
+    const coefficients = [0, 1, 2].map((c) => matrix.map((line, r) => line[r] ? line[terms + c] / line[r] : 0));
+    const squares = [0, 0, 0];
+    for (let s = 0; s < count; s += 1) {
+      basis(at[s], row);
+      for (let c = 0; c < 3; c += 1) {
+        let trend = 0;
+        for (let r = 0; r < terms; r += 1) trend += coefficients[c][r] * row[r];
+        squares[c] += (samples[s][c] - trend) ** 2;
+      }
+    }
+    return squares.map((sum) => Math.sqrt(sum / (count - terms)));
+  }
+
+  function seamColorTransform(reference, patch, referenceAt, patchAt, width) {
     const clean = bandStats(reference), edited = bandStats(patch);
     const gain = (desired, current) => current > 0.25 ? clamp(desired / current, 0.8, 1.25) : 1;
     const offsetLimit = [20, 24, 24];
     const shifts = clean.mean.map((mean, c) => clamp(mean - edited.mean[c], -offsetLimit[c], offsetLimit[c]));
-    const gains = clean.sigma.map((sigma, c) => gain(sigma, edited.sigma[c]));
+    const cleanSpread = detrendedSigma(reference, referenceAt, width), editedSpread = detrendedSigma(patch, patchAt, width);
+    const gains = cleanSpread.map((sigma, c) => gain(sigma, editedSpread[c]));
     const [low, mid, high] = edited.tones, [targetLow, targetMid, targetHigh] = clean.tones;
     const mapTones = Math.min(reference.length, patch.length) >= 12 && targetHigh - targetLow >= 30 && high - low >= 10;
     const lowerGain = gain(targetMid - targetLow, mid - low), upperGain = gain(targetHigh - targetMid, high - mid);
@@ -4033,7 +4099,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   function alignmentGeometry(width, height, labels, partIndex, fill, visible, visibleWidth) {
     const toVisible = maskDistances(width, height, (i) => labels[i] === partIndex && visible[4 * i + 3] >= 128, true);
     const toFill = maskDistances(width, height, (i) => Boolean(fill[i])).distances;
-    return { visibleWidth, toVisible, toFill };
+    return { visibleWidth, toVisible, toFill, width };
   }
 
   function fillBox(fill, width, height) {
@@ -4073,8 +4139,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 
   // `paired` covers the whole 24px band (band statistics and deltaEBand); `seam` only the narrow ring
   // next to the visible pixels, where a color step is what the eye reads as a seam (deltaE).
+  // `referenceAt` / `paintedAt` hold the pixel index of each band sample (for the detrended spread).
   function sampleSeam(visible, patch, fill, { toVisible, toFill }) {
-    const reference = [], painted = [], paired = [], seam = [];
+    const reference = [], painted = [], paired = [], seam = [], referenceAt = [], paintedAt = [];
     let referenceCount = 0, paintedCount = 0, seamCount = 0;
     const bandSquared = seamBand ** 2, narrowSquared = seamNarrow ** 2;
     for (let i = 0; i < fill.length; i += 1) {
@@ -4092,6 +4159,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       const off = 4 * i;
       if (!fill[i] && toFill[i] <= bandSquared && visible[off + 3] >= 128 && r++ % refStep === 0) {
         reference.push(rgbLab(visible, off));
+        referenceAt.push(i);
       }
       if (!fill[i] || toVisible.distances[i] > bandSquared || patch[off + 3] < 128) continue;
       const inBand = p++ % patchStep === 0;
@@ -4100,24 +4168,30 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       const lab = rgbLab(patch, off), near = rgbLab(visible, 4 * toVisible.nearest[i]);
       if (inBand) {
         painted.push(lab);
+        paintedAt.push(i);
         paired.push([near, lab]);
       }
       if (inSeam) seam.push([near, lab]);
     }
-    return { reference, painted, paired, seam };
+    return { reference, painted, paired, seam, referenceAt, paintedAt };
   }
 
   const medianDeltaE = (pairs) => quantile(pairs.map(([a, b]) => deltaE2000(a, b)).sort((a, b) => a - b), 0.5);
 
   function scoreLayer(visible, patch, fill, geometry, width, height) {
-    const { reference, painted, paired, seam } = sampleSeam(visible, patch, fill, geometry);
+    const { reference, painted, paired, seam, referenceAt, paintedAt } = sampleSeam(visible, patch, fill, geometry);
     const metrics = noLayerMetrics();
     if (paired.length && reference.length) {
       const clean = bandStats(reference), edited = bandStats(painted);
       metrics.deltaE = seam.length ? medianDeltaE(seam) : null;
       metrics.deltaEBand = medianDeltaE(paired);
       metrics.lightness = edited.mean[0] - clean.mean[0];
-      metrics.contrast = Math.max(1, edited.sigma[0]) / Math.max(1, clean.sigma[0]);
+      // Texture contrast: lightness spread after each band's own low-frequency trend is removed.
+      const cleanTexture = detrendedSigma(reference, referenceAt, geometry.width);
+      const editedTexture = detrendedSigma(painted, paintedAt, geometry.width);
+      metrics.contrast = Math.max(1, editedTexture[0]) / Math.max(1, cleanTexture[0]);
+      // Diagnostic only: the former whole-band ratio, which also counts the gradient each band spans.
+      metrics.contrastRaw = Math.max(1, edited.sigma[0]) / Math.max(1, clean.sigma[0]);
     }
     const edge = alphaEdgeWidth(alphaPlane(patch), width, height, (i) => Boolean(fill[i]));
     if (edge !== null && geometry.visibleWidth !== null) metrics.edgeWidthRatio = edge / geometry.visibleWidth;
@@ -4138,8 +4212,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   // `shape` covers edge width, the 1px gap and the alpha feather; `color` the global color transform.
   function alignPatch(original, visible, patch, fill, geometry, { color = true, shape = true } = {}) {
     const { width, height } = original;
-    const { reference, painted } = color ? sampleSeam(visible, patch, fill, geometry) : {};
-    const shiftColor = color && reference.length && painted.length ? seamColorTransform(reference, painted) : null;
+    const { reference, painted, referenceAt, paintedAt } = color ? sampleSeam(visible, patch, fill, geometry) : {};
+    const shiftColor = color && reference.length && painted.length
+      ? seamColorTransform(reference, painted, referenceAt, paintedAt, geometry.width) : null;
     if (!shape && !shiftColor) return;
     if (shape) matchEdgeWidth(patch, width, height, fill, geometry.visibleWidth);
     let paintedDistance;
@@ -4389,7 +4464,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       if (!spatialAlign(clean, local, raw, selection, geometry, width, height, level)) continue;
       let spatial = candidate(local, 'spatial');
       if (!settled(spatial)) {
-        // The global gain above was fitted while the low-frequency error inflated the fill's spread. Re-order instead:
+        // The global transform above was fitted before the low-frequency error was removed (its gain uses the detrended
+        // spread, but the mean shift and trends beyond a quadratic still see that error). Re-order instead:
         // field on the unscaled fill, then the global transform once, then the field again for its residual.
         if (!shaped) {
           shaped = raw.slice();
