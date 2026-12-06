@@ -870,7 +870,12 @@ test('Lab 接缝校正消除偏色、偏亮和低对比度，指标可独立重�
   assert.ok(before.deltaE > 5, JSON.stringify(before));
   assert.ok(after.deltaE <= 3, JSON.stringify(after));
   assert.ok(Math.abs(after.lightness) < Math.abs(before.lightness));
-  assert.ok(Math.abs(after.contrast - 1) < Math.abs(before.contrast - 1));
+  // Contrast: the raw fill is too flat (0.84). The D5 texture stage scales the 8px tone steps up as if they were grain
+  // (k ≈ 1.35; without D5 every version lands at 1.01), so the result may overshoot slightly on the other side.
+  // What is asserted: within the limits, and the color stages do not add contrast on top of the global stage.
+  const { contrastMin, contrastMax } = R.alignmentLimits;
+  assert.ok(after.contrast >= contrastMin && after.contrast <= contrastMax, JSON.stringify(after));
+  assert.ok(Math.abs(after.contrast - 1) <= Math.abs(layer.stages.global.contrast - 1) + 1e-9, JSON.stringify(layer.stages.global));
   assert.deepEqual(after, layer.metrics);
   assert.deepEqual(at(layer.dataUrl, 17, 5), color(17));
   assert.notEqual(layer.rawDataUrl, layer.dataUrl);

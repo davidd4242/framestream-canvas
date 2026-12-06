@@ -2,8 +2,13 @@
 // ALIGN_BENCH=1 prints the comparison table used in report-color-align.md;
 // ALIGN_BENCH_OLD=<path to the pre-change runtime.js> adds the old pipeline as a column.
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
 
 import './graph.js';
 import './runtime.js';
@@ -109,6 +114,22 @@ function srgbLab([r, g, b]) {
   return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
 const deltaE76 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+// CIEDE2000, written out independently of the runtime (the metric's own difference formula).
+function deltaE2000([l1, a1, b1], [l2, a2, b2]) {
+  const rad = Math.PI / 180, ratio = (c) => Math.sqrt(c ** 7 / (c ** 7 + 25 ** 7));
+  const g = (1 - ratio((Math.hypot(a1, b1) + Math.hypot(a2, b2)) / 2)) / 2;
+  const [p1, p2] = [(1 + g) * a1, (1 + g) * a2], [c1, c2] = [Math.hypot(p1, b1), Math.hypot(p2, b2)];
+  const hue = (a, b) => (Math.atan2(b, a) / rad + 360) % 360, h1 = hue(p1, b1), h2 = hue(p2, b2), dh0 = h2 - h1;
+  const step = !c1 || !c2 ? 0 : dh0 > 180 ? dh0 - 360 : dh0 < -180 ? dh0 + 360 : dh0;
+  const h = !c1 || !c2 ? h1 + h2 : (h1 + h2) / 2 + (Math.abs(dh0) <= 180 ? 0 : h1 + h2 < 360 ? 180 : -180);
+  const l = (l1 + l2) / 2, c = (c1 + c2) / 2;
+  const t = 1 - 0.17 * Math.cos((h - 30) * rad) + 0.24 * Math.cos(2 * h * rad) + 0.32 * Math.cos((3 * h + 6) * rad) - 0.2 * Math.cos((4 * h - 63) * rad);
+  const dl = (l2 - l1) / (1 + 0.015 * (l - 50) ** 2 / Math.sqrt(20 + (l - 50) ** 2)), dc = (c2 - c1) / (1 + 0.045 * c);
+  const dh = 2 * Math.sqrt(c1 * c2) * Math.sin(step * rad / 2) / (1 + 0.015 * c * t);
+  const rotation = -2 * ratio(c) * Math.sin(60 * Math.exp(-(((h - 275) / 25) ** 2)) * rad);
+  return Math.sqrt(Math.max(0, dl * dl + dc * dc + dh * dh + rotation * dc * dh));
+}
 
 /*
  * A background layer (index 7) under a subject (index 2). The fill is what the subject hides.
@@ -814,6 +835,270 @@ test('S17 D5 性能：1344×1776 背景层一次纹理阶段 ≤ 300ms', { timeo
     + `（中位 ${times[2].toFixed(1)}）；拆分时 ${layer.stages.texture.ms.toFixed(1)}ms，k ${runs[0].k.map((k) => k.toFixed(2))}`);
   assert.ok(runs.every(({ applied }) => applied));
   assert.ok(times[2] <= 300, `纹理阶段 ${times[2]}ms`);
+});
+
+/*
+ * D6: a thin ring fill, as on real cut-outs: the model repaints only the background within `band` px of a subject, the
+ * rest of the subject keeps its own label and is not part of this layer. The model's cast turns along the contour.
+ * Options add contaminations of the visible side of the seam: the subject's anti-aliased fringe, strap slivers that the
+ * label map gives to the background, a coloured outline hugging the seam (`line: [from, width]` px outside), and a real
+ * background line that crosses the seam and continues behind the subject (`cross`, painted by the model as well).
+ * `truth(x, y)` is the backdrop behind the subject: it never contains the fringe, the slivers or the outline.
+ */
+function ringScene(sandbox, { band = 12, fringe = false, slivers = false, line = null, cross = false } = {}) {
+  const width = 320, height = 240, cx = 160, cy = 150;
+  const radiusAt = (t) => 78 + 10 * Math.sin(3 * t) + 6 * Math.cos(5 * t + 1);
+  // > 0 inside the subject (radial distance to its contour).
+  const depth = (x, y) => { const dx = x - cx, dy = (y - cy) * 1.15; return radiusAt(Math.atan2(dy, dx)) - Math.hypot(dx, dy); };
+  const streak = (x, y) => 6 * Math.max(0, noise(x, Math.floor(y / 9), 21)) ** 6;
+  const crossing = (x, y) => cross && Math.abs(x - 0.35 * y - 150) < 1.6;
+  const truth = (x, y) => crossing(x, y) ? [235, 225, 90]
+    : [40 + 0.15 * x + 0.05 * y, 104 + 0.08 * y, 118 + 0.1 * x].map((v) => v + 3 * noise(x, y, 3) + 30 * streak(x, y));
+  const subjectColor = (x, y) => [28 + 4 * noise(x, y, 4), 34, 38];
+  const sliver = (x, y) => slivers && depth(x, y) > 3 && depth(x, y) < band - 2
+    && Math.abs((Math.atan2(y - cy, x - cx) * 180 / Math.PI) % 40) < 1.2;
+  const visible = (x, y) => depth(x, y) < 0 || sliver(x, y);
+  const inside = (x, y) => !visible(x, y) && depth(x, y) <= band;
+  const shown = (x, y) => {
+    if (depth(x, y) >= 0) return sliver(x, y) ? [150, 110, 70] : subjectColor(x, y);
+    const out = -depth(x, y), back = truth(x, y);
+    if (line && out > line[0] && out <= line[0] + line[1]) return [205, 45, 60];
+    if (fringe && out < 2.2) {
+      const a = out < 1.1 ? 0.45 : 0.2, s = subjectColor(x, y);
+      return back.map((v, c) => v * (1 - a) + s[c] * a);
+    }
+    return back;
+  };
+  const cast = (x, y) => {
+    const t = Math.atan2(y - cy, x - cx);
+    return [10 * Math.sin(t) + 6, -6 * Math.cos(2 * t), 8 * Math.cos(t) - 4];
+  };
+  const layer = (fill) => sandbox.raster(width, height, (x, y) => inside(x, y) ? [...fill(x, y), 255]
+    : visible(x, y) ? [...shown(x, y), 255] : [0, 0, 0, 0]);
+  const source = sandbox.raster(width, height, (x, y) => [...shown(x, y), 255]);
+  const labelMap = maskFixture(width, height, (x, y) => visible(x, y) ? 7 : 2);
+  const fillMask = maskFixture(width, height, (x, y) => inside(x, y) ? 255 : 0);
+  const raw = layer((x, y) => add(add(truth(x, y), cast(x, y)), 3 * noise(x, y, 5)));
+  const ideal = layer(truth);
+  const metrics = (layerDataUrl) => R.layerMetrics({ source, labelMap, partIndex: 7, fillMask, layerDataUrl });
+  const realign = (strength) => R.realignLayer({ original: source, labelMap, parts, partId: 'back', fillMask, rawDataUrl: raw.dataUrl, strength });
+  // Independent of the runtime: per distance d = 1…8 px from the visible part, the median ΔE76 of a fill pixel against
+  // its nearest visible pixel (`seam`) and against the truth (`truth`); the 8×8-tile low-frequency error against the
+  // truth (sorted); the interior Laplacian variance relative to the unaligned fill.
+  const offsets = [];
+  for (let dy = -9; dy <= 9; dy += 1) for (let dx = -9; dx <= 9; dx += 1) offsets.push([dx, dy, Math.hypot(dx, dy)]);
+  offsets.sort((a, b) => a[2] - b[2]);
+  const median = (values) => values.sort((a, b) => a - b)[values.length >> 1];
+  const report = (dataUrl) => {
+    const { pixels } = sandbox.image(dataUrl), labAt = (data, x, y) => srgbLab(data.subarray(4 * (y * width + x), 4 * (y * width + x) + 3));
+    const seam = Array.from({ length: 9 }, () => []), toTruth = Array.from({ length: 9 }, () => []), tiles = new Map();
+    const shownPixels = sandbox.image(source.dataUrl).pixels;
+    for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) {
+      if (!inside(x, y)) continue;
+      const lab = labAt(pixels, x, y), want = srgbLab(truth(x, y));
+      const near = offsets.find(([dx, dy]) => x + dx >= 0 && y + dy >= 0 && x + dx < width && y + dy < height && visible(x + dx, y + dy));
+      const d = near ? Math.round(near[2]) : 0;
+      if (d >= 1 && d <= 8) {
+        seam[d].push(deltaE76(lab, labAt(shownPixels, x + near[0], y + near[1])));
+        toTruth[d].push(deltaE76(lab, want));
+      }
+      const key = `${x >> 3},${y >> 3}`;
+      if (!tiles.has(key)) tiles.set(key, [0, 0, 0, 0]);
+      const tile = tiles.get(key);
+      for (let c = 0; c < 3; c += 1) tile[c] += lab[c] - want[c];
+      tile[3] += 1;
+    }
+    const blocks = [...tiles.values()].filter((tile) => tile[3] >= 24).map((tile) => Math.hypot(tile[0], tile[1], tile[2]) / tile[3]).sort((a, b) => a - b);
+    const texture = laplacianVariance({ pixels, width, height }, inside) / laplacianVariance({ ...sandbox.image(raw.dataUrl) }, inside);
+    return { seam: seam.slice(1).map(median), truth: toTruth.slice(1).map(median), texture,
+      block: { median: blocks[blocks.length >> 1], p90: blocks[Math.floor(blocks.length * 0.9)], max: blocks[blocks.length - 1] } };
+  };
+  return { raw, ideal, metrics, realign, report };
+}
+
+const ringLine = (name, metrics, report) => `${name}: 窄带 ΔE ${metrics.deltaE.toFixed(2)} 明度 ${metrics.lightness.toFixed(2)} `
+  + `对比度 ${metrics.contrast.toFixed(2)}；接缝曲线 ${report.seam.map((v) => v.toFixed(1)).join(' ')}；对真值 ${report.truth.map((v) => v.toFixed(1)).join(' ')}；`
+  + `低频块误差 中位 ${report.block.median.toFixed(2)} p90 ${report.block.p90.toFixed(2)} 最大 ${report.block.max.toFixed(2)}；纹理保留 ${(100 * report.texture).toFixed(0)}%`;
+
+test('S18 D6 细环补画 + 沿轮廓变化的偏色：场在羽化前测量，内部不残留羽化吃掉的误差、接缝无亮环', async (t) => {
+  const sandbox = pixelSandbox(t);
+  const scene = ringScene(sandbox);
+  t.diagnostic(ringLine('真值', await scene.metrics(scene.ideal.dataUrl), scene.report(scene.ideal.dataUrl)));
+  t.diagnostic(ringLine('对齐前', await scene.metrics(scene.raw.dataUrl), scene.report(scene.raw.dataUrl)));
+  for (const strength of ['normal', 'strong']) {
+    const layer = await scene.realign(strength), report = scene.report(layer.dataUrl);
+    t.diagnostic(ringLine(strength, layer.metrics, report));
+    // Before D6 (field measured after the ±3 feather), normal: ΔE 2.33, error against the truth 1.4 1.2 1.8 2.8 2.8 2.8
+    // 2.8 3.0 by distance (the interior kept the ~3 Lab the feather had taken off the anchors), tile median 2.23.
+    assert.equal(layer.alignmentWarning, '', strength);
+    assert.ok(layer.metrics.deltaE <= 1.5, `${strength} ΔE ${layer.metrics.deltaE}`);
+    assert.ok(report.seam[0] <= 2.5, `${strength} 1px 接缝 ${report.seam[0]}`);
+    assert.ok(Math.max(...report.truth) <= 1.6 && Math.max(...report.truth) - Math.min(...report.truth) <= 0.6,
+      `${strength} 对真值随距离 ${report.truth}`);
+    assert.ok(report.block.median <= 1, `${strength} 低频误差 ${report.block.median}`);
+    assert.ok(report.texture >= 0.7, `${strength} 纹理保留 ${report.texture}`);
+  }
+});
+
+test('S19 D6 可见侧被污染的接缝（主体描边/毛边、误标的细条、贴缝色线）：按真值不变差，不为了接缝分去追污染；真实跨缝线条照常对齐', async (t) => {
+  const sandbox = pixelSandbox(t);
+  // Before D6 (normal; tile median / p90 against the truth, narrow-band ΔE of the result vs the truth layer's own):
+  //   fringe + slivers   10.77 / 14.05, ΔE 6.46 vs 14.10 (fill darkened by 8 L to chase the fringe, blobs at slivers)
+  //   outline 0–1.5px     7.95 / 12.07, ΔE 42.05 vs 48.23
+  //   outline 0–3px      11.49 / 15.06, ΔE 37.73 vs 48.23
+  //   line 1.5–3.5px      3.03 / 13.47 (blobs up to 39)
+  //   crossing line       1.16 /  4.18, ΔE 1.65 vs 1.23
+  const cases = [
+    ['毛边 + 误标细条', { fringe: true, slivers: true }],
+    ['贴缝描边 0–1.5px', { line: [0, 1.5] }],
+    ['贴缝描边 0–3px', { line: [0, 3] }],
+    ['近缝色线 1.5–3.5px', { line: [1.5, 2] }],
+    ['跨缝真实线条', { cross: true }],
+  ];
+  for (const [name, options] of cases) {
+    const scene = ringScene(sandbox, options);
+    const truth = await scene.metrics(scene.ideal.dataUrl);
+    for (const strength of ['normal', 'strong']) {
+      const layer = await scene.realign(strength), report = scene.report(layer.dataUrl);
+      t.diagnostic(ringLine(`${name} ${strength}（真值层 ΔE ${truth.deltaE.toFixed(2)}）`, layer.metrics, report));
+      assert.ok(report.block.median <= 1.2, `${name} ${strength} 低频误差 ${report.block.median}`);
+      assert.ok(report.block.p90 <= 3.5, `${name} ${strength} 低频误差 p90 ${report.block.p90}`);
+      assert.ok(report.texture >= 0.7, `${name} ${strength} 纹理保留 ${report.texture}`);
+      // The narrow-band ΔE is measured against the contaminated seam: scoring clearly below the true backdrop means the
+      // fill was bent toward the contamination.
+      assert.ok(layer.metrics.deltaE >= truth.deltaE - 1, `${name} ${strength} ΔE ${layer.metrics.deltaE} < 真值 ${truth.deltaE}`);
+      if (options.cross) {
+        assert.equal(layer.alignmentWarning, '', name);
+        assert.ok(layer.metrics.deltaE <= limits.deltaETarget, `${name} ΔE ${layer.metrics.deltaE}`);
+      }
+    }
+  }
+});
+
+// PNG data URL → RGBA (8-bit, non-interlaced; enough for layers written by the canvas).
+function decodePng(bytes) {
+  let at = 8, width = 0, height = 0, type = 0;
+  const chunks = [];
+  while (at < bytes.length) {
+    const length = bytes.readUInt32BE(at), name = bytes.toString('latin1', at + 4, at + 8), data = bytes.subarray(at + 8, at + 8 + length);
+    if (name === 'IHDR') {
+      [width, height, type] = [data.readUInt32BE(0), data.readUInt32BE(4), data[9]];
+      assert.ok(data[8] === 8 && !data[12], 'PNG 须为 8 位、非隔行');
+    }
+    if (name === 'IDAT') chunks.push(data);
+    at += 12 + length;
+  }
+  const channels = { 0: 1, 2: 3, 4: 2, 6: 4 }[type], stride = width * channels;
+  const packed = zlib.inflateSync(Buffer.concat(chunks)), rows = new Uint8Array(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const filter = packed[y * (stride + 1)], line = y * stride;
+    for (let x = 0; x < stride; x += 1) {
+      const a = x >= channels ? rows[line + x - channels] : 0, b = y ? rows[line - stride + x] : 0;
+      const c = x >= channels && y ? rows[line - stride + x - channels] : 0, p = a + b - c;
+      const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      rows[line + x] = packed[y * (stride + 1) + 1 + x] + [0, a, b, (a + b) >> 1, paeth][filter];
+    }
+  }
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i += 1) {
+    const s = rows.subarray(i * channels, i * channels + channels);
+    pixels.set(channels === 1 ? [s[0], s[0], s[0], 255] : channels === 2 ? [s[0], s[0], s[0], s[1]] : channels === 3 ? [...s, 255] : s, 4 * i);
+  }
+  return { width, height, pixels };
+}
+
+// Optional: a real model fill exported from the canvas (JSON: original, labelMap, parts, partId, fillMask, rawDataUrl).
+// Not in the repository. A WebP original is converted with macOS `sips`, or pass REAL_FIXTURE_ORIGINAL=<png>.
+test('S20 D6 真实补画（REAL_FIXTURE=<fixture.json>）：可信背景口径的接缝与低频改善、无色块、纹理保留，评分口径只报告', {
+  skip: !process.env.REAL_FIXTURE && '设置 REAL_FIXTURE=<fixture.json 路径> 才运行', timeout: 120_000 }, async (t) => {
+  const sandbox = pixelSandbox(t);
+  const fixture = JSON.parse(fs.readFileSync(process.env.REAL_FIXTURE, 'utf8'));
+  const bytesOf = (dataUrl) => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+  const decode = (dataUrl) => {
+    if (dataUrl.startsWith('data:image/png')) return decodePng(bytesOf(dataUrl));
+    if (process.env.REAL_FIXTURE_ORIGINAL) return decodePng(fs.readFileSync(process.env.REAL_FIXTURE_ORIGINAL));
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'real-fixture-'));
+    try {
+      fs.writeFileSync(path.join(folder, 'in'), bytesOf(dataUrl));
+      childProcess.execFileSync('sips', ['-s', 'format', 'png', path.join(folder, 'in'), '--out', path.join(folder, 'out.png')], { stdio: 'ignore' });
+      return decodePng(fs.readFileSync(path.join(folder, 'out.png')));
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  };
+  const register = (dataUrl) => {
+    const { width, height, pixels } = decode(dataUrl);
+    return { width, height, pixels, dataUrl: sandbox.raster(width, height, (x, y) => pixels.subarray(4 * (y * width + x), 4 * (y * width + x) + 4)).dataUrl };
+  };
+  const original = register(fixture.original.dataUrl), labels = register(fixture.labelMap), mask = register(fixture.fillMask);
+  const raw = register(fixture.rawDataUrl);
+  const { width, height } = original, partIndex = fixture.parts.find(({ id }) => id === fixture.partId).index;
+  const request = { original: { ...fixture.original, dataUrl: original.dataUrl }, labelMap: labels.dataUrl, parts: fixture.parts,
+    partId: fixture.partId, fillMask: mask.dataUrl, rawDataUrl: raw.dataUrl };
+  const isFill = (i) => labels.pixels[4 * i] !== partIndex && mask.pixels[4 * i] > 0 && original.pixels[4 * i + 3] === 255;
+  const isVisible = (i) => labels.pixels[4 * i] === partIndex;
+  // Independent yardstick: each fill pixel ≤ 6px from the visible part against the nearest visible pixel that is ≥ 3px
+  // from the fill (clear of the occluder's fringe and of strands), ΔE2000 median; plus 16×16-tile mean offsets of the
+  // fill ≤ 8px from the seam against those pixels (low frequency; the max catches blobs).
+  const nearestTo = (select, i, radius) => {
+    const x = i % width, y = (i - x) / width;
+    let best = Infinity, at = -1;
+    for (let dy = -radius; dy <= radius; dy += 1) for (let dx = -radius; dx <= radius; dx += 1) {
+      const a = x + dx, b = y + dy, d = dx * dx + dy * dy;
+      if (a >= 0 && b >= 0 && a < width && b < height && d < best && select(b * width + a)) [best, at] = [d, b * width + a];
+    }
+    return [at, Math.sqrt(best)];
+  };
+  const clear = new Uint8Array(width * height);
+  for (let i = 0; i < clear.length; i += 1) clear[i] = isVisible(i) && nearestTo(isFill, i, 3)[0] < 0 ? 1 : 0;
+  const pairs = [];
+  for (let i = 0; i < clear.length; i += 1) {
+    if (!isFill(i)) continue;
+    const [, d] = nearestTo(isVisible, i, 8), [c] = nearestTo((j) => clear[j], i, 11);
+    if (c >= 0 && d <= 8) pairs.push([i, d, c]);
+  }
+  const lab = (pixels, i) => srgbLab(pixels.subarray(4 * i, 4 * i + 3));
+  const judge = (pixels) => {
+    const seam = [], tiles = new Map();
+    for (const [i, d, c] of pairs) {
+      if (pixels[4 * i + 3] < 128) continue;
+      const got = lab(pixels, i), want = lab(original.pixels, c);
+      if (d <= 6) seam.push(deltaE2000(want, got));
+      const key = `${Math.floor((i % width) / 16)},${Math.floor(i / width / 16)}`;
+      if (!tiles.has(key)) tiles.set(key, [0, 0, 0, 0]);
+      const tile = tiles.get(key);
+      for (let k = 0; k < 3; k += 1) tile[k] += got[k] - want[k];
+      tile[3] += 1;
+    }
+    const blocks = [...tiles.values()].filter((tile) => tile[3] >= 20).map((tile) => Math.hypot(tile[0], tile[1], tile[2]) / tile[3]).sort((a, b) => a - b);
+    seam.sort((a, b) => a - b);
+    const interior = [];
+    for (let i = width; i < clear.length - width; i += 1) if ([i, i - 1, i + 1, i - width, i + width].every(isFill)) interior.push(i);
+    const luma = (data, j) => 0.299 * data[4 * j] + 0.587 * data[4 * j + 1] + 0.114 * data[4 * j + 2];
+    const variance = (data) => {
+      const values = interior.map((j) => 4 * luma(data, j) - luma(data, j - 1) - luma(data, j + 1) - luma(data, j - width) - luma(data, j + width));
+      const mean = values.reduce((sum, v) => sum + v, 0) / values.length;
+      return values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / values.length;
+    };
+    return { seam: seam[seam.length >> 1], tile: blocks[blocks.length >> 1], tileMax: blocks[blocks.length - 1], texture: variance(pixels) / variance(raw.pixels) };
+  };
+  const before = judge(raw.pixels);
+  const rawMetrics = await R.layerMetrics({ source: request.original, labelMap: request.labelMap, partIndex, fillMask: request.fillMask, layerDataUrl: raw.dataUrl });
+  const f = (v) => v.toFixed(2);
+  t.diagnostic(`对齐前：评分 ΔE ${f(rawMetrics.deltaE)}；可信背景接缝 ${f(before.seam)} 低频 ${f(before.tile)}（最大 ${f(before.tileMax)}）`);
+  for (const strength of ['normal', 'strong']) {
+    const started = performance.now();
+    const layer = await R.realignLayer({ ...request, strength });
+    const ms = performance.now() - started, after = judge(sandbox.image(layer.dataUrl).pixels);
+    t.diagnostic(`${strength}：评分 ΔE ${f(layer.metrics.deltaE)} 带 ${f(layer.metrics.deltaEBand)} 明度 ${f(layer.metrics.lightness)} 对比度 ${f(layer.metrics.contrast)}`
+      + `（${layer.alignmentWarning || '无告警'}）；可信背景接缝 ${f(after.seam)} 低频 ${f(after.tile)}（最大 ${f(after.tileMax)}）；纹理保留 ${(100 * after.texture).toFixed(0)}%；`
+      + `${ms.toFixed(0)}ms；seam ${JSON.stringify(layer.stages.seam)} trusted ${JSON.stringify(layer.stages.trusted)}`);
+    assert.ok(after.seam < before.seam, `${strength} 可信背景接缝 ${before.seam} → ${after.seam}`);
+    assert.ok(after.tile < before.tile, `${strength} 低频 ${before.tile} → ${after.tile}`);
+    assert.ok(after.tileMax <= before.tileMax + 1, `${strength} 色块 ${before.tileMax} → ${after.tileMax}`);
+    assert.ok(after.texture >= 0.7, `${strength} 纹理保留 ${after.texture}`);
+    assert.ok(layer.metrics.deltaE <= rawMetrics.deltaE, `${strength} 评分 ΔE ${rawMetrics.deltaE} → ${layer.metrics.deltaE}`);
+  }
 });
 
 test('BENCH D5 纹理阶段前后对照表', { skip: !process.env.ALIGN_BENCH && '设置 ALIGN_BENCH=1 才输出对照表', timeout: 300_000 }, async (t) => {

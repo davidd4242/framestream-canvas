@@ -2115,6 +2115,42 @@
 
   const medianDeltaE = (pairs) => quantile(pairs.map(([a, b]) => deltaE2000(a, b)).sort((a, b) => a - b), 0.5);
 
+  // D6: the narrow-band seam ΔE of scoreLayer (same samples, same pairing), except that a doubted seam pixel
+  // (fringe, strand; see seamReference) is replaced by the solid background a few px further out. It only ranks
+  // alignment candidates against each other; metrics, warnings and the retry check keep using scoreLayer's deltaE.
+  // With no doubted seam pixel (every synthetic BENCH scene) it equals deltaE exactly.
+  function trustedSeamDeltaE(visible, patch, fill, geometry) {
+    const { distances, nearest } = geometry.toVisible, narrowSquared = seamNarrow ** 2;
+    const reference = seamReference(visible, fill, geometry);
+    if (reference.doubtFree(narrowSquared + 1)) return null;
+    // seam(): the fill pixels within the narrow band in index order, i.e. sampleSeam's scan without the far pixels.
+    const seam = reference.seam(), source = fillReader(patch, fill);
+    let seamCount = 0;
+    for (const i of seam) if (patch[4 * i + 3] >= 128) seamCount += 1;
+    const seamStep = Math.max(1, Math.ceil(seamCount / 8192)), pairs = [];
+    // No doubted seam pixel among the samples: identical to deltaE, the caller falls back to it.
+    let doubted = false;
+    for (let k = 0, n = 0; k < seam.length && !doubted; k += 1) {
+      const i = seam[k];
+      if (patch[4 * i + 3] < 128 || n++ % seamStep) continue;
+      doubted = reference.doubt(nearest[i]) > 0;
+    }
+    if (!doubted) return null;
+    for (let k = 0, n = 0; k < seam.length; k += 1) {
+      const i = seam[k];
+      if (patch[4 * i + 3] < 128 || n++ % seamStep) continue;
+      const { doubt } = reference.doubtAt(nearest[i], source);
+      let near = rgbLab(visible, 4 * nearest[i]);
+      if (doubt) {
+        const solid = reference.solid(nearest[i]);
+        if (!solid) continue;
+        near = near.map((value, c) => value + doubt * (solid[c] - value));
+      }
+      pairs.push([near, rgbLab(patch, 4 * i)]);
+    }
+    return pairs.length ? medianDeltaE(pairs) : null;
+  }
+
   function scoreLayer(visible, patch, fill, geometry, width, height) {
     const { reference, painted, paired, seam, referenceAt, paintedAt } = sampleSeam(visible, patch, fill, geometry);
     const metrics = noLayerMetrics();
@@ -2146,8 +2182,175 @@
       || (edgeWidthRatio !== null && (edgeWidthRatio < limit.edgeWidthMin || edgeWidthRatio > limit.edgeWidthMax));
   }
 
-  // `shape` covers edge width, the 1px gap and the alpha feather; `color` the global color transform.
-  function alignPatch(original, visible, patch, fill, geometry, { color = true, shape = true } = {}) {
+  // D6: which visible seam pixels can be trusted as "the background right next to the fill".
+  // On real cut-outs the visible pixel next to the fill is often not background: the occluder's anti-aliased fringe
+  // (1–2px mix of subject and background) or a strand of the occluder that the label map gave to the background
+  // (hair, a strap edge). Matching the fill to those pixels greys/darkens the whole fill and paints blobs around strands.
+  // Two "solid" bands of the visible region back each seam pixel n: visible pixels `near`–`far` px and `far`–`outer` px
+  // away from any non-visible pixel (medians over discs around n). n is doubted when its 3×3 median disagrees with the
+  // first band by more than `tau` ΔE76 while the two bands agree with each other — the anomaly hugs the seam, so it is
+  // the occluder's, not the background's (a background line running along the seam a few px out makes the two bands
+  // disagree, and n stays trusted). n without any solid background within `far` px (a thin sliver) is fully doubted.
+  // `tau` sits above every seam disagreement of the synthetic BENCH scenes (max 4.03), so clean seams keep the
+  // original 3×3 behaviour bit for bit. `inside` is the disc radius for the matching fill-side median.
+  const seamSolid = Object.freeze({ near: 3, far: 6, outer: 10, inside: 5, minimum: 6, tau: 4.5, ramp: 2, continued: 0.2 });
+
+  function seamReference(visible, fill, geometry) {
+    if (geometry.seamReference) return geometry.seamReference;
+    const { width } = geometry, height = fill.length / width, limit = seamSolid;
+    const isVisible = (j) => !fill[j] && visible[4 * j + 3] >= 128;
+    const labs = new Map(), bands = new Map(), doubts = new Map();
+    let depth = null;
+    const lab = (j) => {
+      let value = labs.get(j);
+      if (!value) labs.set(j, value = rgbLab(visible, 4 * j));
+      return value;
+    };
+    // Marginal median of `read(j)` over accepted pixels in a (2r+1)² square, or a disc when `disc` is set.
+    const median = (center, radius, accept, read, disc = false, minimum = 1) => {
+      const x = center % width, y = (center - x) / width, samples = [];
+      for (let dy = -radius; dy <= radius; dy += 1) for (let dx = -radius; dx <= radius; dx += 1) {
+        if (disc && dx * dx + dy * dy > radius * radius) continue;
+        const a = x + dx, b = y + dy;
+        if (a < 0 || b < 0 || a >= width || b >= height) continue;
+        const j = b * width + a;
+        if (accept(j)) samples.push(read(j));
+      }
+      return samples.length >= minimum ? marginalMedian(samples) : null;
+    };
+    const between = (from, to) => (j) => depth[j] >= from * from && depth[j] < to * to;
+    // [solid band near–far, 3×3 median at n] for seam pixel n (null: too few pixels).
+    const band = (n) => {
+      if (!bands.has(n)) {
+        // Everything outside the fill opaque (the usual case): "not visible" is the fill, whose distances exist already.
+        depth ??= geometry.toFill && fill.every((on, j) => on || visible[4 * j + 3] >= 128) ? geometry.toFill
+          : maskDistances(width, height, (j) => !isVisible(j)).distances;
+        const first = median(n, limit.far, between(limit.near, limit.far), lab, true, limit.minimum);
+        bands.set(n, [first, first && median(n, 1, isVisible, lab)]);
+      }
+      return bands.get(n);
+    };
+    const solid = (n) => n < 0 ? null : band(n)[0];
+    const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    // 0: trust the seam pixel n; 1: do not (ramps of `ramp` ΔE76 units around both conditions).
+    const doubt = (n) => {
+      if (n < 0) return 1;
+      if (!doubts.has(n)) {
+        const [first, near] = band(n);
+        let value = 1;
+        if (first) {
+          const off = gap(near, first);
+          value = clamp((off - limit.tau) / limit.ramp, 0, 1);
+          // The check band far–outer is only needed (and only computed) for a seam pixel that disagrees.
+          if (value) {
+            const second = median(n, limit.outer, between(limit.far, limit.outer), lab, true, limit.minimum);
+            value *= clamp((off / 2 - (second ? gap(first, second) : Infinity)) / limit.ramp, 0, 1);
+          }
+        }
+        doubts.set(n, value);
+      }
+      return doubts.get(n);
+    };
+    // Fill side of seam pixel n, for one fill buffer (`reader`, see fillReader): `inside` is the median of the painted
+    // fill within `inside` px of n. A structure that crosses the seam and continues into the fill (a real line of the
+    // background that the fill paints on as well) is trusted again: when at least `continued` of the fill pixels
+    // within 3px of n depart from `inside` the way n departs from its solid band, n is not doubted. A fringe or a strand
+    // of the occluder exists only outside, so it stays doubted.
+    const doubtAt = (n, reader) => {
+      const base = doubt(n);
+      if (!base) return { doubt: 0, inside: null };
+      let cached = reader.seam.get(n);
+      if (cached) return cached;
+      const inside = median(n, limit.inside, reader.accept, reader.read, true), [first, near] = band(n);
+      let value = base;
+      if (inside && first) {
+        const step = [0, 1, 2].map((c) => near[c] - first[c]), allowed = Math.max(limit.tau, Math.hypot(...step) / 2);
+        const x = n % width, y = (n - x) / width;
+        let count = 0, like = 0;
+        for (let dy = -3; dy <= 3; dy += 1) for (let dx = -3; dx <= 3; dx += 1) {
+          const a = x + dx, b = y + dy;
+          if (dx * dx + dy * dy > 9 || a < 0 || b < 0 || a >= width || b >= height || !reader.accept(b * width + a)) continue;
+          const value = reader.read(b * width + a);
+          count += 1;
+          if (Math.hypot(...[0, 1, 2].map((c) => value[c] - inside[c] - step[c])) <= allowed) like += 1;
+        }
+        const share = count ? like / count : 0;
+        value = base * (1 - clamp((share - limit.continued / 2) / (limit.continued / 2), 0, 1));
+      }
+      reader.seam.set(n, cached = { doubt: value, inside });
+      return cached;
+    };
+    // Fill pixels within `seamNarrow` px of the visible part, in index order (the order every seam scan uses).
+    let seamPixels = null;
+    const seam = () => {
+      if (!seamPixels) {
+        const { distances } = geometry.toVisible, narrowSquared = seamNarrow ** 2, list = [];
+        for (let i = 0; i < fill.length; i += 1) if (fill[i] && distances[i] <= narrowSquared) list.push(i);
+        seamPixels = Int32Array.from(list);
+      }
+      return seamPixels;
+    };
+    // True when no fill pixel closer than sqrt(`below`) px has a doubted seam pixel: the seam is clean there and the
+    // D6 lookups would all return 0 (every synthetic BENCH scene), so callers skip them. Speed only, same results.
+    const clean = new Map();
+    const doubtFree = (below) => {
+      if (!clean.has(below)) {
+        const { distances, nearest } = geometry.toVisible;
+        let free = true;
+        for (const i of seam()) if (distances[i] < below && doubt(nearest[i]) > 0) { free = false; break; }
+        clean.set(below, free);
+      }
+      return clean.get(below);
+    };
+    return (geometry.seamReference = { isVisible, lab, median, solid, doubt, doubtAt, seam, doubtFree });
+  }
+
+  // Lab reader with a cache over a fixed pixel buffer, and the "painted fill pixel" test for it.
+  function fillReader(pixels, fill) {
+    const labs = new Map();
+    return {
+      seam: new Map(),
+      accept: (j) => Boolean(fill[j]) && pixels[4 * j + 3] >= 128,
+      read: (j) => {
+        let value = labs.get(j);
+        if (!value) labs.set(j, value = rgbLab(pixels, 4 * j));
+        return value;
+      },
+    };
+  }
+
+  // The ±3 seam feather: pulls fill pixels within `seamFeather` px toward their nearest visible pixel. Doubted seam
+  // pixels (fringe, strands) are not pulled toward; there is nothing trustworthy to blend into within 3px.
+  // `source` is a fillReader over the fill as it was before this pass (the pass rewrites pixels as it goes), or null
+  // when the caller checked that the feather band is doubt-free (seamReference.doubtFree).
+  function seamPull(lab, i, weight, visible, fill, geometry, source) {
+    const n = geometry.toVisible.nearest[i];
+    const reference = source && seamReference(visible, fill, geometry);
+    const trust = source ? 1 - (reference.doubt(n) && reference.doubtAt(n, source).doubt) : 1;
+    if (!trust) return;
+    const target = rgbLab(visible, 4 * n);
+    for (let c = 0; c < 3; c += 1) lab[c] += trust * weight * clamp(target[c] - lab[c], -3, 3);
+  }
+
+  // The seam feather on its own, for pipelines that apply it after the spatial field (see alignTwoStage).
+  function featherSeam(visible, patch, fill, geometry) {
+    const { distances } = geometry.toVisible, reference = seamReference(visible, fill, geometry);
+    // The fill-side check of a doubted seam pixel reads the fill as it was before this pass.
+    const source = reference.doubtFree(seamFeather ** 2) ? null : fillReader(patch.slice(), fill);
+    for (const i of reference.seam()) {
+      if (distances[i] >= seamFeather ** 2 || !patch[4 * i + 3]) continue;
+      const o = 4 * i, weight = clamp((seamFeather - Math.sqrt(distances[i])) / (seamFeather - 1), 0, 1);
+      if (!weight) continue;
+      const lab = rgbLab(patch, o);
+      seamPull(lab, i, weight, visible, fill, geometry, source);
+      writeLab(patch, o, lab);
+    }
+  }
+
+  // `shape` covers edge width, the 1px gap and the alpha feather; `color` the global color transform;
+  // `feather` the ±3 color pull toward the seam (only together with `color`).
+  // `pulled` (a Map) receives the Lab of every pixel before its seam pull, so the caller can undo the feather.
+  function alignPatch(original, visible, patch, fill, geometry, { color = true, shape = true, feather = true, pulled = null } = {}) {
     const { width, height } = original;
     const { reference, painted, referenceAt, paintedAt } = color ? sampleSeam(visible, patch, fill, geometry) : {};
     const shiftColor = color && reference.length && painted.length
@@ -2155,6 +2358,8 @@
     if (!shape && !shiftColor) return;
     if (shape) matchEdgeWidth(patch, width, height, fill, geometry.visibleWidth);
     let paintedDistance;
+    const source = shiftColor && feather && !seamReference(visible, fill, geometry).doubtFree(seamFeather ** 2)
+      ? fillReader(patch.slice(), fill) : null;
     for (let i = 0; i < fill.length; i += 1) {
       const o = i * 4;
       if (!fill[i]) continue;
@@ -2170,9 +2375,9 @@
       }
       if (shiftColor) {
         const lab = shiftColor(rgbLab(patch, o));
-        if (weight) {
-          const target = rgbLab(visible, near);
-          for (let c = 0; c < 3; c += 1) lab[c] += weight * clamp(target[c] - lab[c], -3, 3);
+        if (weight && feather) {
+          pulled?.set(i, lab.slice());
+          seamPull(lab, i, weight, visible, fill, geometry, source);
         }
         writeLab(patch, o, lab);
       }
@@ -2190,11 +2395,13 @@
 
   function marginalMedian(samples) {
     if (!samples.length) return null;
-    return [0, 1, 2].map((c) => {
-      const values = samples.map((lab) => lab[c]).sort((a, b) => a - b);
-      const middle = values.length >> 1;
-      return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
-    });
+    const values = new Float64Array(samples.length), middle = samples.length >> 1, result = [0, 0, 0];
+    for (let c = 0; c < 3; c += 1) {
+      for (let k = 0; k < samples.length; k += 1) values[k] = samples[k][c];
+      values.sort();
+      result[c] = samples.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+    }
+    return result;
   }
 
   function relaxField(state, values, width, height, iterations) {
@@ -2280,8 +2487,9 @@
     }
   }
 
-  function spatialAlign(visible, patch, raw, fill, geometry, width, height, strength = 'normal') {
+  function spatialAlign(visible, patch, raw, fill, geometry, width, height, strength = 'normal', stats = null) {
     const limit = spatialStrengths[strength] ?? spatialStrengths.normal;
+    const reference = seamReference(visible, fill, geometry);
     const { distances, nearest } = geometry.toVisible;
     const ringSquared = limit.ring ** 2, radius = limit.radius;
     const scale = Math.max(1, Math.ceil(Math.max(width, height) / fieldSide));
@@ -2295,7 +2503,8 @@
         return lab;
       };
     };
-    const visibleLab = cache(visible), patchLab = cache(patch), rawLab = cache(raw);
+    const patchSide = fillReader(patch, fill), rawSide = fillReader(raw, fill);
+    const visibleLab = cache(visible), patchLab = patchSide.read, rawLab = rawSide.read;
     const around = (center, accept, lab) => {
       const x = center % width, y = (center - x) / width, samples = [];
       for (let dy = -radius; dy <= radius; dy += 1) for (let dx = -radius; dx <= radius; dx += 1) {
@@ -2306,16 +2515,39 @@
       }
       return marginalMedian(samples);
     };
-    const isVisible = (j) => !fill[j] && visible[4 * j + 3] >= 128;
-    let used = 0, mismatched = 0;
+    const { isVisible } = reference;
+    const painted = (j) => fill[j] && patch[4 * j + 3] >= 128, unaligned = (j) => fill[j] && raw[4 * j + 3] >= 128;
+    // A doubt-free anchor ring skips the per-anchor D6 lookups (they would all return doubt 0).
+    const clean = reference.doubtFree(ringSquared + 1), trusted = { doubt: 0, inside: null };
+    let used = 0, mismatched = 0, doubted = 0, unsupported = 0;
     for (let i = 0; i < fill.length; i += 1) {
       if (!fill[i]) continue;
       const x = i % width, y = (i - x) / width, cell = Math.floor(y / scale) * gw + Math.floor(x / scale);
       if (!state[cell]) state[cell] = 1;
       if (patch[4 * i + 3] < 128 || distances[i] > ringSquared || nearest[i] < 0) continue;
-      const target = around(nearest[i], isVisible, visibleLab);
-      const current = around(i, (j) => fill[j] && patch[4 * j + 3] >= 128, patchLab);
-      const before = around(i, (j) => fill[j] && raw[4 * j + 3] >= 128, rawLab) ?? current;
+      // D6: a doubted seam pixel (fringe, strand) is replaced by window medians on both sides: the solid background a
+      // few px out against the fill around this pixel at the same scale, so the pair stays like for like (a real
+      // line crossing the seam is in both medians or in neither). No solid background nearby: no anchor here.
+      const { doubt, inside } = clean ? trusted : reference.doubtAt(nearest[i], patchSide);
+      let target = null, current = null, before = null;
+      if (doubt < 1) {
+        target = around(nearest[i], isVisible, visibleLab);
+        current = around(i, painted, patchLab);
+        before = around(i, unaligned, rawLab) ?? current;
+      }
+      if (doubt > 0) {
+        doubted += 1;
+        const solid = reference.solid(nearest[i]);
+        if (!solid || !inside) {
+          unsupported += 1;
+          continue;
+        }
+        const previous = reference.doubtAt(nearest[i], rawSide).inside ?? reference.median(nearest[i], seamSolid.inside, unaligned, rawLab, true) ?? inside;
+        const mix = (a, b) => a ? a.map((value, c) => value + doubt * (b[c] - value)) : b;
+        target = mix(target, solid);
+        current = mix(current, inside);
+        before = mix(before, previous);
+      }
       if (!target || !current) continue;
       const total = target.map((value, c) => value - before[c]);
       if (Math.abs(total[0]) > limit.lightness || Math.abs(total[1]) > limit.chroma || Math.abs(total[2]) > limit.chroma) {
@@ -2329,6 +2561,7 @@
       field[3 * cell + 1] += clamp(target[1] - current[1], -limit.chroma, limit.chroma);
       field[3 * cell + 2] += clamp(target[2] - current[2], -limit.chroma, limit.chroma);
     }
+    if (stats) Object.assign(stats, { anchors: used + mismatched + unsupported, doubted, unsupported });
     // No seam (island, empty fill) or mostly a different subject than its surroundings: leave it to a retry.
     if (!used || mismatched > used) return false;
     for (let j = 0; j < counts.length; j += 1) if (counts[j]) for (let c = 0; c < 3; c += 1) field[3 * j + c] /= counts[j];
@@ -2545,7 +2778,8 @@
   }
 
   // Rank alignment candidates: passing the retry check first, then the visible seam.
-  const alignmentRank = ({ metrics, retry }) => [retry ? 1 : 0, metrics.deltaE ?? Infinity];
+  // Within the same retry status the trusted seam ΔE decides (equal to deltaE unless the seam has fringe/strands).
+  const alignmentRank = ({ metrics, retry, trusted }) => [retry ? 1 : 0, trusted ?? metrics.deltaE ?? Infinity];
   const betterAlignment = (a, b) => {
     const [ra, da] = alignmentRank(a), [rb, db] = alignmentRank(b);
     return ra !== rb ? ra < rb : da < db;
@@ -2561,7 +2795,8 @@
     const { width, height } = box;
     const candidate = (patch, stage) => {
       const metrics = scoreLayer(clean, patch, selection, geometry, width, height);
-      return { patch, metrics, retry: needsAlignmentRetry(metrics, patch, selection, geometry), stage };
+      const trusted = metrics.deltaE === null ? null : trustedSeamDeltaE(clean, patch, selection, geometry) ?? metrics.deltaE;
+      return { patch, metrics, retry: needsAlignmentRetry(metrics, patch, selection, geometry), stage, trusted };
     };
     const settled = ({ metrics, retry }) => !retry && (metrics.deltaE === null || metrics.deltaE <= alignmentLimits.deltaETarget);
     const textureStarted = now();
@@ -2569,46 +2804,68 @@
     const textureMs = now() - textureStarted;
     if (matched?.patch) raw = matched.patch;
     const started = now();
-    const patch = raw.slice();
-    alignPatch(box, clean, patch, selection, geometry);
+    const patch = raw.slice(), pulled = new Map();
+    alignPatch(box, clean, patch, selection, geometry, { pulled });
     const stages = { texture: matched ? { ...matched.info, ms: textureMs } : null, global: null, spatial: null,
-      globalMs: now() - started, spatialMs: null, fieldPasses: 0 };
+      globalMs: now() - started, spatialMs: null, fieldPasses: 0, seam: null };
     const global = candidate(patch, 'global');
     stages.global = global.metrics;
+    // Diagnostics: trusted seam ΔE (see trustedSeamDeltaE) of the global candidate, the best field and the result.
+    stages.trusted = { global: global.trusted, spatial: null, final: global.trusted };
     // Fills that D5 changed used to fail on contrast at every rung and so always ran the whole ladder below (and then a
     // second model call). They may now settle early, just under the ΔE target; keep running the whole ladder for them
     // (best candidate wins) so D5 never costs seam ΔE. That is still cheaper than before: no second call.
     const exhaustive = Boolean(matched?.patch);
     if (!force && !exhaustive && settled(global)) return { ...global, stages };
     const fieldStarted = now();
+    // D6: the field is measured on the fill before the ±3 seam feather and the feather is applied last. Measured after
+    // it, the anchors within 3px of the seam see a residual already shrunk by up to 3 Lab, the harmonic field carries
+    // that smaller value inward, and the interior keeps up to 3 Lab of the error (seam fine, error growing inward).
+    const plain = patch.slice();
+    for (const [i, lab] of pulled) writeLab(plain, 4 * i, lab);
+    const seamStats = {};
     let best = global, bestSpatial = null, shaped = null;
-    for (const level of strength === 'strong' ? ['normal', 'strong'] : ['normal']) {
-      const local = patch.slice();
-      stages.fieldPasses += 1;
-      if (!spatialAlign(clean, local, raw, selection, geometry, width, height, level)) continue;
-      let spatial = candidate(local, 'spatial');
-      if (exhaustive || !settled(spatial)) {
-        // The global transform above was fitted before the low-frequency error was removed (its gain uses the detrended
-        // spread, but the mean shift and trends beyond a quadratic still see that error). Re-order instead:
-        // field on the unscaled fill, then the global transform once, then the field again for its residual.
-        if (!shaped) {
-          shaped = raw.slice();
-          alignPatch(box, clean, shaped, selection, geometry, { color: false });
+    // `late`: field before the feather (D6). The former order (feather, then field) stays a fallback candidate when the
+    // best late field candidate has a clean seam but fails another check: its partial correction can stay inside a
+    // limit (e.g. the band lightness, which is not 0 even for the true backdrop on some layouts) that the fuller
+    // correction crosses. With the seam itself over the warning line the fallback cannot help and is skipped.
+    const ladder = (start, late) => {
+      for (const level of strength === 'strong' ? ['normal', 'strong'] : ['normal']) {
+        const local = start.slice();
+        stages.fieldPasses += 1;
+        if (!spatialAlign(clean, local, raw, selection, geometry, width, height, level, seamStats)) continue;
+        stages.seam ??= { ...seamStats };
+        if (late) featherSeam(clean, local, selection, geometry);
+        let spatial = candidate(local, 'spatial');
+        if (exhaustive || !settled(spatial)) {
+          // The global transform above was fitted before the low-frequency error was removed (its gain uses the
+          // detrended spread, but the mean shift and trends beyond a quadratic still see that error). Re-order instead:
+          // field on the unscaled fill, then the global transform once, then the field again for its residual.
+          if (!shaped) {
+            shaped = raw.slice();
+            alignPatch(box, clean, shaped, selection, geometry, { color: false });
+          }
+          const refined = shaped.slice();
+          stages.fieldPasses += 2;
+          if (spatialAlign(clean, refined, raw, selection, geometry, width, height, level)) {
+            alignPatch(box, clean, refined, selection, geometry, { shape: false, feather: !late });
+            spatialAlign(clean, refined, raw, selection, geometry, width, height, level);
+            if (late) featherSeam(clean, refined, selection, geometry);
+            const second = candidate(refined, 'spatial');
+            if (betterAlignment(second, spatial)) spatial = second;
+          }
         }
-        const refined = shaped.slice();
-        stages.fieldPasses += 2;
-        if (spatialAlign(clean, refined, raw, selection, geometry, width, height, level)) {
-          alignPatch(box, clean, refined, selection, geometry, { shape: false });
-          spatialAlign(clean, refined, raw, selection, geometry, width, height, level);
-          const second = candidate(refined, 'spatial');
-          if (betterAlignment(second, spatial)) spatial = second;
-        }
+        if (!bestSpatial || betterAlignment(spatial, bestSpatial)) bestSpatial = spatial;
+        if (betterAlignment(spatial, best)) best = spatial;
       }
-      if (!bestSpatial || betterAlignment(spatial, bestSpatial)) bestSpatial = spatial;
-      if (betterAlignment(spatial, best)) best = spatial;
-    }
+    };
+    ladder(plain, true);
+    const { deltaE: lateSeam = null } = bestSpatial?.metrics ?? {};
+    if (bestSpatial?.retry && lateSeam !== null && lateSeam <= alignmentLimits.deltaEWarning) ladder(patch, false);
     stages.spatialMs = now() - fieldStarted;
     stages.spatial = bestSpatial?.metrics ?? null;
+    stages.trusted.spatial = bestSpatial?.trusted ?? null;
+    stages.trusted.final = best.trusted;
     return { ...best, stages };
   }
 
