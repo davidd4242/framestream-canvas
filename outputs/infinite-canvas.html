@@ -701,6 +701,7 @@ button.le-step:hover { color: var(--text); }
 .layer-card { display: grid; gap: var(--s3); padding: var(--s3); border-radius: var(--r-panel); background: var(--card); border: 1px solid var(--line-strong); }
 .lc-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); }
 .lc-head strong { font-size: var(--fs-lg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-note { margin: 0; color: var(--quiet); font-size: var(--fs-sm); line-height: 1.4; }
 .lc-head small { color: var(--quiet); font-size: var(--fs-sm); white-space: nowrap; }
 .lc-list { display: grid; gap: var(--s1); }
 .lc-sec { display: grid; gap: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
@@ -1003,7 +1004,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (isRecord(layer.metrics) && metrics.every((key) => layer.metrics[key] === null || Number.isFinite(layer.metrics[key]))) {
       result.metrics = Object.fromEntries(metrics.map((key) => [key, layer.metrics[key]]));
       // Wide-band ΔE and the trend-inclusive contrast are diagnostic only; older saves do not have them.
-      for (const key of ['deltaEBand', 'contrastRaw']) {
+      for (const key of ['deltaEBand', 'deltaETrusted', 'contrastRaw']) {
         const value = layer.metrics[key];
         if (value === null || Number.isFinite(value)) result.metrics[key] = value;
       }
@@ -3708,8 +3709,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const matteRadius = 8;
   const alignmentLimits = Object.freeze({ deltaETarget: 3, deltaEWarning: 5, lightness: 5, contrastMin: 0.8,
     contrastMax: 1.25, edgeWidthMin: 0.75, edgeWidthMax: 1.33 });
-  const noLayerMetrics = () => ({ deltaE: null, deltaEBand: null, lightness: null, contrast: null, contrastRaw: null,
-    edgeWidthRatio: null });
+  const noLayerMetrics = () => ({ deltaE: null, deltaEBand: null, deltaETrusted: null, lightness: null, contrast: null,
+    contrastRaw: null, edgeWidthRatio: null });
   const matteDirections = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, -1], [-1, 1], [1, -1]];
   const keyColors = ['#00ff00', '#ff00ff', '#00ffff', '#ff0000', '#0000ff', '#ffff00'].map(rgbHex);
   const srgbLinear = Float64Array.from({ length: 256 }, (_, i) => {
@@ -4238,6 +4239,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       const clean = bandStats(reference), edited = bandStats(painted);
       metrics.deltaE = seam.length ? medianDeltaE(seam) : null;
       metrics.deltaEBand = medianDeltaE(paired);
+      // Display only (limits, retry and ranking never read it): the seam ΔE that ignores doubted foreground-edge pixels.
+      metrics.deltaETrusted = metrics.deltaE === null ? null : trustedSeamDeltaE(visible, patch, fill, geometry) ?? metrics.deltaE;
       metrics.lightness = edited.mean[0] - clean.mean[0];
       // Texture contrast: lightness spread after each band's own low-frequency trend is removed.
       const cleanTexture = detrendedSigma(reference, referenceAt, geometry.width);
@@ -4875,7 +4878,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const { width, height } = box;
     const candidate = (patch, stage) => {
       const metrics = scoreLayer(clean, patch, selection, geometry, width, height);
-      const trusted = metrics.deltaE === null ? null : trustedSeamDeltaE(clean, patch, selection, geometry) ?? metrics.deltaE;
+      const trusted = metrics.deltaETrusted;
       return { patch, metrics, retry: needsAlignmentRetry(metrics, patch, selection, geometry), stage, trusted };
     };
     const settled = ({ metrics, retry }) => !retry && (metrics.deltaE === null || metrics.deltaE <= alignmentLimits.deltaETarget);
@@ -10113,12 +10116,19 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     return copy;
   }
 
+  // Display only: the warning and the badge number still follow the scored deltaE.
+  function trustedNote(layer) {
+    const trusted = layer.metrics?.deltaETrusted, scored = layer.metrics?.deltaE;
+    if (!Number.isFinite(trusted) || !Number.isFinite(scored) || Math.abs(scored-trusted)<2) return '';
+    return '接缝参考含前景边缘，可信背景口径 ΔE ' + trusted.toFixed(1) + '（仅供参考，告警仍按评分判定）';
+  }
+
   function deltaBadge(layer) {
-    const value = layerIssue(layer);
-    if (layer.alignmentWarning && !(value>5)) return '<span class="layer-delta bad" title="补画颜色没有对齐，可手动微调或重试">颜色未对齐</span>';
+    const value = layerIssue(layer), note = trustedNote(layer);
+    if (layer.alignmentWarning && !(value>5)) return '<span class="layer-delta bad" title="' + esc('补画颜色没有对齐，可手动微调或重试' + (note ? '\n' + note : '')) + '">颜色未对齐</span>';
     if (!Number.isFinite(value)) return '';
     const level = value<=3 ? 'ok' : value<=5 ? 'warn' : 'bad';
-    return '<span class="layer-delta ' + level + '" title="接缝色差 ΔE（≤3 良好，3–5 注意，>5 颜色未对齐）">' + (level==='bad' ? '颜色未对齐 ' : 'ΔE ') + value.toFixed(1) + '</span>';
+    return '<span class="layer-delta ' + level + '" title="' + esc('接缝色差 ΔE（≤3 良好，3–5 注意，>5 颜色未对齐）' + (note ? '\n' + note : '')) + '">' + (level==='bad' ? '颜色未对齐 ' : 'ΔE ') + value.toFixed(1) + '</span>';
   }
 
   function layerStateText(node,layer) {
@@ -10248,6 +10258,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const deleting = view.confirmDelete===layer.id;
     const repainting = view.repaint?.layerId===layer.id;
     return '<section class="layer-card" aria-label="单层翻修：' + esc(layer.name) + '"><header class="lc-head"><strong>' + esc(layer.name) + '</strong><small>' + esc(layerStateText(node,layer)) + '</small></header>' +
+      (trustedNote(layer) ? '<p class="lc-note">' + esc(trustedNote(layer)) + '</p>' : '') +
       '<div class="lc-list">' +
         item('retry','layer-retry','重新生成此层','1 次调用 · 保留蒙版与填补区','',busy) +
         (layerRepaintReady() && layer.dataUrl && layer.status==='ready' ? item('edit','layer-repaint','局部重绘此层','1 次调用','',busy || Boolean(view.repaint)) : '') +
@@ -10406,8 +10417,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       step(() => G.updateLayer(state,node.id,layerId,{dataUrl:out.dataUrl,metrics:out.metrics ?? layer.metrics,alignmentWarning:out.alignmentWarning ?? null,status:'ready',error:''}));
       adjustMemory.delete(key);
       realigned.add(key);
-      const now = out.metrics?.deltaE;
-      toast('已重新对齐' + (Number.isFinite(was) && Number.isFinite(now) ? '：ΔE ' + was.toFixed(1) + ' → ' + now.toFixed(1) : '') + '（0 次模型调用）');
+      const now = out.metrics?.deltaE, trusted = out.metrics?.deltaETrusted;
+      toast('已重新对齐' + (Number.isFinite(was) && Number.isFinite(now) ? '：ΔE ' + was.toFixed(1) + ' → ' + now.toFixed(1) + (Number.isFinite(trusted) ? '（可信口径 ' + trusted.toFixed(1) + '）' : '') : '') + '（0 次模型调用）');
       renderGraph();
       renderBar();
       persistNow();

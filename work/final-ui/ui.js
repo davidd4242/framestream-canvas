@@ -3148,12 +3148,19 @@
     return copy;
   }
 
+  // Display only: the warning and the badge number still follow the scored deltaE.
+  function trustedNote(layer) {
+    const trusted = layer.metrics?.deltaETrusted, scored = layer.metrics?.deltaE;
+    if (!Number.isFinite(trusted) || !Number.isFinite(scored) || Math.abs(scored-trusted)<2) return '';
+    return '接缝参考含前景边缘，可信背景口径 ΔE ' + trusted.toFixed(1) + '（仅供参考，告警仍按评分判定）';
+  }
+
   function deltaBadge(layer) {
-    const value = layerIssue(layer);
-    if (layer.alignmentWarning && !(value>5)) return '<span class="layer-delta bad" title="补画颜色没有对齐，可手动微调或重试">颜色未对齐</span>';
+    const value = layerIssue(layer), note = trustedNote(layer);
+    if (layer.alignmentWarning && !(value>5)) return '<span class="layer-delta bad" title="' + esc('补画颜色没有对齐，可手动微调或重试' + (note ? '\n' + note : '')) + '">颜色未对齐</span>';
     if (!Number.isFinite(value)) return '';
     const level = value<=3 ? 'ok' : value<=5 ? 'warn' : 'bad';
-    return '<span class="layer-delta ' + level + '" title="接缝色差 ΔE（≤3 良好，3–5 注意，>5 颜色未对齐）">' + (level==='bad' ? '颜色未对齐 ' : 'ΔE ') + value.toFixed(1) + '</span>';
+    return '<span class="layer-delta ' + level + '" title="' + esc('接缝色差 ΔE（≤3 良好，3–5 注意，>5 颜色未对齐）' + (note ? '\n' + note : '')) + '">' + (level==='bad' ? '颜色未对齐 ' : 'ΔE ') + value.toFixed(1) + '</span>';
   }
 
   function layerStateText(node,layer) {
@@ -3283,6 +3290,7 @@
     const deleting = view.confirmDelete===layer.id;
     const repainting = view.repaint?.layerId===layer.id;
     return '<section class="layer-card" aria-label="单层翻修：' + esc(layer.name) + '"><header class="lc-head"><strong>' + esc(layer.name) + '</strong><small>' + esc(layerStateText(node,layer)) + '</small></header>' +
+      (trustedNote(layer) ? '<p class="lc-note">' + esc(trustedNote(layer)) + '</p>' : '') +
       '<div class="lc-list">' +
         item('retry','layer-retry','重新生成此层','1 次调用 · 保留蒙版与填补区','',busy) +
         (layerRepaintReady() && layer.dataUrl && layer.status==='ready' ? item('edit','layer-repaint','局部重绘此层','1 次调用','',busy || Boolean(view.repaint)) : '') +
@@ -3441,8 +3449,8 @@
       step(() => G.updateLayer(state,node.id,layerId,{dataUrl:out.dataUrl,metrics:out.metrics ?? layer.metrics,alignmentWarning:out.alignmentWarning ?? null,status:'ready',error:''}));
       adjustMemory.delete(key);
       realigned.add(key);
-      const now = out.metrics?.deltaE;
-      toast('已重新对齐' + (Number.isFinite(was) && Number.isFinite(now) ? '：ΔE ' + was.toFixed(1) + ' → ' + now.toFixed(1) : '') + '（0 次模型调用）');
+      const now = out.metrics?.deltaE, trusted = out.metrics?.deltaETrusted;
+      toast('已重新对齐' + (Number.isFinite(was) && Number.isFinite(now) ? '：ΔE ' + was.toFixed(1) + ' → ' + now.toFixed(1) + (Number.isFinite(trusted) ? '（可信口径 ' + trusted.toFixed(1) + '）' : '') : '') + '（0 次模型调用）');
       renderGraph();
       renderBar();
       persistNow();

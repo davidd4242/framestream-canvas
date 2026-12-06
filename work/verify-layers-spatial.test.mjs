@@ -617,6 +617,7 @@ test('S11 BENCH 样例在新对比度口径下的结果与模型调用次数', a
     assert.equal(layer.alignmentWarning, warning, name);
     assert.ok(contrastOk(metrics.contrast), `${name} ${JSON.stringify(metrics)}`);
     assert.ok(Number.isFinite(metrics.contrastRaw), name);
+    assert.ok(Math.abs(metrics.deltaETrusted - metrics.deltaE) < 1e-6, `${name} 干净接缝两种口径应相等：${metrics.deltaETrusted} vs ${metrics.deltaE}`);
     if (name === 'mismatch') assert.ok(metrics.deltaE > limits.deltaEWarning, JSON.stringify(metrics));
     else assert.ok(metrics.deltaE <= limits.deltaETarget, `${name} ${JSON.stringify(metrics)}`);
     assert.deepEqual(await scene.metrics(layer.dataUrl), metrics, `${name} 指标可由结果图独立重算`);
@@ -964,6 +965,9 @@ test('S19 D6 可见侧被污染的接缝（主体描边/毛边、误标的细条
       assert.ok(report.block.median <= 1.2, `${name} ${strength} 低频误差 ${report.block.median}`);
       assert.ok(report.block.p90 <= 3.5, `${name} ${strength} 低频误差 p90 ${report.block.p90}`);
       assert.ok(report.texture >= 0.7, `${name} ${strength} 纹理保留 ${report.texture}`);
+      // The trusted-seam figure is display-only: finite, and never worse than the scored ΔE it is reported next to.
+      assert.ok(Number.isFinite(layer.metrics.deltaETrusted), `${name} ${strength} deltaETrusted ${layer.metrics.deltaETrusted}`);
+      assert.ok(layer.metrics.deltaETrusted <= layer.metrics.deltaE + 1e-6, `${name} ${strength} 可信 ${layer.metrics.deltaETrusted} > 评分 ${layer.metrics.deltaE}`);
       // The narrow-band ΔE is measured against the contaminated seam: scoring clearly below the true backdrop means the
       // fill was bent toward the contamination.
       assert.ok(layer.metrics.deltaE >= truth.deltaE - 1, `${name} ${strength} ΔE ${layer.metrics.deltaE} < 真值 ${truth.deltaE}`);

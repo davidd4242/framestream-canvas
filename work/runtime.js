@@ -1628,8 +1628,8 @@
   const matteRadius = 8;
   const alignmentLimits = Object.freeze({ deltaETarget: 3, deltaEWarning: 5, lightness: 5, contrastMin: 0.8,
     contrastMax: 1.25, edgeWidthMin: 0.75, edgeWidthMax: 1.33 });
-  const noLayerMetrics = () => ({ deltaE: null, deltaEBand: null, lightness: null, contrast: null, contrastRaw: null,
-    edgeWidthRatio: null });
+  const noLayerMetrics = () => ({ deltaE: null, deltaEBand: null, deltaETrusted: null, lightness: null, contrast: null,
+    contrastRaw: null, edgeWidthRatio: null });
   const matteDirections = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, -1], [-1, 1], [1, -1]];
   const keyColors = ['#00ff00', '#ff00ff', '#00ffff', '#ff0000', '#0000ff', '#ffff00'].map(rgbHex);
   const srgbLinear = Float64Array.from({ length: 256 }, (_, i) => {
@@ -2158,6 +2158,8 @@
       const clean = bandStats(reference), edited = bandStats(painted);
       metrics.deltaE = seam.length ? medianDeltaE(seam) : null;
       metrics.deltaEBand = medianDeltaE(paired);
+      // Display only (limits, retry and ranking never read it): the seam ΔE that ignores doubted foreground-edge pixels.
+      metrics.deltaETrusted = metrics.deltaE === null ? null : trustedSeamDeltaE(visible, patch, fill, geometry) ?? metrics.deltaE;
       metrics.lightness = edited.mean[0] - clean.mean[0];
       // Texture contrast: lightness spread after each band's own low-frequency trend is removed.
       const cleanTexture = detrendedSigma(reference, referenceAt, geometry.width);
@@ -2795,7 +2797,7 @@
     const { width, height } = box;
     const candidate = (patch, stage) => {
       const metrics = scoreLayer(clean, patch, selection, geometry, width, height);
-      const trusted = metrics.deltaE === null ? null : trustedSeamDeltaE(clean, patch, selection, geometry) ?? metrics.deltaE;
+      const trusted = metrics.deltaETrusted;
       return { patch, metrics, retry: needsAlignmentRetry(metrics, patch, selection, geometry), stage, trusted };
     };
     const settled = ({ metrics, retry }) => !retry && (metrics.deltaE === null || metrics.deltaE <= alignmentLimits.deltaETarget);

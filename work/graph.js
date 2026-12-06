@@ -141,7 +141,7 @@
     if (isRecord(layer.metrics) && metrics.every((key) => layer.metrics[key] === null || Number.isFinite(layer.metrics[key]))) {
       result.metrics = Object.fromEntries(metrics.map((key) => [key, layer.metrics[key]]));
       // Wide-band ΔE and the trend-inclusive contrast are diagnostic only; older saves do not have them.
-      for (const key of ['deltaEBand', 'contrastRaw']) {
+      for (const key of ['deltaEBand', 'deltaETrusted', 'contrastRaw']) {
         const value = layer.metrics[key];
         if (value === null || Number.isFinite(value)) result.metrics[key] = value;
       }

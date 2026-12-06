@@ -1173,6 +1173,57 @@ test('M1 三步流程：蒙版 → 改分区 → 填补区勾一层不补 → �
   assert.deepEqual(cdp.errors, []);
 });
 
+test('M5 可信背景口径只做补充说明：徽标数字与告警不变，差 <2 或缺字段不显示', { skip, timeout: 120_000 }, async () => {
+  await openMaskEditor('m5');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('填补区');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('拆分');
+  await clickIn('#editor-panel [data-action="le-confirm"]');
+  await layerViewOpen();
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'all four layers ready', 40_000);
+  // 重载后在运行时上包一层 realignLayer，只覆盖 metrics（内核对象是冻结的，所以在脚本加载时换掉；不调用任何模型）。
+  await sleep(600);
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { let kernel;
+    window.__mockMetrics = null; window.__realigned = 0;
+    Object.defineProperty(globalThis, 'CanvasRuntime', { configurable: true, get: () => kernel, set(value) {
+      const real = value.realignLayer;
+      kernel = Object.freeze({ ...value, realignLayer: async (args) => { const out = await real(args), m = window.__mockMetrics; window.__realigned += 1;
+        if (!m) return out; const metrics = { ...out.metrics, ...m.metrics }; for (const key of m.drop) delete metrics[key];
+        return { ...out, metrics, alignmentWarning: m.warning }; } }); } }); })()` });
+  await cdp.reload();
+  await openLayerView();
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'layers after reload');
+  const note = '可信背景口径 ΔE';
+  let realigns = 0;
+  const probe = async (metrics, warning, drop = []) => {
+    await cdp.eval(`window.__mockMetrics = { metrics: ${JSON.stringify(metrics)}, warning: ${JSON.stringify(warning)}, drop: ${JSON.stringify(drop)} }`);
+    await clickIn('#editor-panel .layer-row:nth-child(3) [data-action="layer-select"]');
+    await cdp.until("document.querySelector('#editor-panel [data-action=\"layer-realign\"]')", 'realign button');
+    await clickIn('#editor-panel [data-action="layer-realign"]');
+    await cdp.until(`window.__realigned===${++realigns} && !document.querySelector('#editor-panel [data-action="cancel-run"]')`, 'realigned', 20_000);
+    await sleep(300);
+    return cdp.eval(`(() => { const badge = document.querySelector('#editor-panel .layer-row:nth-child(3) .layer-delta');
+      return { text: badge.textContent, title: badge.title, bad: badge.classList.contains('bad'),
+        card: document.querySelector('#editor-panel .lc-note')?.textContent ?? null }; })()`);
+  };
+  const dirty = await probe({ deltaE: 12.3, deltaETrusted: 3.4 }, '颜色未对齐');
+  assert.match(dirty.text, /颜色未对齐 12\.3/);
+  assert.ok(dirty.bad);
+  assert.ok(dirty.title.includes(note) && dirty.title.includes('3.4'), dirty.title);
+  assert.ok(dirty.card?.includes(note) && dirty.card.includes('告警仍按评分判定'), String(dirty.card));
+  assert.match(await toast(), /可信口径 3\.4/);
+  const clean = await probe({ deltaE: 4, deltaETrusted: 4 }, '');
+  assert.equal(clean.text, 'ΔE 4.0');
+  assert.ok(!clean.title.includes(note));
+  assert.equal(clean.card, null);
+  const legacy = await probe({ deltaE: 4 }, '', ['deltaETrusted']);
+  assert.equal(legacy.text, 'ΔE 4.0');
+  assert.ok(!legacy.title.includes(note));
+  assert.equal(legacy.card, null);
+  assert.deepEqual(cdp.errors, []);
+});
+
 test('M2 拆分中点取消：后续层停止，在途 /repaint 被中止；单层重试', { skip, timeout: 90_000 }, async () => {
   await openMaskEditor('m2');
   await clickIn('#editor-panel [data-action="le-next"]');
