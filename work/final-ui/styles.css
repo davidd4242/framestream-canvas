@@ -226,6 +226,14 @@ dialog.update { width: min(460px, calc(100vw - 24px)); }
 .placeholder { color: var(--quiet); }
 .note-body { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px; }
 .note-preview { flex: 1; min-height: 0; -webkit-line-clamp: 9; width: 100%; }
+/* Card text scrolls inside the card: hidden scrollbar, top / bottom fade hints, wheel stays on the text. */
+.note-scroll { --fade-top: 0px; --fade-bottom: 0px; display: block; -webkit-line-clamp: none; overflow-x: hidden; overflow-y: auto; white-space: pre-wrap; scrollbar-width: none; overscroll-behavior: contain;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%); }
+.note-scroll::-webkit-scrollbar { display: none; }
+.node.vision { width: 312px; height: 208px; }
+.node.vision.has-result { height: 300px; }
+.node.vision .note-scroll { cursor: default; }
+.dialog-body pre.vision-full { max-height: 60dvh; font-size: 14px; line-height: 1.7; user-select: text; -webkit-user-select: text; cursor: text; outline: none; }
 .note-editor.in-card { flex: 1; min-height: 0; width: 100%; resize: none; background: transparent; border: 0; padding: 0; outline: none; font-size: 13px; line-height: 1.55; color: var(--text); cursor: text; user-select: text; }
 .note-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .note-actions .button { min-height: 26px; padding: 0 9px; }

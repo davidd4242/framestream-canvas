@@ -942,3 +942,14 @@ test('K1 a result finished just before the page closes survives reload even if I
 import './verify-ui-regressions.test.mjs';
 import './verify-kernel-tapnow.test.mjs';
 import './verify-layers.test.mjs';
+
+test('visionTextOutput finds the connected text node without creating one', () => {
+  const state = graph.create();
+  const vision = graph.addNode(state, 'vision', { text: '描述' });
+  assert.equal(graph.visionTextOutput(state, vision.id), null);
+  assert.equal(state.nodes.length, 1);
+  const text = graph.ensureVisionText(state, vision.id);
+  assert.equal(graph.visionTextOutput(state, vision.id), text);
+  assert.equal(graph.visionTextOutput(state, text.id), null);
+  assert.deepEqual(graph.mediaCardSize(vision), { width: 312, height: 300 });
+});

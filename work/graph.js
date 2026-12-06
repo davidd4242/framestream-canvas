@@ -235,7 +235,8 @@
 
   function mediaCardSize(node) {
     if (node.type === 'generate') return { width: 296, height: 192 };
-    if (['text', 'vision', 'agent'].includes(node.type)) return { width: 284, height: 176 };
+    if (node.type === 'vision') return { width: 312, height: 300 };
+    if (['text', 'agent'].includes(node.type)) return { width: 284, height: 176 };
     const maxWidth = node.type === 'result' ? 258 : 232;
     const placeholderHeight = node.type === 'result' ? 168 : 152;
     const width = positiveInteger(node.width);
@@ -1139,6 +1140,14 @@
     return text;
   }
 
+  // The text node already fed by a recognition node (null when nothing is connected yet).
+  function visionTextOutput(state, visionId) {
+    const vision = nodeById(state, visionId);
+    if (vision?.type !== 'vision') return null;
+    const edge = state.edges.find((item) => item.source === vision.id && item.role === visionTextRole);
+    return (edge && nodeById(state, edge.target)) || null;
+  }
+
   function ensureVisionText(state, visionId) {
     const vision = nodeById(state, visionId);
     if (vision?.type !== 'vision') throw new Error('请选择要输出识别文本的图像识别节点');
@@ -1208,7 +1217,7 @@
   globalThis.CanvasGraph = Object.freeze({
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
-    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, ensureVisionText, ensureAgentText, derive, wireChoices, createAtWireEnd,
+    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
     setPartLabel, addPart, renamePart, mergeParts, removePart,

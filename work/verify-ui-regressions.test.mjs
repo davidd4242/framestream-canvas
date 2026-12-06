@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -121,7 +121,7 @@ function faceRefinePng(legend) {
 const characterSeed = seedHash({ title: '立绘', fields: { subject: '立绘' }, references: [{ name: '立绘', dataUrl: `data:image/png;base64,${characterPng().toString('base64')}` }] });
 
 let sandbox, html, server, origin, chrome, cdp;
-const mock = { mode: 'ok', partMaps: 0, facePartMaps: 0, lastPartPrompt: '', partMapMode: 'default', repaints: 0, repaintMode: 'ok', openRepaint: new Set(), requests: 0, agentRequests: 0, agentBody: null, open: new Set(), optimize: null,
+const mock = { mode: 'ok', partMaps: 0, facePartMaps: 0, lastPartPrompt: '', partMapMode: 'default', repaints: 0, repaintMode: 'ok', openRepaint: new Set(), requests: 0, describes: 0, describeMode: 'ok', describeText: '', describeRelease: null, agentRequests: 0, agentBody: null, open: new Set(), optimize: null,
   update: { mode: 'none', applyMode: 'ok', checks: [], applies: 0, notes: '修复若干问题\n<img src=x onerror="window.__pwned=1"> 第二行', url: 'https://github.com/owner/repo/releases/tag/v0.2.0' } };
 
 function seedHash(seed) {
@@ -324,6 +324,14 @@ before(async () => {
         actions: [{ type: 'create-text', name: 'Agent 笔记', text: '来自 Agent 的固定文字' }],
       }));
       return;
+    }
+    if (request.method === 'POST' && request.url === '/describe-image') {
+      mock.describes++;
+      for await (const _chunk of request);
+      const json = (code, body) => response.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+      if (mock.describeMode === 'fail') return json(500, { error: '识别服务暂时不可用（测试）' });
+      if (mock.describeMode === 'hang') { await new Promise((done) => { mock.describeRelease = done; }); }
+      return json(200, { text: mock.describeText });
     }
     // Every other model endpoint is deliberately unavailable in tests.
     response.writeHead(404).end();
@@ -2021,6 +2029,238 @@ test('V6 窄屏只显示图标与圆点，仍有 aria-label；三档截图自查
       await clickIn('#update-actions [data-action="update-later"]');
     }
     assert.deepEqual(cdp.errors, []);
+  }
+  await cdp.viewport(1440, 900);
+});
+
+// ---- 图像识别卡片：结果直接显示在卡片里（不再自动新增文本卡），滚轮 / 触屏滚文字，双击放大 ----
+const longVision = (tag) => Array.from({ length: 60 }, (_, index) => `${tag}第${index + 1}段：画面中央是一位站在雨夜站台的少女，霓虹灯在积水里拉出长长的倒影。`).join('\n') + `\n【${tag}结尾标记】`;
+const zoomValue = () => cdp.eval("parseInt(document.getElementById('zoom-value').textContent)");
+const wheelAt = async (x, y, deltaY) => { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY }); await sleep(260); };
+const visionCard = '.node.vision .vision-result';
+
+// 参考图 → 右键「连接图像识别」，得到连好线的识别节点。
+async function boardWithVision(tag) {
+  mock.describeMode = 'ok';
+  mock.describeText = longVision('甲');
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/${tag}/${boardSeed}`);
+  await cdp.eval(`(() => { const card = document.querySelector('.node.ref'); const b = card.getBoundingClientRect();
+    card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 20, clientY: b.top + 20 })); })()`);
+  await cdp.until("document.querySelector('[data-action=\"new-vision-from\"]')", 'vision menu row');
+  await cdp.eval("document.querySelector('[data-action=\"new-vision-from\"]').click()");
+  await cdp.until("document.querySelector('.node.vision')", 'vision node');
+  await sleep(150);
+}
+const runVision = async (expectText) => {
+  await cdp.eval("document.querySelector('.node.vision [data-action=\"describe-image\"]').click()");
+  await cdp.until(`document.querySelector('${visionCard}')?.textContent.includes(${JSON.stringify(expectText)})`, 'recognised text in card', 8000);
+  await sleep(120);
+};
+
+test('W1 图像识别：结果显示在原卡片、不新增文本卡；正文滚轮只滚文字；双击放大；输出为文本节点；已有下游同步；刷新后兼容', { skip, timeout: 90_000 }, async () => {
+  await boardWithVision('w1');
+  const nodes = await nodeCount();
+  const graphCount = await cdp.eval("document.getElementById('graph-count').textContent");
+  assert.equal(await cdp.eval("document.querySelector('.node.vision .vision-result').textContent.includes('识别')"), true, '识别前有占位说明');
+  assert.equal(await cdp.eval("document.querySelector('.node.vision [data-action=\"vision-output\"]')"), null, '没有结果时不显示输出按钮');
+
+  // 识别中状态
+  mock.describeMode = 'hang';
+  mock.describeRelease = null;
+  await cdp.eval("document.querySelector('.node.vision [data-action=\"describe-image\"]').click()");
+  await cdp.until("document.querySelector('.node.vision .vision-status')?.textContent.includes('识别中')", 'running status');
+  assert.equal(await cdp.eval("document.querySelector('.node.vision [data-action=\"describe-image\"]').disabled"), true);
+  for (let attempt = 0; attempt < 100 && !mock.describeRelease; attempt++) await sleep(40);
+  mock.describeMode = 'ok';
+  mock.describeRelease();
+  await cdp.until(`document.querySelector('${visionCard}').textContent.includes('甲结尾标记')`, 'result in card', 8000);
+  await sleep(150);
+
+  // 1) 不新增卡片，结果在原卡片里（超过 700 字也完整）
+  assert.equal(await nodeCount(), nodes, '识别后节点总数不变');
+  assert.equal(await cdp.eval("document.getElementById('graph-count').textContent"), graphCount, '连线数不变');
+  assert.equal(await cdp.eval("document.querySelectorAll('.node.text').length"), 0, '没有自动生成文本卡');
+  assert.ok((await toast()).includes('已显示在卡片中'), await toast());
+  const full = longVision('甲');
+  assert.ok(full.length > 700);
+  assert.equal(await cdp.eval(`document.querySelector('${visionCard}').textContent`), full, '卡片里是全文，没有被截成 700 字');
+
+  // 2) 卡片尺寸：宽 312，高不超过 300，正文约 8–10 行，可滚动到底
+  const card = await rectOf('.node.vision .node-card');
+  assert.ok(card.width >= 300 && card.width <= 320 && card.height <= 300, `${card.width}×${card.height}`);
+  const metrics = await cdp.eval(`(() => { const e = document.querySelector('${visionCard}'); const style = getComputedStyle(e);
+    return { client: e.clientHeight, scroll: e.scrollHeight, line: parseFloat(style.lineHeight), overflow: style.overflowY, bar: style.scrollbarWidth }; })()`);
+  assert.ok(metrics.scroll > metrics.client * 2, '文字明显多于可视区');
+  assert.ok(metrics.client / metrics.line >= 8 && metrics.client / metrics.line <= 11, `可见行数 ${metrics.client / metrics.line}`);
+  assert.equal(metrics.overflow, 'auto');
+  assert.equal(metrics.bar, 'none', '滚动条隐藏');
+  assert.match(await cdp.eval(`getComputedStyle(document.querySelector('${visionCard}')).maskImage`), /linear-gradient/, '顶/底渐隐');
+  assert.equal(await cdp.eval(`document.querySelector('${visionCard}').style.getPropertyValue('--fade-top')`), '0px', '顶部时无顶部渐隐');
+  assert.equal(await cdp.eval(`document.querySelector('${visionCard}').style.getPropertyValue('--fade-bottom')`), '22px', '有底部渐隐提示');
+
+  // 3) 滚轮：滚文字，画布缩放不变；到头也不冒泡成缩放
+  const box = await rectOf(visionCard);
+  const cx = box.left + box.width / 2, cy = box.top + box.height / 2;
+  const zoom0 = await zoomValue();
+  await wheelAt(cx, cy, 160);
+  const top1 = await cdp.eval(`document.querySelector('${visionCard}').scrollTop`);
+  assert.ok(top1 > 40, `滚轮滚动了文字 (${top1})`);
+  assert.equal(await zoomValue(), zoom0, '滚文字时画布缩放比例不变');
+  assert.equal(await cdp.eval(`document.querySelector('${visionCard}').style.getPropertyValue('--fade-top')`), '22px', '滚动后出现顶部渐隐');
+  for (let i = 0; i < 12; i++) await wheelAt(cx, cy, 600);
+  const end = await cdp.eval(`(() => { const e = document.querySelector('${visionCard}'); return e.scrollTop + e.clientHeight >= e.scrollHeight - 1; })()`);
+  assert.equal(end, true, '能滚到末尾');
+  await wheelAt(cx, cy, 600);
+  assert.equal(await zoomValue(), zoom0, '滚到头后继续滚也不缩放画布');
+  assert.equal(await cdp.eval(`document.querySelector('${visionCard}').style.getPropertyValue('--fade-bottom')`), '0px', '到底后无底部渐隐');
+  await wheelAt(1300, 700, -240);
+  assert.notEqual(await zoomValue(), zoom0, '在空白画布上滚轮仍然缩放');
+  await cdp.eval("document.getElementById('zoom-slider').value = 100; document.getElementById('zoom-slider').dispatchEvent(new Event('input', { bubbles: true }))");
+  await sleep(200);
+
+  // 4) 双击放大：全文、可选中、复制 / 重新识别 / 关闭，Esc 关闭
+  const body = await rectOf('.node.vision .node-card');
+  await doubleClick(body.left + body.width / 2, body.top + 40);
+  await cdp.until("document.getElementById('dialog').open || document.querySelector('dialog')?.open", 'zoom dialog');
+  assert.equal(await cdp.eval("document.querySelector('dialog .vision-full').textContent"), full, '放大层含全文');
+  assert.equal(await cdp.eval("getComputedStyle(document.querySelector('dialog .vision-full')).userSelect"), 'text', '文字可选中');
+  const labels = await cdp.eval("[...document.querySelectorAll('dialog .dialog-body button')].map((b) => b.textContent.trim())");
+  assert.deepEqual(labels, ['复制', '重新识别', '关闭']);
+  assert.equal(await cdp.eval("(() => { const e = document.querySelector('dialog .vision-full'); return e.scrollHeight > e.clientHeight; })()"), true, '放大层可滚动');
+  await cdp.eval("document.querySelector('dialog [data-action=\"vision-copy\"]').click()");
+  await cdp.until("document.getElementById('toast') && !document.getElementById('toast').hidden && document.getElementById('toast').textContent.includes('已复制')", 'copy toast');
+  await cdp.key('Escape', 'Escape', 27);
+  await sleep(120);
+  assert.equal(await cdp.eval("document.querySelector('dialog').open"), false, 'Esc 关闭放大层');
+  // 关闭按钮
+  await doubleClick(body.left + body.width / 2, body.top + 40);
+  await cdp.until("document.querySelector('dialog')?.open", 'zoom dialog again');
+  await cdp.eval("document.querySelector('dialog .dialog-body [data-action=\"close-dialog\"]').click()");
+  assert.equal(await cdp.eval("document.querySelector('dialog').open"), false, '关闭按钮');
+  // 放大层里「重新识别」：识别完成后放大层内容同步
+  await doubleClick(body.left + body.width / 2, body.top + 40);
+  await cdp.until("document.querySelector('dialog')?.open", 'zoom dialog third');
+  mock.describeText = longVision('乙');
+  await cdp.eval("document.querySelector('dialog [data-action=\"describe-image\"]').click()");
+  await cdp.until("document.querySelector('dialog .vision-full')?.textContent.includes('乙结尾标记')", 'dialog refreshed', 8000);
+  await cdp.key('Escape', 'Escape', 27);
+  await sleep(100);
+  assert.equal(await nodeCount(), nodes, '重新识别仍不新增卡片');
+
+  // 5) 输出为文本节点：创建并连线，选中；按钮变为「定位到文本节点」
+  const outputLabel = () => cdp.eval("document.querySelector('.node.vision [data-action=\"vision-output\"]').textContent.trim()");
+  assert.equal(await outputLabel(), '输出为文本节点');
+  await cdp.eval("document.querySelector('.node.vision [data-action=\"vision-output\"]').click()");
+  await cdp.until("document.querySelector('.node.text')", 'text node');
+  await sleep(150);
+  assert.equal(await nodeCount(), nodes + 1);
+  assert.equal(await cdp.eval("document.getElementById('graph-count').textContent"), graphCount.replace(/\d+ 节点 · (\d+) 连线/, (_all, edges) => `${nodes + 1} 节点 · ${Number(edges) + 1} 连线`));
+  assert.equal(await cdp.eval("document.querySelector('.node.text').classList.contains('selected')"), true, '创建后选中文本节点');
+  assert.ok((await cdp.eval("document.querySelector('.node.text .note-preview').textContent")).includes('乙结尾标记'), '文本卡里是识别全文');
+  assert.equal(await outputLabel(), '定位到文本节点');
+  // 再点一次只定位，不重复创建
+  await selectNode('vision');
+  await cdp.eval("document.querySelector('.node.vision [data-action=\"vision-output\"]').click()");
+  await sleep(150);
+  assert.equal(await nodeCount(), nodes + 1, '不重复创建');
+  assert.equal(await cdp.eval("document.querySelector('.node.text').classList.contains('selected')"), true, '定位到文本节点');
+
+  // 6) 已有下游文本节点：重新识别后文本卡被同步更新，仍不新增卡片
+  mock.describeText = longVision('丙');
+  await selectNode('vision');
+  await runVision('丙结尾标记');
+  await cdp.until("document.querySelector('.node.text .note-preview').textContent.includes('丙结尾标记')", 'downstream text synced');
+  assert.ok(!(await cdp.eval("document.querySelector('.node.text .note-preview').textContent")).includes('乙结尾标记'), '旧内容已被替换');
+  assert.equal(await nodeCount(), nodes + 1);
+  assert.ok((await toast()).includes('同步到文本节点'), await toast());
+
+  // 7) 文本节点正文同样可滚动，滚轮不缩放
+  const textBox = await rectOf('.node.text .note-preview');
+  const scrollInfo = await cdp.eval("(() => { const e = document.querySelector('.node.text .note-preview'); return { over: e.scrollHeight > e.clientHeight, scroll: e.scrollHeight, text: e.textContent.length }; })()");
+  assert.equal(scrollInfo.over, true, '文本卡正文可滚动');
+  assert.ok(scrollInfo.text > 700, '文本卡不再截断 700 字');
+  await wheelAt(textBox.left + textBox.width / 2, textBox.top + textBox.height / 2, 200);
+  assert.ok(await cdp.eval("document.querySelector('.node.text .note-preview').scrollTop") > 40, '文本卡滚轮滚文字');
+  assert.equal(await zoomValue(), 100, '文本卡滚轮不缩放画布');
+
+  // 8) 老存档：刷新后（识别节点 + 下游文本节点 + 已有结果）照常载入，无报错
+  await cdp.reload();
+  await cdp.until("document.querySelectorAll('.node').length === " + (nodes + 1), 'reloaded');
+  assert.equal(await cdp.eval("document.querySelector('.node.vision [data-action=\"vision-output\"]').textContent.trim()"), '定位到文本节点');
+  assert.ok((await cdp.eval(`document.querySelector('${visionCard}').textContent`)).includes('丙结尾标记'));
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('W2 图像识别失败显示错误与重试；触屏在正文区上下滑动滚文字而不拖画布', { skip, timeout: 60_000 }, async () => {
+  await boardWithVision('w2');
+  mock.describeMode = 'fail';
+  await cdp.eval("document.querySelector('.node.vision [data-action=\"describe-image\"]').click()");
+  await cdp.until("document.querySelector('.node.vision .vision-status')?.textContent.includes('识别服务暂时不可用')", 'error status', 8000);
+  assert.equal(await cdp.eval("document.querySelector('.node.vision [data-action=\"describe-image\"]').disabled"), false, '失败后可重试');
+  mock.describeMode = 'ok';
+  mock.describeText = longVision('触');
+  await runVision('触结尾标记');
+  assert.equal(await cdp.eval("document.querySelector('.node.vision .vision-status').textContent.includes('识别服务')"), false, '重试成功后错误消失');
+
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  try {
+    const box = await rectOf(visionCard);
+    const x = box.left + box.width / 2;
+    const nodeBefore = await cdp.eval("document.querySelector('.node.vision').style.left + '/' + document.querySelector('.node.vision').style.top");
+    const zoom0 = await zoomValue();
+    await cdp.touch('touchStart', [x, box.top + box.height - 20]);
+    for (let step = 1; step <= 6; step++) {
+      await cdp.touch('touchMove', [x, box.top + box.height - 20 - step * 22]);
+      await sleep(40);
+    }
+    await cdp.touch('touchEnd');
+    await sleep(150);
+    assert.ok(await cdp.eval(`document.querySelector('${visionCard}').scrollTop`) > 60, '触屏上滑滚动了文字');
+    assert.equal(await cdp.eval("document.querySelector('.node.vision').style.left + '/' + document.querySelector('.node.vision').style.top"), nodeBefore, '卡片没有被拖动');
+    assert.equal(await zoomValue(), zoom0);
+  } finally {
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('W3 老存档：已有识别节点 + 下游文本节点（自动创建时代的图）载入后不报错，重新识别仍同步文本卡', { skip, timeout: 60_000 }, async () => {
+  await boardWithVision('w3');
+  // 用旧流程的结果搭出老存档：识别后点输出，再刷新（草稿即老存档形态）。
+  await runVision('甲结尾标记');
+  await cdp.eval("document.querySelector('.node.vision [data-action=\"vision-output\"]').click()");
+  await cdp.until("document.querySelector('.node.text')", 'text node');
+  await cdp.reload();
+  await cdp.until("document.querySelectorAll('.node').length === 4", 'reloaded');
+  assert.deepEqual(cdp.errors, []);
+  mock.describeText = longVision('丁');
+  await selectNode('vision');
+  await runVision('丁结尾标记');
+  assert.ok((await cdp.eval("document.querySelector('.node.text .note-preview').textContent")).includes('丁结尾标记'));
+  assert.equal(await nodeCount(), 4);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('W4 三档截图自查（VISION_SHOTS=1）', { skip: skip || (process.env.VISION_SHOTS ? false : '设置 VISION_SHOTS=1 才截图'), timeout: 120_000 }, async () => {
+  const dir = resolve(work, 'shots-vision');
+  mkdirSync(dir, { recursive: true });
+  for (const [w, h] of [[1440, 900], [768, 1024], [375, 812]]) {
+    await boardWithVision(`w4-${w}`);
+    await cdp.viewport(w, h);
+    await sleep(300);
+    await runVision('甲结尾标记');
+    await cdp.eval("document.querySelector('.node.vision [data-action=\"vision-output\"]').click()");
+    await sleep(500);
+    await cdp.eval("document.querySelector('.node.vision .vision-result').scrollTop = 120");
+    await sleep(300);
+    const shot = async (name) => { await sleep(250); const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' }); writeFileSync(resolve(dir, name), Buffer.from(data, 'base64')); };
+    await shot(`card-${w}.png`);
+    // 窄屏时卡片可能在提示栏后面：截图只关心放大层本身，直接派发 dblclick。
+    await cdp.eval("(() => { const card = document.querySelector('.node.vision .node-card'); const b = card.getBoundingClientRect(); card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: b.left + 30, clientY: b.top + 30 })); })()");
+    await cdp.until("document.querySelector('dialog')?.open", 'zoom dialog');
+    await shot(`dialog-${w}.png`);
+    await cdp.key('Escape', 'Escape', 27);
   }
   await cdp.viewport(1440, 900);
 });

@@ -233,6 +233,14 @@ dialog.update { width: min(460px, calc(100vw - 24px)); }
 .placeholder { color: var(--quiet); }
 .note-body { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 8px; padding: 14px; }
 .note-preview { flex: 1; min-height: 0; -webkit-line-clamp: 9; width: 100%; }
+/* Card text scrolls inside the card: hidden scrollbar, top / bottom fade hints, wheel stays on the text. */
+.note-scroll { --fade-top: 0px; --fade-bottom: 0px; display: block; -webkit-line-clamp: none; overflow-x: hidden; overflow-y: auto; white-space: pre-wrap; scrollbar-width: none; overscroll-behavior: contain;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%); }
+.note-scroll::-webkit-scrollbar { display: none; }
+.node.vision { width: 312px; height: 208px; }
+.node.vision.has-result { height: 300px; }
+.node.vision .note-scroll { cursor: default; }
+.dialog-body pre.vision-full { max-height: 60dvh; font-size: 14px; line-height: 1.7; user-select: text; -webkit-user-select: text; cursor: text; outline: none; }
 .note-editor.in-card { flex: 1; min-height: 0; width: 100%; resize: none; background: transparent; border: 0; padding: 0; outline: none; font-size: 13px; line-height: 1.55; color: var(--text); cursor: text; user-select: text; }
 .note-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .note-actions .button { min-height: 26px; padding: 0 9px; }
@@ -1098,7 +1106,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 
   function mediaCardSize(node) {
     if (node.type === 'generate') return { width: 296, height: 192 };
-    if (['text', 'vision', 'agent'].includes(node.type)) return { width: 284, height: 176 };
+    if (node.type === 'vision') return { width: 312, height: 300 };
+    if (['text', 'agent'].includes(node.type)) return { width: 284, height: 176 };
     const maxWidth = node.type === 'result' ? 258 : 232;
     const placeholderHeight = node.type === 'result' ? 168 : 152;
     const width = positiveInteger(node.width);
@@ -2002,6 +2011,14 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     return text;
   }
 
+  // The text node already fed by a recognition node (null when nothing is connected yet).
+  function visionTextOutput(state, visionId) {
+    const vision = nodeById(state, visionId);
+    if (vision?.type !== 'vision') return null;
+    const edge = state.edges.find((item) => item.source === vision.id && item.role === visionTextRole);
+    return (edge && nodeById(state, edge.target)) || null;
+  }
+
   function ensureVisionText(state, visionId) {
     const vision = nodeById(state, visionId);
     if (vision?.type !== 'vision') throw new Error('请选择要输出识别文本的图像识别节点');
@@ -2071,7 +2088,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   globalThis.CanvasGraph = Object.freeze({
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
-    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, ensureVisionText, ensureAgentText, derive, wireChoices, createAtWireEnd,
+    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
     setPartLabel, addPart, renamePart, mergeParts, removePart,
@@ -7645,6 +7662,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       '"' + (busy?' disabled':'') + '>' + icon('scan') + label + '</button>';
   }
 
+  function outputButton(node) {
+    return button(visionOutput(node) ? 'fit' : 'link','vision-output',visionOutput(node) ? '定位到文本节点' : '输出为文本节点',node.id,'subtle');
+  }
+
   function agentButton(node) {
     const busy = agentRuns.has(node.id);
     return '<button type="button" class="button generate-button" data-action="run-agent" data-id="' + esc(node.id) +
@@ -7703,14 +7724,23 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   }
 
   function visionStatus(node) {
+    if (visionRuns.has(node.id)) return '识别中…';
     if (node.status==='error') return node.error;
     const sources = G.visionSources(state,node.id);
     return sources.length ? sources.map((source) => '@' + source.name).join('、') : '连接参考图或结果图';
   }
 
+  // Cards scroll their full text; only a pathological amount is cut so the DOM stays light.
+  const cardTextLimit = 20000;
+  function cardText(text,hint) {
+    return text.length>cardTextLimit ? esc(text.slice(0,cardTextLimit)) + '<span class="placeholder">\n…（卡片仅显示前 ' + cardTextLimit + ' 字，' + hint + '）</span>' : esc(text);
+  }
+
+  function visionOutput(node) { return G.visionTextOutput(state,node.id); }
+
   function notePreview(node) {
     const text = G.textContent(state,node.id);
-    return text ? esc(text.slice(0,700)) : '<span class="placeholder">双击开始编辑</span>';
+    return text ? cardText(text,'双击进入编辑查看全文') : '<span class="placeholder">双击开始编辑</span>';
   }
 
   function loadCardImages(element, original=false) {
@@ -7749,7 +7779,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
         promptBindings(node).flatMap(({id,name,role}) => [id,name,role]));
     }
     if (node.type==='text') return common.concat(G.textContent(state,node.id),node.document?.name,Boolean(node.document),editingNote===node.id);
-    if (node.type==='vision') return common.concat(visionStatus(node),node.text,visionRuns.has(node.id));
+    if (node.type==='vision') return common.concat(visionStatus(node),node.text,visionRuns.has(node.id),visionOutput(node)?.id || '');
     if (node.type==='agent') return common.concat(node.instruction,node.agentModel,node.agentEffort,node.text,node.error,agentRuns.has(node.id));
     if (node.type==='layers') {
       return common.concat(node.width,node.height,node.stage || '',layerRuns.get(node.id)?.kind || '',layerCompare?.id===node.id && layerCompare.before,
@@ -7790,7 +7820,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const nodeElement = document.createElement('article');
     nodeElement.dataset.node = node.id;
     nodeElement.setAttribute('aria-label',node.name + ' · ' + label);
-    nodeElement.className = 'node ' + type + (active?' selected':'') + (hoverRef===node.id?' mentioned':'');
+    nodeElement.className = 'node ' + type + (node.type==='vision' && node.text?' has-result':'') + (active?' selected':'') + (hoverRef===node.id?' mentioned':'');
     nodeElement.tabIndex = 0;
     nodeElement.style.cssText = 'left:' + node.x + 'px;top:' + node.y + 'px;--pin:' + pin(node) + (node.type==='text' && node.color ? ';--note-color:' + node.color : '');
     applyCardBox(nodeElement,node);
@@ -7801,14 +7831,14 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       content = '<div class="gen-body"><span class="empty-mark">' + icon('image') + '</span></div>';
     } else if (node.type === 'vision') {
       content = '<div class="note-body"><p class="item-note vision-status">' + esc(visionStatus(node)) + '</p>' +
-        '<div class="gen-brief note-preview">' + (node.text ? esc(node.text.slice(0,700)) :
-          '<span class="placeholder">识别画面内容，自动连出文本节点</span>') + '</div>' +
-        '<div class="note-actions">' + describeButton(node) + '</div></div>';
+        '<div class="gen-brief note-preview note-scroll vision-result" aria-label="识别结果">' + (node.text ? cardText(node.text,'双击查看全文') :
+          '<span class="placeholder">' + (visionRuns.has(node.id) ? '识别中…' : '识别画面内容，结果直接显示在卡片中') + '</span>') + '</div>' +
+        '<div class="note-actions">' + describeButton(node) + (node.text ? outputButton(node) : '') + '</div></div>';
     } else if (node.type === 'text') {
       const editing = editingNote===node.id;
       content = '<div class="note-body">' +
         (editing ? '<textarea class="note-editor in-card" data-note-id="' + id + '" placeholder="输入文字，或连接识别结果" aria-label="文本内容">\n' + esc(node.text) + '</textarea>' :
-          '<div class="gen-brief note-preview" data-id="' + id + '" aria-label="文本内容">' + notePreview(node) + '</div>') +
+          '<div class="gen-brief note-preview note-scroll" data-id="' + id + '" aria-label="文本内容">' + notePreview(node) + '</div>') +
         (node.document ? '<div class="note-attachment" title="' + esc(node.document.name) + '">' + icon('document') + '<span>' + esc(node.document.name) + '</span></div>' : '') + '</div>';
     } else if (node.type==='agent') {
       const setting = [node.agentModel || '自动模型',node.agentEffort && (agentEffortTitles[node.agentEffort] || node.agentEffort)].filter(Boolean).join(' · ');
@@ -7852,6 +7882,15 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     return nodeElement;
   }
 
+  // Top / bottom fade hints on scrollable card text (scrollbars are hidden).
+  function syncFade(box) {
+    const max = box.scrollHeight-box.clientHeight;
+    box.style.setProperty('--fade-top',max>1 && box.scrollTop>1 ? '22px' : '0px');
+    box.style.setProperty('--fade-bottom',max>1 && box.scrollTop<max-1 ? '22px' : '0px');
+  }
+  function syncFades(root) { for (const box of root.querySelectorAll('.note-scroll')) syncFade(box); }
+  canvas.addEventListener('scroll',(event) => { if (event.target.classList?.contains('note-scroll')) syncFade(event.target); },true);
+
   function renderGraph() {
     if (!state) return;
     const live = new Set();
@@ -7865,6 +7904,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
         if (view) view.element.replaceWith(element);
         else nodesLayer.append(element);
         renderedCards.set(node.id,{element,key,active});
+        syncFades(element);
         if (node.type==='layers') paintComposite(node);
         if (editingNote===node.id && node.type==='text') {
           const field = $('textarea[data-note-id]',element);
@@ -8578,7 +8618,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       '<li>选中节点，悬停出现左右 ⊕：右侧 ⊕ 用「引用该节点生成」，左侧 ⊕ 添加上游（上传参考、文字）。也可以直接从 ⊕ 拖出连线。</li>' +
       '<li>选中图片生成节点后，提示词栏会贴在它下方：左上 ✦ 进入焦点编辑（点一张图做局部重绘），⊕ 从画布点选参考，缩略图可悬停预览、点击改用途、× 断开。</li>' +
       '<li>提示词栏底部可设置比例和分辨率、输出格式、风格参考图、摄影机控制和一次生成张数。数量大于 1 时发送前会确认一次。</li>' +
-      '<li>双击图片查看大图；预览或节点工具条里可以进入「局部重绘」「识别文字」。双击文字节点开始编辑。</li>' +
+      '<li>图像识别的结果直接显示在卡片里，滚轮可滚动查看，双击放大；需要下游使用时点「输出为文本节点」。双击图片查看大图；预览或节点工具条里可以进入「局部重绘」「识别文字」。双击文字节点开始编辑。</li>' +
       '<li>右键节点可标为 OK / NG、复制粘贴、存到素材库；右键画布可上传、新增节点、撤销重做。</li>' +
       '<li>右侧 Agent 面板可读取画布并给出建议卡片，点「应用」才会改动画布，且永远不会自动生图。</li>' +
       '<li>离线编排时，点发送会弹出交接面板，可复制指令或导出含参考图的 JSON。</li></ul>');
@@ -8945,7 +8985,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     node.error = '';
     renderGraph();
     if (selected?.id===node.id) renderDetails();
-    let destination;
+    refreshVisionDialog(node);
     try {
       const descriptions = [];
       for (const source of sources) {
@@ -8957,11 +8997,13 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
           throw new Error('连入的图片已变化，请重新识别。');
         }
       }
+      checkpoint();
       node.text = descriptions.map((description,index) => descriptions.length===1 ? description :
         '@' + lookup(sources[index].id).name + '\n' + description).join('\n\n');
       node.status = 'ready';
-      destination = step(() => G.ensureVisionText(state,node.id));
-      toast('已将识别描述锚定到文本节点');
+      // The result lives in this card. A text node the user already connected follows node.text through
+      // G.textContent; none is created here — 「输出为文本节点」 does that on request.
+      toast(visionOutput(node) ? '识别完成，已显示在卡片并同步到文本节点' : '识别完成，已显示在卡片中');
     } catch (error) {
       if (signal.aborted || lookup(node.id)!==node) return;
       node.status = 'error';
@@ -8970,18 +9012,44 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     } finally {
       visionRuns.delete(node.id);
       if (lookup(node.id)===node) {
-        if (destination && selected?.id===node.id) {
-          setSelection('node',destination.id);
-          reveal(destination);
-        } else {
-          renderGraph();
-          if (selected?.id===node.id) renderDetails();
-          else refreshSelectedAnchors();
-        }
+        renderGraph();
+        if (selected?.id===node.id) renderDetails();
+        else refreshSelectedAnchors();
+        refreshVisionDialog(node);
         if (node.status==='ready') persistNow();
         else persist();
       }
     }
+  }
+
+  // Double click on a recognition card: the full text in the shared dialog.
+  function visionDialogBody(node) {
+    const busy = visionRuns.has(node.id);
+    return (busy ? '<p>识别中…</p>' : node.status==='error' ? '<p>' + esc(node.error) + '</p>' : '') +
+      '<pre class="vision-full" data-vision-id="' + esc(node.id) + '" tabindex="0" aria-label="识别全文">' + esc(node.text) + '</pre>' +
+      '<div class="inline-actions">' + button('copy','vision-copy','复制',node.id) +
+      '<button type="button" class="button subtle" data-action="describe-image" data-id="' + esc(node.id) + '"' + (busy?' disabled':'') + '>' +
+        icon('scan') + (busy?'正在识别…':'重新识别') + '</button>' + button(null,'close-dialog','关闭','','subtle') + '</div>';
+  }
+
+  function openVisionDialog(node) {
+    if (!node?.text) return;
+    showDialog(node.name + ' · 识别结果',visionDialogBody(node),'note');
+  }
+
+  function refreshVisionDialog(node) {
+    if (!dialog.open || $('[data-vision-id]',dialog)?.dataset.visionId!==node.id) return;
+    const scroll = $('.vision-full',dialog)?.scrollTop || 0;
+    $('.dialog-body',dialog).innerHTML = visionDialogBody(node);
+    $('.vision-full',dialog).scrollTop = scroll;
+  }
+
+  function outputVisionText(node) {
+    const existing = visionOutput(node);
+    const target = existing || step(() => G.ensureVisionText(state,node.id));
+    setSelection('node',target.id);
+    reveal(target,true);
+    toast(existing ? '已定位到文本节点' : '已输出为文本节点');
   }
 
   // Anchors from connected recognition / Agent outputs refresh inside an open text editor.
@@ -11568,7 +11636,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 
   const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
     'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
-    'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','run-agent','edit-agent','anchor-document','download-document','detach-document',
+    'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','vision-output','vision-copy','run-agent','edit-agent','anchor-document','download-document','detach-document',
     'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','focus-ref','mention','edit-prompt','upload-node',
     'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
     'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
@@ -11881,6 +11949,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       case 'ocr': return recognizeNote(node);
       case 'ocr-image': return recognizeImageNode(node);
       case 'describe-image': return describeNode(node);
+      case 'vision-output': return outputVisionText(node);
+      case 'vision-copy':
+        await R.copyText(node.text);
+        return toast('识别文本已复制');
       case 'run-agent':
         if (dialog.open) dialog.close();
         return runCanvasAgent(node);
@@ -12439,7 +12511,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
         if (!view) continue;
         if (edited.type==='text') {
           const preview = $('.note-preview',view.element);
-          if (preview) preview.innerHTML = notePreview(edited);
+          if (preview) { preview.innerHTML = notePreview(edited); syncFade(preview); }
         } else if (edited.type==='agent') {
           $('.agent-instruction',view.element).innerHTML = agentInstruction(edited);
         } else if (edited.type==='generate') {
@@ -12771,6 +12843,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       setSelection('node',node.id);
       const previewClick = event.button===0 && Boolean(event.target.closest('[data-preview]'));
       drag = {kind:'move',id:node.id,point,initial:{x:node.x,y:node.y},pointer:event.pointerId,previewClick};
+      // 触屏在可滚动的文字区上下滑动：滚文字，不拖动卡片或画布。
+      const scroller = event.pointerType==='touch' ? event.target.closest('.note-scroll') : null;
+      if (scroller && scroller.scrollHeight>scroller.clientHeight+1) { drag.scroller = scroller; drag.top = scroller.scrollTop; }
       if (previewClick) return;
     } else if (!node && !event.target.closest('[data-action],button')) {
       if (refPick || focusEdit) return;
@@ -12816,6 +12891,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
         state.view.y = drag.initial.y+dy;
         drag.travel = Math.max(drag.travel,Math.hypot(dx,dy));
         showView(true);
+      } else if (drag.scroller) {
+        drag.scroller.scrollTop = drag.top - dy/state.view.scale;
       } else if (Math.abs(dx)+Math.abs(dy)>2 || drag.moved) {
         const node = lookup(drag.id);
         const element = node && renderedCards.get(node.id)?.element;
@@ -12962,6 +13039,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
         event.preventDefault();
         openLayerView(node);
       } else if (event.target.closest('.node-header')) rename(node);
+      else if (node?.type==='vision') {
+        const hit = event.target.closest(nodeSelector) ? event.target : document.elementFromPoint(event.clientX,event.clientY);
+        if (hit?.closest('.node-card') && !hit.closest('button,[data-action]')) openVisionDialog(node);
+      }
       else if (node?.type==='text' && event.target.closest('.node-card') && !event.target.closest('textarea')) startNoteEdit(node);
       return;
     }
@@ -12976,6 +13057,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   let wheelZoom, wheelPoint, wheelFrame;
   canvas.addEventListener('wheel',(event) => {
     if (!state || drag) return;
+    // 文字区域内的滚轮只滚文字：能滚时让浏览器原生滚动，到头也不冒泡成画布缩放（避免滚到末尾后突然缩放）。
+    // Ctrl/⌘ + 滚轮（含触控板捏合）仍然缩放画布；文字没有溢出时照常缩放。
+    const scroller = !event.ctrlKey && !event.metaKey && event.target instanceof Element ? event.target.closest('.note-scroll,textarea.in-card') : null;
+    if (scroller && scroller.scrollHeight>scroller.clientHeight+1) return;
     event.preventDefault();
     closePopover();
     const factor = event.deltaMode===1 ? 16 : event.deltaMode===2 ? 240 : 1;
