@@ -121,7 +121,8 @@ function faceRefinePng(legend) {
 const characterSeed = seedHash({ title: '立绘', fields: { subject: '立绘' }, references: [{ name: '立绘', dataUrl: `data:image/png;base64,${characterPng().toString('base64')}` }] });
 
 let sandbox, html, server, origin, chrome, cdp;
-const mock = { mode: 'ok', partMaps: 0, facePartMaps: 0, lastPartPrompt: '', partMapMode: 'default', repaints: 0, repaintMode: 'ok', openRepaint: new Set(), requests: 0, agentRequests: 0, agentBody: null, open: new Set(), optimize: null };
+const mock = { mode: 'ok', partMaps: 0, facePartMaps: 0, lastPartPrompt: '', partMapMode: 'default', repaints: 0, repaintMode: 'ok', openRepaint: new Set(), requests: 0, agentRequests: 0, agentBody: null, open: new Set(), optimize: null,
+  update: { mode: 'none', applyMode: 'ok', checks: [], applies: 0, notes: '修复若干问题\n<img src=x onerror="window.__pwned=1"> 第二行', url: 'https://github.com/owner/repo/releases/tag/v0.2.0' } };
 
 function seedHash(seed) {
   return '#seed=' + Buffer.from(JSON.stringify(seed)).toString('base64url');
@@ -235,6 +236,27 @@ before(async () => {
       const file = resolve(work, 'real-split', 'demon-girl.png');
       response.writeHead(200, { 'Content-Type': 'image/png' }).end(readFileSync(file));
       return;
+    }
+    if (request.url.startsWith('/api/')) {
+      const json = (code, body) => response.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+      const update = mock.update;
+      if (request.method === 'GET' && request.url.startsWith('/api/update/check')) {
+        update.checks.push(request.url);
+        if (update.mode === 'new') return json(200, { status: 'ok', current: '0.1.0', latest: '0.2.0', available: true, notes: update.notes, url: update.url, asset: { name: 'infinite-canvas.html', size: 1234 } });
+        if (update.mode === 'latest') return json(200, { status: 'ok', current: '0.1.0', latest: '0.1.0', available: false });
+        if (update.mode === 'unavailable') return json(200, { status: 'unavailable', reason: 'offline', current: '0.1.0' });
+        if (update.mode === 'disabled') return json(200, { status: 'disabled' });
+        return json(404, {});
+      }
+      if (request.method === 'GET' && request.url === '/api/version') return update.mode === 'none' ? json(404, {}) : json(200, { version: '0.1.0', repo: 'owner/repo' });
+      if (request.method === 'POST' && request.url === '/api/update/apply') {
+        update.applies++;
+        for await (const _chunk of request);
+        if (update.applyMode === 'hang') { await new Promise((done) => { update.release = done; }); }
+        if (update.applyMode === 'fail') return json(500, { error: '下载更新失败：网络中断' });
+        return json(200, { ok: true, version: '0.2.0', backup: 'infinite-canvas.html.bak' });
+      }
+      return json(404, {});
     }
     if (request.method === 'GET') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
@@ -1784,4 +1806,170 @@ test('N5 第三轮截图：编辑模式 / 图层视图 / 相机滚轮（1440、7
     await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', 100);
     await shot(`camera-${w}`);
   }
+});
+
+// ---- 版本更新：只做前端，后端接口用 mock.update ----
+const updateButton = "document.getElementById('update-button')";
+const updateShown = `!${updateButton}.hidden`;
+const openUpdatePage = async (name, mode, size = [1440, 900]) => {
+  mock.update.mode = mode;
+  mock.update.checks = [];
+  await cdp.viewport(...size);
+  await cdp.open(`${origin}/${name}/${boardSeed}`);
+  await cdp.eval("localStorage.removeItem('update-dismissed:0.2.0')");
+  cdp.errors = [];
+};
+
+test('V1 静默：无新版 / 不可用 / 未启用 / 404 都不出现按钮、不弹 toast、控制台无异常', { skip, timeout: 60_000 }, async () => {
+  for (const mode of ['latest', 'unavailable', 'disabled', 'none']) {
+    await openUpdatePage(`v1-${mode}`, mode);
+    await cdp.until(`document.querySelector('meta[name="app-version"]').content==='0.1.0'`, 'version meta');
+    if (mode !== 'none') await cdp.until(`true`, 'noop').then(() => sleep(3600));
+    else await sleep(3600);
+    assert.ok(mock.update.checks.length >= (mode === 'none' ? 0 : 1), `${mode} 已检查`);
+    assert.equal(await cdp.eval(updateShown), false, mode);
+    assert.equal(await cdp.eval("document.getElementById('toast').hidden"), true, `${mode} toast`);
+    assert.deepEqual(cdp.errors, [], mode);
+  }
+});
+
+test('V2 有新版：按钮 + 圆点；确认层纯文本 notes；稍后 24 小时内不再出现；手动检查仍可见', { skip, timeout: 60_000 }, async () => {
+  await openUpdatePage('v2', 'new');
+  await cdp.until(updateShown, 'update button', 8000);
+  assert.equal(await cdp.eval(`${updateButton}.querySelector('.update-text').textContent`), '更新 v0.2.0');
+  assert.equal(await cdp.eval(`${updateButton}.getAttribute('aria-label')`), '更新 v0.2.0');
+  assert.equal(await cdp.eval(`!!${updateButton}.querySelector('.update-dot')`), true);
+  assert.ok(mock.update.checks.every((url) => !url.includes('force')), '自动检查不带 force');
+  await clickIn('#update-button');
+  await cdp.until("document.getElementById('dialog').open && document.getElementById('dialog').classList.contains('update')", 'dialog');
+  assert.match(await cdp.eval("document.querySelector('#dialog .dialog-head strong').textContent"), /发现新版本 v0\.2\.0（当前 v0\.1\.0）/);
+  assert.equal(await cdp.eval("document.getElementById('update-notes').children.length"), 0, 'notes 不含任何元素');
+  assert.ok((await cdp.eval("document.getElementById('update-notes').textContent")).includes('<img src=x onerror='));
+  assert.equal(await cdp.eval('window.__pwned || 0'), 0);
+  assert.deepEqual(await cdp.eval("[...document.querySelectorAll('#update-actions button')].map((b) => b.textContent)"), ['更新', '稍后']);
+  assert.deepEqual(await cdp.eval("(() => { const a = document.querySelector('#update-actions a'); return [a.textContent, a.rel, a.target, a.href]; })()"),
+    ['在 GitHub 查看', 'noopener noreferrer', '_blank', 'https://github.com/owner/repo/releases/tag/v0.2.0']);
+  // 非 github.com 的链接不渲染
+  mock.update.url = 'https://evil.example/x';
+  await clickIn('#update-actions [data-action="update-later"]');
+  assert.equal(await cdp.eval(updateShown), false, '稍后后按钮消失');
+  assert.equal(await cdp.eval("document.getElementById('dialog').open"), false);
+  assert.ok(await cdp.eval("Date.now() - Number(localStorage.getItem('update-dismissed:0.2.0')) < 5000"));
+  await cdp.reload();
+  await cdp.until(`true`).then(() => sleep(3800));
+  assert.equal(await cdp.eval(updateShown), false, '24 小时内不再自动出现');
+  // 手动检查：更多工具 → 检查更新
+  await clickIn('[data-action="more-menu"]');
+  assert.match(await cdp.eval("document.querySelector('#popover .menu-version').textContent"), /版本 v0\.1\.0/);
+  await clickIn('#popover [data-action="update-check"]');
+  await cdp.until(updateShown, 'manual check shows button');
+  assert.ok(mock.update.checks.at(-1).includes('force=1'));
+  assert.match(await cdp.eval("document.getElementById('toast').textContent"), /发现新版本 v0\.2\.0/);
+  await clickIn('#update-button');
+  await cdp.until("document.getElementById('update-actions')", 'dialog again');
+  assert.equal(await cdp.eval("document.querySelector('#update-actions a')"), null, '非 GitHub 链接不渲染');
+  assert.deepEqual(cdp.errors, []);
+  await cdp.eval("document.getElementById('dialog').close()");
+});
+
+test('V3 手动检查的反馈：已是最新 / 无法连接', { skip, timeout: 40_000 }, async () => {
+  for (const [mode, text] of [['latest', /已是最新版本 v0\.1\.0/], ['unavailable', /无法连接 GitHub/], ['none', /无法连接 GitHub/]]) {
+    await openUpdatePage(`v3-${mode}`, mode);
+    await clickIn('[data-action="more-menu"]');
+    await clickIn('#popover [data-action="update-check"]');
+    await cdp.until(`document.getElementById('toast').hidden===false`, 'toast');
+    assert.match(await cdp.eval("document.getElementById('toast').textContent"), text);
+    assert.equal(await cdp.eval(updateShown), false);
+  }
+});
+
+test('V4 更新：先保存草稿再 POST；失败显示中文错误与重试且旧版本仍在；成功后立即刷新', { skip, timeout: 60_000 }, async () => {
+  await openUpdatePage('v4', 'new');
+  mock.update.applyMode = 'fail';
+  mock.update.applies = 0;
+  await cdp.until(updateShown, 'update button', 8000);
+  await cdp.eval(`window.__saveAtApply = null; const f = window.fetch; window.fetch = function (url, init) { if (String(url).includes('/api/update/apply')) window.__saveAtApply = document.getElementById('save-status').textContent; return f.apply(this, arguments); };`);
+  await cdp.eval("document.querySelector('.node[data-node]').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))").catch(() => {});
+  await clickIn('#update-button');
+  await cdp.until("document.getElementById('update-actions')", 'dialog');
+  await clickIn('#update-actions [data-action="update-apply"]');
+  await cdp.until("document.getElementById('update-message').textContent.includes('下载更新失败：网络中断')", 'error shown');
+  assert.equal(mock.update.applies, 1);
+  assert.equal(await cdp.eval('window.__saveAtApply'), '已保存到本机', 'POST 时草稿已保存');
+  assert.deepEqual(await cdp.eval("[...document.querySelectorAll('#update-actions button')].map((b) => b.textContent)"), ['重试', '稍后']);
+  assert.equal(await cdp.eval(updateShown), true, '失败后顶栏按钮仍在');
+  assert.equal(await cdp.eval("document.getElementById('update-progress').hidden"), true);
+  // 重试成功
+  mock.update.applyMode = 'ok';
+  await clickIn('#update-actions [data-action="update-apply"]');
+  await cdp.until("document.querySelector('#dialog .dialog-head strong').textContent.includes('已更新到 v0.2.0，刷新页面后生效')", 'done');
+  assert.equal(mock.update.applies, 2);
+  assert.deepEqual(await cdp.eval("[...document.querySelectorAll('#update-actions button')].map((b) => b.textContent)"), ['立即刷新', '稍后刷新']);
+  assert.equal(await cdp.eval(updateShown), false, '成功后顶栏按钮消失');
+  await clickIn('#update-actions [data-action="close-dialog"]');
+  assert.equal(await cdp.eval(updateShown), false);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('V5 有任务进行时先提示；更新中按钮「更新中…」、Esc 不能关闭确认层', { skip, timeout: 60_000 }, async () => {
+  mock.mode = 'hang';
+  await openUpdatePage('v5', 'new');
+  mock.update.applyMode = 'hang';
+  mock.update.applies = 0;
+  await cdp.until(updateShown, 'update button', 8000);
+  await clickIn('#prompt-bar [data-action="generate"]');
+  await cdp.until('document.querySelectorAll(".node.output").length>0 && ' + String(mock.open.size >= 0), 'job started');
+  await sleep(300);
+  await clickIn('#update-button');
+  await cdp.until("document.getElementById('update-actions')", 'dialog');
+  await clickIn('#update-actions [data-action="update-apply"]');
+  assert.ok(await cdp.eval("document.getElementById('update-message').textContent.includes('有任务进行中，更新会在刷新后中断，仍要继续？')"), '先提示');
+  assert.deepEqual(await cdp.eval("[...document.querySelectorAll('#update-actions button')].map((b) => b.textContent)"), ['仍要继续', '取消']);
+  assert.equal(mock.update.applies, 0);
+  await clickIn('#update-actions [data-action="update-apply-force"]');
+  await cdp.until('mock' && "document.getElementById('update-button').querySelector('.update-text').textContent==='更新中…'", 'applying label');
+  assert.equal(await cdp.eval(`${updateButton}.disabled`), true);
+  assert.equal(await cdp.eval("document.getElementById('update-progress').hidden"), false);
+  assert.equal(await cdp.eval("document.getElementById('dialog').open"), true, 'Esc 前确认层开着');
+  await cdp.key('Escape', 'Escape', 27);
+  await sleep(150);
+  assert.equal(await cdp.eval("document.getElementById('dialog').open"), true, '更新中 Esc 不关闭');
+  assert.equal(await cdp.eval("document.querySelector('#dialog [data-action=\"close-dialog\"]').disabled"), true);
+  mock.update.release();
+  await cdp.until("document.querySelector('#dialog .dialog-head strong').textContent.includes('已更新')", 'done');
+  await cdp.key('Escape', 'Escape', 27);
+  await cdp.until("!document.getElementById('dialog').open", 'Esc closes after done');
+  for (const response of mock.open) response.destroy();
+  mock.open.clear();
+  mock.mode = 'ok';
+  mock.update.applyMode = 'ok';
+});
+
+test('V6 窄屏只显示图标与圆点，仍有 aria-label；三档截图自查', { skip, timeout: 60_000 }, async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const dir = new URL('./shots-update/', import.meta.url);
+  for (const [w, h] of [[1440, 900], [768, 1024], [375, 812]]) {
+    await openUpdatePage(`v6-${w}`, 'new', [w, h]);
+    await cdp.eval("localStorage.setItem('canvas-agent-open','0')");
+    await cdp.reload();
+    mock.update.checks = [];
+    await cdp.until(updateShown, 'update button', 8000);
+    const box = await boxOf('#update-button');
+    const textShown = await cdp.eval(`getComputedStyle(${updateButton}.querySelector('.update-text')).display!=='none'`);
+    assert.equal(textShown, w > 720, `${w} 文本显隐`);
+    if (w <= 720) assert.ok(box.w <= 40, `窄屏宽度 ${box.w}`);
+    assert.equal(await cdp.eval(`${updateButton}.getAttribute('aria-label')`), '更新 v0.2.0');
+    assert.ok(box.r <= w, '按钮在屏内');
+    if (process.env.UPDATE_SHOTS) {
+      mkdirSync(dir, { recursive: true });
+      const shot = async (name) => { await sleep(300); const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' }); writeFileSync(new URL(name, dir), Buffer.from(data, 'base64')); };
+      await shot(`topbar-${w}.png`);
+      await clickIn('#update-button');
+      await cdp.until("document.getElementById('update-actions')", 'dialog');
+      await shot(`dialog-${w}.png`);
+      await clickIn('#update-actions [data-action="update-later"]');
+    }
+    assert.deepEqual(cdp.errors, []);
+  }
+  await cdp.viewport(1440, 900);
 });

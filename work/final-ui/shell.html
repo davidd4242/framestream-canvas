@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="app-version" content="/* VERSION */">
 <title>帧流 · 无限画布</title>
 <style>/* STYLES */</style>
 </head>
@@ -41,6 +42,7 @@
       <button type="button" class="tb-pill mode-pill" data-action="settings" title="生成方式与端点设置"><span data-icon="bolt"></span><span id="mode-label">离线编排</span></button>
       <button type="button" class="tb-icon" data-action="search-open" aria-label="搜索节点" title="搜索节点"><span data-icon="search"></span></button>
       <button type="button" class="tb-icon" data-action="more-menu" aria-label="更多工具" aria-haspopup="menu" title="更多工具"><span data-icon="menu"></span></button>
+      <button type="button" class="tb-pill update-pill" id="update-button" data-action="update-open" aria-label="发现新版本" title="发现新版本" hidden><span data-icon="update"></span><span class="update-text"></span><i class="update-dot" aria-hidden="true"></i></button>
       <button type="button" class="tb-pill share-pill" data-action="share-menu" aria-haspopup="menu"><span data-icon="share"></span><span class="share-text">分享</span></button>
       <button type="button" class="save-status" id="save-button" data-action="retry-save" data-state="pending" aria-live="polite"><span class="save-dot" aria-hidden="true"></span><span id="save-status" class="sr-only">正在打开</span></button>
       <span id="graph-count" class="sr-only"></span>

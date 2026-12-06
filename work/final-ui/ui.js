@@ -31,6 +31,7 @@
     wand:'m4 20 10-10M13 7l4 4M18 3v4M16 5h4M7 4v3M5.5 5.5h3M20 14v3M18.5 15.5h3',
     brush:'M19 3l2 2-9 9-3-3zM9 12c-3 0-4 2-4 4 0 2-1 3-2 4 4 1 8 0 8-4',
     eraser:'m4 15 9-9 6 6-6 6H7zM9 11l6 6M13 20h8',
+    update:'M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5M12 8v5m-2-2 2 2 2-2',
     more:'M5 12h.01M12 12h.01M19 12h.01',grip:'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   };
   const icon = (name) => '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="' + (icons[name] || icons.image) + '"></path></svg>';
@@ -1544,7 +1545,8 @@
   function openMoreMenu(anchor) {
     if (currentMenu?.kind==='more') return closePopover();
     placeMenu(anchor,menuItem('panel-history','历史生成','','',false,'history') + menuItem('settings','生成方式与端点','','',false,'bolt') +
-      menuItem('help','操作说明','','',false,'help'),{kind:'more',align:'right'});
+      menuItem('help','操作说明','','',false,'help') +
+      menuItem('update-check','检查更新','','',false,'update') + '<p class="menu-version">版本 ' + esc(versionLabel()) + '</p>',{kind:'more',align:'right'});
   }
 
   function openShareMenu(anchor) {
@@ -4912,6 +4914,13 @@
       case 'cancel-gen': return cancelGeneration(node);
       case 'cancel-run': return cancelRun(node);
       case 'retry': return node?.repaint ? runRepaint(node) : generate(resultSource(node),node);
+      case 'update-open': return openUpdateDialog();
+      case 'update-check': return checkUpdate(true);
+      case 'update-apply': return applyUpdate(false);
+      case 'update-apply-force': return applyUpdate(true);
+      case 'update-back': return setUpdatePhase('idle');
+      case 'update-later': return laterUpdate();
+      case 'update-reload': return location.reload();
       case 'close-dialog': return dialog.close();
       case 'copy-job':
         await R.copyText(dialogJob.prompt);
@@ -6181,6 +6190,172 @@
     showView();
   }
 
+  // ---- 版本更新（GitHub）：只在由本机预览服务提供时工作，其余情况全部静默 ----
+  const updateInfo = {current:'',latest:'',notes:'',url:'',phase:'idle',error:'',version:'',shown:false,checking:false};
+  const appVersion = () => document.querySelector('meta[name="app-version"]')?.content || '';
+  const servedByHttp = location.protocol==='http:' || location.protocol==='https:';
+  const versionLabel = () => 'v' + String(updateInfo.version || appVersion() || '未知').replace(/^v/i,'');
+  const dismissKey = (version) => 'update-dismissed:' + version;
+  const dayMs = 24*60*60*1000;
+  const cleanVersion = (value) => String(value ?? '').replace(/^v/i,'').slice(0,32);
+  const githubUrl = (value) => {
+    try { const url = new URL(String(value)); return url.protocol==='https:' && url.hostname==='github.com' && String(value).startsWith('https://github.com/') ? url.href : ''; }
+    catch { return ''; }
+  };
+  const updateDialogOpen = () => dialog.open && dialog.classList.contains('update');
+  function updateDismissed(version) {
+    try { const at = Number(localStorage.getItem(dismissKey(version))); return at>0 && Date.now()-at<dayMs; } catch { return false; }
+  }
+
+  function renderUpdateButton() {
+    const item = $('#update-button');
+    if (!item) return;
+    const visible = updateInfo.shown && Boolean(updateInfo.latest) && updateInfo.phase!=='done';
+    item.hidden = !visible;
+    if (!visible) return;
+    const applying = updateInfo.phase==='applying';
+    const label = applying ? '更新中…' : '更新 v' + updateInfo.latest;
+    $('.update-text',item).textContent = label;
+    item.setAttribute('aria-label',label);
+    item.title = applying ? '正在更新' : '发现新版本 v' + updateInfo.latest;
+    item.disabled = applying;
+  }
+
+  function makeUpdateButton(label,action,primary) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'button' + (primary ? ' generate-button' : '');
+    item.dataset.action = action;
+    item.textContent = label;
+    return item;
+  }
+
+  function setUpdatePhase(phase,error='') {
+    updateInfo.phase = phase;
+    updateInfo.error = error;
+    renderUpdateButton();
+    if (!updateDialogOpen()) return;
+    const title = $('.dialog-head strong',dialog);
+    const message = $('#update-message');
+    const notes = $('#update-notes');
+    const actions = $('#update-actions');
+    $('#update-progress').hidden = phase!=='applying';
+    $('[data-action="close-dialog"]',dialog).disabled = phase==='applying';
+    notes.hidden = phase==='done' || !updateInfo.notes;
+    message.hidden = phase==='idle';
+    message.textContent = phase==='warn' ? '有任务进行中，更新会在刷新后中断，仍要继续？' : phase==='applying' ? '正在下载并安装更新，请不要关闭页面…' :
+      phase==='error' ? error : phase==='done' ? '草稿已保存，刷新页面后新版本生效。' : '';
+    title.textContent = phase==='done' ? '已更新到 v' + updateInfo.latest + '，刷新页面后生效' : '发现新版本 v' + updateInfo.latest + '（当前 v' + cleanVersion(updateInfo.current || updateInfo.version || appVersion() || '未知') + '）';
+    actions.replaceChildren();
+    if (phase==='idle') actions.append(makeUpdateButton('更新','update-apply',true),makeUpdateButton('稍后','update-later',false));
+    else if (phase==='warn') actions.append(makeUpdateButton('仍要继续','update-apply-force',true),makeUpdateButton('取消','update-back',false));
+    else if (phase==='error') actions.append(makeUpdateButton('重试','update-apply',true),makeUpdateButton('稍后','update-later',false));
+    else if (phase==='done') actions.append(makeUpdateButton('立即刷新','update-reload',true),makeUpdateButton('稍后刷新','close-dialog',false));
+    const link = githubUrl(updateInfo.url);
+    if (link && phase!=='done' && phase!=='applying') {
+      const anchor = document.createElement('a');
+      anchor.className = 'update-link';
+      anchor.href = link;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.textContent = '在 GitHub 查看';
+      actions.append(anchor);
+    }
+    $('[data-action]',actions)?.focus({preventScroll:true});
+  }
+
+  function openUpdateDialog() {
+    if (!updateInfo.latest) return;
+    showDialog('发现新版本','<div class="update-notes" id="update-notes" tabindex="0"></div><div class="update-progress" id="update-progress" role="progressbar" aria-label="更新中" hidden><i></i></div>' +
+      '<p id="update-message" role="status" hidden></p><div class="inline-actions" id="update-actions"></div>','update');
+    $('#update-notes').textContent = updateInfo.notes;
+    setUpdatePhase(updateInfo.phase==='applying' || updateInfo.phase==='done' || updateInfo.phase==='error' ? updateInfo.phase : 'idle',updateInfo.error);
+  }
+
+  function laterUpdate() {
+    if (updateInfo.phase==='applying') return;
+    try { localStorage.setItem(dismissKey(updateInfo.latest),String(Date.now())); } catch { /* storage is optional */ }
+    updateInfo.shown = false;
+    renderUpdateButton();
+    if (dialog.open) dialog.close();
+  }
+
+  const updateBusy = () => jobsInFlight.size>0 || Boolean(state?.nodes.some((node) => node.status==='running')) || Boolean(layerSplit);
+
+  async function waitForSaved() {
+    persistNow();
+    const end = Date.now()+4000;
+    while (saveButton.dataset.state==='pending' && Date.now()<end) await new Promise((done) => setTimeout(done,40));
+    return saveButton.dataset.state!=='failed';
+  }
+
+  async function applyUpdate(force) {
+    if (updateInfo.phase==='applying') return;
+    if (!force && updateBusy()) return setUpdatePhase('warn');
+    setUpdatePhase('applying');
+    try {
+      if (!await waitForSaved()) throw new Error('草稿保存失败，已取消更新，旧版本不受影响。');
+      const response = await fetch('/api/update/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+      let data = null;
+      try { data = await response.json(); } catch { /* not JSON */ }
+      if (!response.ok || !data?.ok) throw new Error(String(data?.error || (response.status===409 ? '已有更新正在进行中。' : '更新失败，旧版本不受影响，请重试。')));
+      if (data.version) updateInfo.latest = cleanVersion(data.version);
+      updateInfo.version = updateInfo.latest;
+      setUpdatePhase('done');
+    } catch (error) {
+      const text = error instanceof TypeError ? '无法连接本机服务，旧版本不受影响，请重试。' : String(error?.message || '更新失败，旧版本不受影响，请重试。');
+      setUpdatePhase('error',text);
+    }
+  }
+
+  async function checkUpdate(manual=false) {
+    if (!servedByHttp || updateInfo.checking || updateInfo.phase==='applying' || updateInfo.phase==='done') return;
+    if (!manual && document.visibilityState==='hidden') return;
+    updateInfo.checking = true;
+    let data = null;
+    try {
+      const response = await fetch('/api/update/check' + (manual ? '?force=1' : ''),{cache:'no-store'});
+      if (response.ok) data = await response.json();
+    } catch { data = null; }
+    updateInfo.checking = false;
+    if (!data || typeof data!=='object' || !['ok','unavailable','disabled'].includes(data.status)) {
+      if (manual) toast('无法连接 GitHub，请稍后再试');
+      return;
+    }
+    if (data.current) updateInfo.current = cleanVersion(data.current);
+    if (data.status==='disabled') { if (manual) toast('此版本未启用在线更新'); return; }
+    if (data.status==='unavailable') {
+      if (manual) toast(data.reason==='rate_limited' ? 'GitHub 请求过于频繁，请稍后再试' : '无法连接 GitHub，请稍后再试');
+      return;
+    }
+    if (!data.available || !data.latest) {
+      updateInfo.shown = false;
+      renderUpdateButton();
+      if (manual) toast('已是最新版本 ' + versionLabel());
+      return;
+    }
+    updateInfo.latest = cleanVersion(data.latest);
+    updateInfo.notes = String(data.notes ?? '').slice(0,6000);
+    updateInfo.url = String(data.url ?? '');
+    if (!manual && updateDismissed(updateInfo.latest)) return;
+    updateInfo.shown = true;
+    if (updateInfo.phase==='error') updateInfo.phase = 'idle';
+    renderUpdateButton();
+    if (manual) toast('发现新版本 v' + updateInfo.latest);
+  }
+
+  document.addEventListener('keydown',(event) => { if (event.key==='Escape' && updateDialogOpen() && updateInfo.phase==='applying') event.preventDefault(); },true);
+  dialog.addEventListener('cancel',(event) => { if (updateDialogOpen() && updateInfo.phase==='applying') event.preventDefault(); });
+
+  function initUpdates() {
+    if (!servedByHttp) return;
+    fetch('/api/version',{cache:'no-store'}).then((response) => response.ok ? response.json() : null).then((data) => {
+      if (data?.version) updateInfo.version = cleanVersion(data.version);
+    }).catch(() => {});
+    setTimeout(() => checkUpdate(false),3000);
+    setInterval(() => checkUpdate(false),6*60*60*1000);
+  }
+
   async function start() {
     let seed;
     let key = 'default';
@@ -6230,6 +6405,7 @@
     }
     lastSize = {w:canvas.clientWidth,h:canvas.clientHeight};
     window.setTimeout(() => { restoreFit = false; },250);
+    initUpdates();
   }
 
   start().catch((error) => {

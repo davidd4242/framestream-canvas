@@ -47,6 +47,10 @@ replacements = {
     "RUNTIME": "\n".join(read(name) for name in ("runtime.js", "media.js", "psd.js", "repaint.js", "selection.js")),
     "UI": read("ui.js", args.ui_dir),
 }
+version_file = WORK.parent / "outputs" / "VERSION"
+version = version_file.read_text(encoding="utf-8").strip() if version_file.exists() else ""
+if "/* VERSION */" in html:
+    replacements["VERSION"] = version.replace('"', "").replace("<", "").replace(">", "")
 for label, contents in replacements.items():
     marker = f"/* {label} */"
     assert html.count(marker) == 1, marker

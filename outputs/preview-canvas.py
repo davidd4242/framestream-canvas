@@ -4,10 +4,12 @@
 import argparse
 import base64
 from collections import Counter
+from contextlib import contextmanager, suppress
+from datetime import datetime, timezone
 import hashlib
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 from math import ceil, sqrt
 import mimetypes
@@ -16,13 +18,15 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
+import ssl
 import struct
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile, TemporaryDirectory
-from threading import BoundedSemaphore
+from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
+from threading import BoundedSemaphore, Lock, Timer
 from time import monotonic, sleep
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from urllib.request import urlopen
 from xml.parsers import expat
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
@@ -30,6 +34,23 @@ from zlib import error as ZipCompressionError
 
 HERE = Path(__file__).resolve().parent
 HTML = HERE / "infinite-canvas.html"
+UPDATE_REPO = os.environ.get("FRAMESTREAM_UPDATE_REPO", "davidd4242/framestream-canvas")
+UPDATE_TEST_API_BASE = os.environ.get("FRAMESTREAM_UPDATE_API_BASE")
+UPDATE_API_BASE = "https://api.github.com"
+UPDATE_HOSTS = {
+    "github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+}
+UPDATE_MAX_BYTES = 50 * 1024 * 1024
+UPDATE_CHECK_TIMEOUT = 5
+UPDATE_APPLY_TIMEOUT = 60
+UPDATE_REQUEST_INTERVAL = 10
+UPDATE_SUCCESS_TTL = 600
+UPDATE_FAILURE_TTL = 120
+UPDATE_SLOT = Lock()
+SEMVER = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*))?"
+)
 CACHE = HERE.parent / "work" / "canvas-preview"
 LEGACY_FINGERPRINT = hashlib.sha256(str(HTML).encode()).hexdigest().encode()
 HEALTH_PREFIX = b"canvas-preview:"
@@ -2798,6 +2819,367 @@ def write_seed(path, identifier):
     return key
 
 
+def parse_version(value):
+    version = value[1:] if value.startswith("v") else value
+    match = SEMVER.fullmatch(version)
+    if not match:
+        raise ValueError("Invalid semantic version")
+    major, minor, patch, prerelease = match.groups()
+    identifiers = []
+    for part in prerelease.split(".") if prerelease else ():
+        if part.isdigit():
+            if len(part) > 1 and part.startswith("0"):
+                raise ValueError("Invalid numeric prerelease identifier")
+            identifiers.append((0, int(part)))
+        else:
+            identifiers.append((1, part))
+    return version, (int(major), int(minor), int(patch), prerelease is None, tuple(identifiers))
+
+
+def local_version():
+    try:
+        return (HERE / "VERSION").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return "0.0.0"
+
+
+class UpdateUnavailable(Exception):
+    pass
+
+
+def update_origin(url):
+    parts = urlsplit(url)
+    default_port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, parts.port if parts.port is not None else default_port
+
+
+def validate_update_url(url):
+    try:
+        parts = urlsplit(url)
+        scheme, host, port = update_origin(url)
+        if (parts.username is None and parts.password is None and port > 0
+                and re.fullmatch(r"[!-~]+", url)):
+            if scheme == "https" and host in UPDATE_HOSTS:
+                return parts, port
+            if (UPDATE_TEST_API_BASE and host == "127.0.0.1" and scheme in {"http", "https"}
+                    and (scheme, host, port) == update_origin(UPDATE_TEST_API_BASE)):
+                return parts, port
+    except ValueError:
+        pass
+    raise MediaError(400, "更新下载地址不在允许的范围内。")
+
+
+def update_time_left(deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+def interrupt_update_socket(connection_socket):
+    with suppress(OSError):
+        connection_socket.shutdown(socket.SHUT_RDWR)
+
+
+@contextmanager
+def update_response(url, deadline, accept):
+    for _ in range(6):
+        parts, port = validate_update_url(url)
+        connection_type = HTTPSConnection if parts.scheme == "https" else HTTPConnection
+        connection = connection_type(parts.hostname, port, timeout=update_time_left(deadline))
+        try:
+            connection.connect()
+            connection_socket = connection.sock
+            timer = Timer(update_time_left(deadline), interrupt_update_socket, args=(connection_socket,))
+            timer.daemon = True
+            timer.start()
+            try:
+                path = parts.path or "/"
+                if parts.query:
+                    path += "?" + parts.query
+                connection.request("GET", path, headers={
+                    "Accept": accept,
+                    "User-Agent": "framestream-canvas",
+                })
+                with connection.getresponse() as response:
+                    update_time_left(deadline)
+                    if response.status in {301, 302, 303, 307, 308} and response.getheader("Location"):
+                        try:
+                            url = urljoin(url, response.getheader("Location"))
+                        except ValueError:
+                            raise MediaError(400, "更新下载重定向地址无效。") from None
+                        continue
+                    if response.status == 404:
+                        raise UpdateUnavailable("not_found")
+                    if response.status == 429 or (response.status == 403 and (
+                        response.getheader("X-RateLimit-Remaining") == "0" or response.getheader("Retry-After")
+                        or "rate limit" in response.read1(4096).decode("utf-8", "replace").lower()
+                    )):
+                        raise UpdateUnavailable("rate_limited")
+                    if response.status != 200:
+                        raise UpdateUnavailable("error")
+                    yield response
+                    return
+            except (OSError, HTTPException):
+                update_time_left(deadline)
+                raise
+            finally:
+                timer.cancel()
+        finally:
+            connection.close()
+    raise MediaError(400, "更新下载重定向次数过多。")
+
+
+def download_update(url, destination, deadline, accept="application/octet-stream"):
+    digest = hashlib.sha256()
+    with update_response(url, deadline, accept) as response:
+        expected_size = response.length
+        if expected_size is not None and expected_size > UPDATE_MAX_BYTES:
+            raise MediaError(413, "更新文件超过下载大小限制。")
+        size = 0
+        while True:
+            chunk = response.read1(min(64 * 1024, UPDATE_MAX_BYTES - size + 1))
+            update_time_left(deadline)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > UPDATE_MAX_BYTES:
+                raise MediaError(413, "更新文件超过下载大小限制。")
+            destination.write(chunk)
+            digest.update(chunk)
+        if expected_size is not None and size != expected_size:
+            raise MediaError(502, "更新文件下载不完整。")
+    return digest.hexdigest()
+
+
+def fetch_update_release():
+    base = UPDATE_API_BASE
+    if UPDATE_TEST_API_BASE is not None:
+        base = UPDATE_TEST_API_BASE.rstrip("/")
+        if update_origin(base)[1] != "127.0.0.1":
+            raise ValueError("Invalid test update API base")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", UPDATE_REPO):
+        raise ValueError("Invalid update repository")
+    data = BytesIO()
+    download_update(f"{base}/repos/{UPDATE_REPO}/releases/latest", data,
+                    monotonic() + UPDATE_CHECK_TIMEOUT, "application/vnd.github+json")
+    release = json.loads(data.getvalue())
+    if not isinstance(release, dict):
+        raise ValueError("Invalid release")
+    if release.get("draft") or release.get("prerelease"):
+        return {"status": "ok", "latest": None}, {}
+    tag = release.get("tag_name")
+    if not isinstance(tag, str):
+        raise ValueError("Missing release version")
+    latest, version_key = parse_version(tag)
+    if not version_key[3]:
+        return {"status": "ok", "latest": None}, {}
+
+    notes = release.get("body") or ""
+    url = release.get("html_url") or ""
+    if not isinstance(notes, str) or not isinstance(url, str):
+        raise ValueError("Invalid release metadata")
+    notes = notes[:4000]
+    notes.encode("utf-8")
+    url.encode("utf-8")
+    assets = {}
+    for asset in release.get("assets", []):
+        name = asset.get("name")
+        if name in {HTML.name, "SHA256SUMS", f"{HTML.name}.sha256"}:
+            if name in assets:
+                raise ValueError("Duplicate release asset")
+            assets[name] = asset
+    html = assets.get(HTML.name)
+    public_asset = {"name": HTML.name, "size": html.get("size")} if html else None
+    if public_asset and (type(public_asset["size"]) is not int or public_asset["size"] < 0):
+        raise ValueError("Invalid release asset size")
+    return {"status": "ok", "latest": latest, "notes": notes, "url": url, "asset": public_asset}, assets
+
+
+def update_status(result, current):
+    if result["status"] != "ok":
+        return {**result, "current": current}
+    if result["latest"] is None:
+        return {"status": "ok", "current": current, "latest": current, "available": False,
+                "notes": "", "url": "", "asset": None}
+    available = parse_version(result["latest"])[1] > parse_version(current)[1]
+    return {**result, "current": current, "available": available}
+
+
+class UpdateCheck:
+    def __init__(self):
+        self.lock = Lock()
+        self.request_at = float("-inf")
+        self.checked_at = float("-inf")
+        self.checking = False
+        self.result = {"status": "unavailable", "reason": "offline"}
+        self.assets = {}
+        self.offered = None
+
+    def _status(self, current):
+        status = update_status(self.result, current)
+        self.offered = (current, status["latest"]) if status.get("available") else None
+        return status
+
+    def check(self, force):
+        if not UPDATE_REPO:
+            return {"status": "disabled"}
+        current = "0.0.0"
+        try:
+            with self.lock:
+                current = local_version()
+                now = monotonic()
+                ttl = UPDATE_SUCCESS_TTL if self.result["status"] == "ok" else UPDATE_FAILURE_TTL
+                if (self.checking or now - self.request_at < UPDATE_REQUEST_INTERVAL
+                        or (not force and now - self.checked_at < ttl)):
+                    return self._status(current)
+                self.request_at = now
+                self.checking = True
+
+            result = {"status": "unavailable", "reason": "error"}
+            assets = {}
+            try:
+                result, assets = fetch_update_release()
+            except UpdateUnavailable as error:
+                result = {"status": "unavailable", "reason": str(error)}
+            except OSError:
+                result = {"status": "unavailable", "reason": "offline"}
+            except (MediaError, HTTPException, ValueError, TypeError, AttributeError, RecursionError):
+                pass
+            finally:
+                with self.lock:
+                    self.checking = False
+                    self.result = result
+                    self.assets = assets
+                    self.checked_at = monotonic()
+                    current = local_version()
+                    status = self._status(current)
+            return status
+        except (OSError, ValueError):
+            with self.lock:
+                self.offered = None
+            return {"status": "unavailable", "reason": "error", "current": current}
+
+    def pending(self):
+        with self.lock:
+            if UPDATE_REPO and self.offered and monotonic() - self.checked_at < UPDATE_SUCCESS_TTL:
+                current, latest = self.offered
+                if current == local_version():
+                    return current, latest, self.assets
+        raise MediaError(400, "请先检查更新并确认有可用的新版本。")
+
+
+UPDATE_CHECK = UpdateCheck()
+
+
+def asset_download_url(asset):
+    url = asset.get("browser_download_url")
+    if not isinstance(url, str) or not url:
+        raise MediaError(400, "发布资产缺少下载地址。")
+    return url
+
+
+def expected_update_checksum(data, allow_bare):
+    try:
+        content = data.decode("utf-8-sig").strip()
+    except UnicodeError:
+        raise MediaError(400, "更新校验文件的编码无效。") from None
+    if allow_bare and re.fullmatch(r"[0-9a-fA-F]{64}", content):
+        return content.lower()
+    matches = set()
+    for line in content.splitlines():
+        match = re.fullmatch(r"([0-9a-fA-F]{64})[ \t]+\*?(?:\./)?" + re.escape(HTML.name), line.strip())
+        if match:
+            matches.add(match[1].lower())
+    if len(matches) != 1:
+        raise MediaError(400, "校验文件中缺少唯一有效的 infinite-canvas.html SHA-256 值。")
+    return matches.pop()
+
+
+def install_update(staging, current, latest):
+    version_file = HERE / "VERSION"
+    backups = HERE / "backups"
+    old_version = parse_version(current)[0]
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    backup = backups / f"infinite-canvas-{old_version}-{timestamp}.html"
+    staged_backup = staging / "previous.html"
+    staged_html = staging / "next.html"
+    staged_version = staging / "VERSION"
+    staged_version.write_text(latest + "\n", encoding="utf-8")
+    with UPDATE_CHECK.lock:
+        if local_version() != current:
+            raise MediaError(409, "本机版本已变化，请重新检查更新。")
+        shutil.copyfile(HTML, staged_backup)
+        shutil.copymode(HTML, staged_backup)
+        shutil.copymode(HTML, staged_html)
+        backups.mkdir(exist_ok=True)
+        existing = sorted(
+            (path for path in backups.glob("infinite-canvas-*.html") if path.is_file()),
+            key=lambda path: path.stat().st_mtime_ns, reverse=True,
+        )
+        moved = []
+        backed_up = replaced = False
+        try:
+            for index, path in enumerate(existing[4:]):
+                target = staging / f"expired-{index}.html"
+                os.replace(path, target)
+                moved.append((target, path))
+            os.replace(staged_backup, backup)
+            backed_up = True
+            os.replace(staged_html, HTML)
+            replaced = True
+            os.replace(staged_version, version_file)
+        except OSError:
+            if replaced:
+                os.replace(backup, HTML)
+            elif backed_up:
+                backup.unlink()
+            for source, destination in moved:
+                os.replace(source, destination)
+            raise
+        UPDATE_CHECK.offered = None
+    return {"ok": True, "version": latest, "backup": backup.relative_to(HERE).as_posix()}
+
+
+def apply_update():
+    current, latest, assets = UPDATE_CHECK.pending()
+    html = assets.get(HTML.name)
+    sidecar_name = f"{HTML.name}.sha256"
+    checksum = assets.get("SHA256SUMS") or assets.get(sidecar_name)
+    if not html:
+        raise MediaError(400, "该版本缺少 infinite-canvas.html 发布资产。")
+    if not checksum:
+        raise MediaError(400, "该版本缺少 SHA-256 校验文件，无法更新。")
+    if html["size"] > UPDATE_MAX_BYTES:
+        raise MediaError(413, "更新文件超过 50 MiB。")
+    html_url = asset_download_url(html)
+    checksum_url = asset_download_url(checksum)
+    validate_update_url(html_url)
+    validate_update_url(checksum_url)
+    deadline = monotonic() + UPDATE_APPLY_TIMEOUT
+    staging = Path(mkdtemp(prefix=".canvas-update-", dir=HERE))
+    installed = False
+    try:
+        hashes = BytesIO()
+        download_update(checksum_url, hashes, deadline)
+        expected = expected_update_checksum(hashes.getvalue(), checksum["name"] == sidecar_name)
+        with (staging / "next.html").open("wb") as destination:
+            actual = download_update(html_url, destination, deadline)
+        if actual != expected:
+            raise MediaError(400, "更新文件的 SHA-256 校验值不匹配。")
+        result = install_update(staging, current, latest)
+        installed = True
+        return result
+    except TimeoutError:
+        raise MediaError(504, "下载更新超时，请稍后重试。") from None
+    except (UpdateUnavailable, HTTPException, ConnectionError, socket.gaierror, ssl.SSLError):
+        raise MediaError(502, "无法从 GitHub 下载更新，请稍后重试。") from None
+    finally:
+        # Preserve any backups still in staging if the filesystem refused rollback.
+        if installed or not any(staging.glob("expired-*.html")):
+            shutil.rmtree(staging, ignore_errors=True)
+
+
 class Preview(BaseHTTPRequestHandler):
     timeout = 5
 
@@ -3023,6 +3405,28 @@ class Preview(BaseHTTPRequestHandler):
             raise OptimizerError(413, "提示词最多支持 12000 个字符。")
         return original
 
+    def post_update(self):
+        if not UPDATE_SLOT.acquire(blocking=False):
+            self.send_json({"error": "已有更新正在进行中。"}, 409)
+            return
+        try:
+            length = self.read_media_length(MAX_REQUEST_BYTES, "application/json")
+            try:
+                body = self.rfile.read(length)
+                if len(body) != length or not isinstance(json.loads(body.decode("utf-8")), dict):
+                    raise ValueError
+            except TimeoutError:
+                raise MediaError(408, "读取更新请求超时，请重试。") from None
+            except (ValueError, RecursionError):
+                raise MediaError(400, "请提供有效的 JSON 对象。") from None
+            self.send_json(apply_update())
+        except MediaError as error:
+            self.send_json({"error": str(error)}, error.status)
+        except (OSError, ValueError):
+            self.send_json({"error": "无法在本机保存更新，请检查版本文件、磁盘空间和权限。"}, 500)
+        finally:
+            UPDATE_SLOT.release()
+
     def do_POST(self):
         host = self.local_host()
         if (self.headers.get_all("Host") != [host]
@@ -3030,6 +3434,9 @@ class Preview(BaseHTTPRequestHandler):
             self.send_json({"error": "此接口仅供当前本机画布使用。"}, 403)
             return
         endpoint, _, query_string = self.path.partition("?")
+        if endpoint == "/api/update/apply":
+            self.post_update()
+            return
         if endpoint == "/convert-media":
             self.post_media(query_string)
             return
@@ -3071,9 +3478,21 @@ class Preview(BaseHTTPRequestHandler):
         if self.headers.get_all("Host") != [self.local_host()]:
             self.send_error(403)
             return
-        path = unquote(urlsplit(self.path).path)
+        request = urlsplit(self.path)
+        path = unquote(request.path)
         if path in ("/", "/infinite-canvas.html"):
-            self.send_payload(HTML.read_bytes(), "text/html; charset=utf-8")
+            with UPDATE_CHECK.lock:
+                html = HTML.read_bytes()
+            self.send_payload(html, "text/html; charset=utf-8")
+            return
+        if path == "/api/update/check":
+            force = "1" in parse_qs(request.query).get("force", [])
+            self.send_json(UPDATE_CHECK.check(force))
+            return
+        if path == "/api/version":
+            with UPDATE_CHECK.lock:
+                version = local_version()
+            self.send_json({"version": version, "repo": UPDATE_REPO or None})
             return
         if path == "/health":
             self.send_payload(FINGERPRINT, "text/plain")
