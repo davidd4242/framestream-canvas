@@ -346,6 +346,22 @@
     persist();
   }
 
+  // Image cards follow the picture's own aspect ratio (fit inside 248 × 440) instead of a fixed square.
+  const cardLimit = {w:cardSize,h:440,minW:120,minH:96};
+  function cardBox(node) {
+    if (!['reference','result'].includes(node.type) || !canSeeImage(node)) return null;
+    const width = Number(node.width), height = Number(node.height);
+    if (!(width > 0) || !(height > 0)) return null;
+    const scale = Math.min(cardLimit.w/width,cardLimit.h/height);
+    return {w:Math.max(cardLimit.minW,Math.round(width*scale)),h:Math.max(cardLimit.minH,Math.round(height*scale))};
+  }
+  function applyCardBox(element,node) {
+    const box = cardBox(node);
+    const w = box ? box.w + 'px' : '', h = box ? box.h + 'px' : '';
+    if (element.style.width!==w) element.style.width = w;
+    if (element.style.height!==h) element.style.height = h;
+  }
+
   function dimensionsOf(node) {
     const element = renderedCards.get(node.id)?.element;
     if (element && element.offsetWidth) return {w:element.offsetWidth,h:element.offsetHeight};
@@ -809,6 +825,7 @@
     nodeElement.className = 'node ' + type + (active?' selected':'') + (hoverRef===node.id?' mentioned':'');
     nodeElement.tabIndex = 0;
     nodeElement.style.cssText = 'left:' + node.x + 'px;top:' + node.y + 'px;--pin:' + pin(node) + (node.type==='text' && node.color ? ';--note-color:' + node.color : '');
+    applyCardBox(nodeElement,node);
 
     let content;
     let cardClass = '';
@@ -897,6 +914,7 @@
         element.classList.toggle('mentioned',hoverRef===node.id);
         if (element.style.left!==node.x+'px') element.style.left = node.x+'px';
         if (element.style.top!==node.y+'px') element.style.top = node.y+'px';
+        applyCardBox(element,node);
       }
     }
     for (const [id,view] of renderedCards) if (!live.has(id)) {
