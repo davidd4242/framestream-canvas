@@ -253,6 +253,148 @@ test('源图极暗处按低频亮度渐变混入模型结果，比值裁在 [0.1
   assert.ok(stats.ratio.min >= L.ratioMin - 1e-6 && stats.ratio.max <= L.ratioMax + 1e-6);
 });
 
+// ---------- 硬光：保边迁移（light.softness < 0.2） ----------
+// 阶跃光照：x < edge 为冷色暗部（约 0.3 倍），右侧为暖色亮部；交界是一条竖直硬边。
+const stepLight = (edge) => (x, y, c) => (x < edge ? [0.3, 0.34, 0.45] : [1.15, 1.0, 0.8])[c];
+// 三档（亮 / 半调 / 暗）的倾斜硬边，交界线为斜线：用来检查斜向交界也不被磨平。
+const tierLight = (W, H) => (x, y, c) => {
+  const u = x / W + 0.35 * (y / H);
+  return (u < 0.42 ? [0.28, 0.32, 0.42] : u < 0.62 ? [0.62, 0.6, 0.58] : [1.15, 1.0, 0.8])[c];
+};
+
+// 交界处的过渡宽度（像素）：逐列平均恢复出来的亮度倍率 result/source（线性光），
+// 取左右平台（距交界 span−20～span px）作 0 / 100 %，统计落在 10 %–90 % 之间的列数。
+function transitionWidth(source, result, edge, span = 80) {
+  const { width, height } = source, sum = new Float64Array(2 * span), count = new Float64Array(2 * span);
+  const lum = (d, o) => 0.2126 * toLinear[d[o]] + 0.7152 * toLinear[d[o + 1]] + 0.0722 * toLinear[d[o + 2]];
+  for (let y = Math.round(height * 0.1); y < height * 0.9; y += 1) for (let i = 0; i < 2 * span; i += 1) {
+    const x = edge - span + i, o = 4 * (y * width + x), s = lum(source.data, o);
+    if (source.data[o + 3] < 255 || s < 0.05) continue;
+    sum[i] += lum(result.data, o) / s;
+    count[i] += 1;
+  }
+  const profile = Array.from(sum, (value, i) => value / count[i]);
+  const plateau = (from, to) => profile.slice(from, to).reduce((a, b) => a + b, 0) / (to - from);
+  const low = plateau(0, 20), high = plateau(2 * span - 20, 2 * span);
+  const ramp = profile.filter((value) => { const t = (value - low) / (high - low); return t > 0.1 && t < 0.9; }).length;
+  return { width: ramp, low, high };
+}
+
+// 在模型图上「改画」几条源图没有的深色细线（模拟模型改了线稿 / 五官描线）。
+function redraw(image, seed = 5) {
+  const { width, height } = image, out = { width, height, data: image.data.slice() }, rand = mulberry32(seed);
+  const marks = new Uint8Array(width * height);
+  for (let stroke = 0; stroke < 14; stroke += 1) {
+    const x0 = width * (0.2 + 0.6 * rand()), y0 = height * (0.1 + 0.8 * rand()), angle = rand() * Math.PI, length = 40 + 80 * rand();
+    for (let t = 0; t <= length; t += 0.5) for (let k = -1; k <= 1; k += 1) {
+      const x = Math.round(x0 + Math.cos(angle) * t - Math.sin(angle) * k), y = Math.round(y0 + Math.sin(angle) * t + Math.cos(angle) * k);
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      const o = 4 * (y * width + x);
+      out.data[o] = 34; out.data[o + 1] = 26; out.data[o + 2] = 40;
+      marks[y * width + x] = 1;
+    }
+  }
+  return { image: out, marks };
+}
+
+function meanAbsAt(a, b, marks) {
+  let sum = 0, n = 0;
+  for (let i = 0; i < marks.length; i += 1) {
+    if (!marks[i]) continue;
+    for (let c = 0; c < 3; c += 1) sum += Math.abs(a.data[4 * i + c] - b.data[4 * i + c]);
+    n += 3;
+  }
+  return sum / n;
+}
+
+test('硬光：阶跃光照的交界保持锐利（旧低通把它磨成渐变），细节仍来自原图', (t) => {
+  const W = 720, H = 1280, edge = 400, light = stepLight(edge);
+  const source = character(W, H, { seed: 3 });
+  const ideal = applyLight(source, light);
+  const model = degrade(ideal, 2);
+  const { prep } = R.prepareRelightSource(source);
+  const soft = R.relightPostprocess(source, model, prep);
+  const hard = R.relightPostprocess(source, model, prep, { softness: 0.1 });
+  assert.equal(soft.stats.transfer.edge, 0, '不给 softness 时是原来的低通');
+  assert.equal(hard.stats.transfer.edge, 1);
+  const before = transitionWidth(source, soft.image, edge), after = transitionWidth(source, hard.image, edge);
+  const own = transitionWidth(source, model, edge), truth = transitionWidth(source, ideal, edge);
+  const detailBefore = detailCorrelation(soft.image, ideal), detailAfter = detailCorrelation(hard.image, ideal);
+  const errBefore = meanAbs(soft.image, ideal), errAfter = meanAbs(hard.image, ideal);
+  t.diagnostic(`阶跃 720×1280（交界 x=${edge}）：过渡宽度 旧 ${before.width} px → 新 ${after.width} px`
+    + `（模型图自身 ${own.width} px，理想 ${truth.width} px；倍率平台 ${fixed(after.low)} / ${fixed(after.high)}，理想 ${fixed(truth.low)} / ${fixed(truth.high)}）；`
+    + `与理想图平均差 旧 ${fixed(errBefore, 2)} → 新 ${fixed(errAfter, 2)} 级；高频相关 旧 ${fixed(detailBefore, 4)} → 新 ${fixed(detailAfter, 4)}；`
+    + `迁移耗时 ${fixed(hard.stats.timings.transfer, 1)} ms（旧 ${fixed(soft.stats.timings.transfer, 1)} ms）`);
+  assert.ok(before.width >= 20, `对照：旧实现把硬边磨成 ${before.width} px 的渐变`);
+  assert.ok(after.width <= 6 && after.width <= own.width + 3, `新实现过渡 ${after.width} px`);
+  assert.ok(before.width >= 5 * after.width, '过渡宽度至少缩到旧实现的 1/5');
+  assert.ok(Math.abs(after.low - truth.low) < 0.03 && Math.abs(after.high - truth.high) < 0.03, '两侧平台的倍率被恢复');
+  assert.ok(errAfter < errBefore * 0.6 && errAfter < 1.5, '更接近理想图');
+  // 理想图的高频里含那条硬边，而模型图自身的交界有约 4 px 宽，所以这里的上限略低于渐变光照的 0.995。
+  assert.ok(detailAfter > 0.99 && detailAfter >= detailBefore, '细节来自原图');
+
+  // 中等软硬（0.4）介于两者之间；柔光（≥ 0.6）与原来逐字节相同。
+  const medium = R.relightPostprocess(source, model, prep, { softness: 0.4 });
+  const mid = transitionWidth(source, medium.image, edge).width;
+  t.diagnostic(`softness 0.4（保边 ${fixed(medium.stats.transfer.edge, 2)}）：过渡 ${mid} px`);
+  assert.ok(mid > after.width && mid < before.width);
+  for (const softness of [0.6, 1]) {
+    const same = R.relightPostprocess(source, model, prep, { softness });
+    assert.equal(same.stats.transfer.edge, 0);
+    assert.deepEqual(same.image.data, soft.image.data, `softness ${softness} 与原实现一致`);
+  }
+});
+
+test('硬光：斜向三档交界、渐变光照、改画的线稿与透明立绘', (t) => {
+  const W = 720, H = 1280;
+  const source = character(W, H, { seed: 3 });
+  const { prep } = R.prepareRelightSource(source);
+  // 斜向的亮 / 半调 / 暗三档
+  {
+    const light = tierLight(W, H), ideal = applyLight(source, light), model = degrade(ideal, 2);
+    const soft = R.relightPostprocess(source, model, prep), hard = R.relightPostprocess(source, model, prep, { softness: 0 });
+    const errSoft = meanAbs(soft.image, ideal), errHard = meanAbs(hard.image, ideal);
+    const detail = detailCorrelation(hard.image, ideal);
+    t.diagnostic(`斜向三档：与理想图差 旧 ${fixed(errSoft, 2)} → 新 ${fixed(errHard, 2)} 级；高频相关 旧 ${fixed(detailCorrelation(soft.image, ideal), 4)} → 新 ${fixed(detail, 4)}`);
+    assert.ok(errHard < errSoft * 0.6 && errHard < 1.5);
+    assert.ok(detail > 0.995);
+  }
+  // 渐变光照在硬光模式下仍被正确恢复（与「源图 × 渐变」同一标准）
+  {
+    const light = warmLight(W, H), ideal = applyLight(source, light), model = degrade(ideal, 2);
+    const post = R.relightPostprocess(source, model, prep, { softness: 0.1 });
+    const gain = gainError(source, post.image, light), detail = detailCorrelation(post.image, ideal);
+    t.diagnostic(`硬光 × 渐变：倍率误差 mean ${fixed(gain.mean, 4)} p95 ${fixed(gain.p95, 4)}；与理想图差 ${fixed(meanAbs(post.image, ideal), 2)} 级；高频相关 ${fixed(detail, 4)}`);
+    assert.ok(gain.mean < 0.02 && gain.p95 < 0.05, '渐变倍率被恢复');
+    assert.ok(meanAbs(post.image, ideal) < 1.5);
+    assert.ok(detail > 0.995);
+  }
+  // 模型改画了源图没有的细线：硬光模式也不把它搬进结果
+  {
+    const light = stepLight(400), ideal = applyLight(source, light);
+    const { image: model, marks } = redraw(degrade(ideal, 2));
+    const soft = R.relightPostprocess(source, model, prep), hard = R.relightPostprocess(source, model, prep, { softness: 0.1 });
+    const leakSoft = meanAbsAt(soft.image, ideal, marks), leakHard = meanAbsAt(hard.image, ideal, marks);
+    const leakModel = meanAbsAt(model, ideal, marks), detail = detailCorrelation(hard.image, ideal);
+    t.diagnostic(`改画细线处与理想图差：模型原图 ${fixed(leakModel, 2)}，旧 ${fixed(leakSoft, 2)}，新 ${fixed(leakHard, 2)} 级；新高频相关 ${fixed(detail, 4)}`);
+    assert.equal(hard.drift.flagged, false);
+    assert.ok(leakHard < leakModel / 10 && leakHard < leakSoft * 1.25, '改画的细线没有被搬进结果（与旧低通相当）');
+    assert.ok(detail > 0.99);
+  }
+  // 透明立绘：alpha 逐像素等于源，交界同样保持锐利
+  {
+    const figure = character(480, 720, { seed: 6, alpha: true }), { prep: alphaPrep, image: prepared } = R.prepareRelightSource(figure);
+    const light = stepLight(250), ideal = applyLight(figure, light);
+    const post = R.relightPostprocess(figure, applyLight(prepared, light), alphaPrep, { softness: 0.1 });
+    const soft = R.relightPostprocess(figure, applyLight(prepared, light), alphaPrep);
+    assert.equal(post.alphaApplied, true);
+    for (let i = 3; i < figure.data.length; i += 4) if (post.image.data[i] !== figure.data[i]) assert.fail('alpha 不等');
+    const width = transitionWidth(figure, post.image, 250, 70).width, before = transitionWidth(figure, soft.image, 250, 70).width;
+    t.diagnostic(`透明 480×720：过渡 旧 ${before} px → 新 ${width} px；与理想图差 ${fixed(meanAbs(post.image, ideal), 2)} 级`);
+    assert.ok(width <= 5 && before >= 3 * width);
+  }
+});
+
 // ---------- 漂移 ----------
 function shiftedModel(W, H, shift, { seed = 3, light = warmLight(W, H), alpha = false } = {}) {
   const moved = character(W, H, { seed, alpha, ox: shift.x, oy: shift.y });
@@ -280,6 +422,26 @@ test('平移 2% 以内被测出并校正，校正后迁移结果仍接近理想�
     assert.ok(error < 1, '平移估计误差 < 1 px');
     assert.ok(meanAbs(aligned, ideal) < meanAbs(unaligned, ideal) / 4);
     assert.equal(post.drift.status, 'corrected');
+    assert.ok(meanAbs(post.image, ideal) < 1.5);
+  }
+});
+
+test('硬光：平移被测出并校正，交界随角色一起对齐且保持锐利', (t) => {
+  const W = 720, H = 1280, edge = 400, light = stepLight(edge);
+  const source = character(W, H, { seed: 3 });
+  const ideal = applyLight(source, light);
+  const { prep } = R.prepareRelightSource(source);
+  for (const shift of [{ x: 14, y: 0 }, { x: -10, y: 18 }]) {
+    // 模型把角色连同它身上的光影一起挪了：光照在角色坐标里，校正后应与理想图对齐。
+    const moved = character(W, H, { seed: 3, ox: shift.x, oy: shift.y });
+    const model = degrade(applyLight(moved, (x, y, c) => light(x - shift.x, y - shift.y, c)), 2);
+    const post = R.relightPostprocess(source, model, prep, { softness: 0.1 });
+    const width = transitionWidth(source, post.image, edge).width;
+    t.diagnostic(`平移 (${shift.x}, ${shift.y})：${post.drift.status}，测得 (${fixed(post.drift.shift.x, 2)}, ${fixed(post.drift.shift.y, 2)})；`
+      + `过渡 ${width} px；与理想图差 ${fixed(meanAbs(post.image, ideal), 2)} 级`);
+    assert.equal(post.drift.status, 'corrected');
+    assert.ok(Math.hypot(post.drift.shift.x - shift.x, post.drift.shift.y - shift.y) < 1);
+    assert.ok(width <= 6, `过渡 ${width} px`);
     assert.ok(meanAbs(post.image, ideal) < 1.5);
   }
 });
@@ -686,28 +848,32 @@ test('超时与错误映射为中文消息，输入无效时不发请求', async
   assert.equal(R.relightErrorMessage(503, null), '本机图像模型服务（Magpie）不可用，请确认服务已启动后重试。');
 });
 
-test('性能：1440×2560 透明立绘的本地准备与后处理', (t) => {
+test('性能：1440×2560 透明立绘的本地准备与后处理（柔光低通 / 硬光保边）', (t) => {
   const W = 1440, H = 2560, light = warmLight(W, H);
   const source = character(W, H, { seed: 21, alpha: true });
   const runs = process.env.RELIGHT_BENCH ? 3 : 1;
-  const samples = [];
-  let last;
-  for (let run = 0; run < runs; run += 1) {
-    const prepareStart = performance.now();
-    const { image, prep } = R.prepareRelightSource(source);
-    const prepareMs = performance.now() - prepareStart;
-    const model = applyLight(image, light);
-    const post = R.relightPostprocess(source, model, prep);
-    samples.push({ prepareMs, postMs: post.stats.timings.total, timings: post.stats.timings });
-    last = { post, prep };
+  for (const softness of [undefined, 0.1]) {
+    const samples = [];
+    let last;
+    for (let run = 0; run < runs; run += 1) {
+      const prepareStart = performance.now();
+      const { image, prep } = R.prepareRelightSource(source);
+      const prepareMs = performance.now() - prepareStart;
+      const model = applyLight(image, light);
+      const post = R.relightPostprocess(source, model, prep, { softness });
+      samples.push({ prepareMs, postMs: post.stats.timings.total, timings: post.stats.timings });
+      last = { post, prep };
+    }
+    samples.sort((a, b) => a.postMs - b.postMs);
+    const median = samples[Math.floor(samples.length / 2)];
+    const { post, prep } = last;
+    t.diagnostic(`${softness === undefined ? '低通' : `硬光 softness ${softness}`} 1440×2560（模型 ${prep.width}×${prep.height}）：`
+      + `准备 ${fixed(median.prepareMs, 0)} ms；后处理 ${fixed(median.postMs, 0)} ms`
+      + `（${Object.entries(median.timings).filter(([key]) => key !== 'total').map(([key, ms]) => `${key} ${fixed(ms, 0)}`).join('，')}）；`
+      + `drift ${fixed(post.drift.score)} ${post.drift.status}；与理想图差 ${fixed(meanAbs(post.image, applyLight(source, light)), 2)} 级`);
+    for (let i = 3; i < source.data.length; i += 4) if (post.image.data[i] !== source.data[i]) assert.fail('alpha 不等');
+    assert.equal(post.drift.flagged, false);
+    assert.equal(post.stats.transfer.edge, softness === undefined ? 0 : 1);
+    assert.ok(median.postMs < 3000, `后处理 ${median.postMs} ms（目标 ≤ 1500 ms，留出测试机负载余量）`);
   }
-  samples.sort((a, b) => a.postMs - b.postMs);
-  const median = samples[Math.floor(samples.length / 2)];
-  const { post, prep } = last;
-  t.diagnostic(`1440×2560（模型 ${prep.width}×${prep.height}）：准备 ${fixed(median.prepareMs, 0)} ms；后处理 ${fixed(median.postMs, 0)} ms`
-    + `（${Object.entries(median.timings).filter(([key]) => key !== 'total').map(([key, ms]) => `${key} ${fixed(ms, 0)}`).join('，')}）；`
-    + `drift ${fixed(post.drift.score)} ${post.drift.status}；与理想图差 ${fixed(meanAbs(post.image, applyLight(source, light)), 2)} 级`);
-  for (let i = 3; i < source.data.length; i += 4) if (post.image.data[i] !== source.data[i]) assert.fail('alpha 不等');
-  assert.equal(post.drift.flagged, false);
-  assert.ok(median.postMs < 3000, `后处理 ${median.postMs} ms（目标 ≤ 1500 ms，留出测试机负载余量）`);
 });

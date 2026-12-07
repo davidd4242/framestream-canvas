@@ -24,7 +24,8 @@ QA = runpy.run_path(str(WORK / "qa-backend.py"))["TestBackend"]
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 HOST = "127.0.0.1:9"
 ORIGIN = f"http://{HOST}"
-PROMPT = "目标光照：从画面右前方斜上方照射。"
+PROMPT = "目标光照：从画面右前方斜上方照射。\n- 光质：硬光，投影边缘清晰。"
+SOFT_PROMPT = "目标光照：从画面右前方斜上方照射。\n- 光质：柔光，几乎没有清晰投影。"
 
 
 def png_chunk(kind, data):
@@ -127,14 +128,38 @@ class RelightBackendTests(unittest.TestCase):
     def assert_error(self, data, status, message, **options):
         self.assertEqual(http_request(data, **options), (status, "application/json", {"error": message}))
 
+    def assert_lighting_guardrails(self, prompt):
+        for instruction in (
+            "必须保持不变：角色身份、脸型与五官比例、表情、眼睛形状与颜色、发型与发色、服装款式、"
+            "图案与固有色、配饰、姿势、构图、取景与画幅、线稿、画风与上色方式、角色轮廓。",
+            "必须整体重做光照。不要只在原有阴影上轻微加减明暗。",
+            "原图光影方向与目标光向不一致时，抹去原有光影，按目标光向重新绘制。",
+            "按目标光向与角色形体确定投影落点，例如头发在脸和颈上的投影、衣褶与身体之间的遮挡投影。",
+            "以任务末尾文字描述中的「光质」为准。硬光下，将亮部、半调、暗部画成分层的色块，"
+            "明暗交界线（terminator）要清晰锐利，投影与暗部边缘要硬而干净。",
+            "呈现动漫赛璐璐或厚涂的硬阴影质感，禁止用平滑渐变模糊明暗交界。",
+            "中等光质只允许投影边缘略柔。只有柔光才允许用渐变表现明暗过渡。",
+        ):
+            self.assertIn(instruction, prompt)
+
+    def test_v1_preamble_still_accepts_lighting_placeholder(self):
+        preamble = CONFIG["RELIGHT_PREAMBLE_V1"]
+        guide = "测试光照参考。"
+        self.assertEqual(preamble.count("{lighting}"), 1)
+        self.assertIn("。" + guide + "\n以附件 1 为底图", preamble.format(lighting=guide))
+        self.assertIn("。\n以附件 1 为底图", preamble.format(lighting=""))
+        self.assertNotIn("必须整体重做光照", preamble)
+
     def test_crops_model_output_and_sends_guardrails_with_lighting(self):
         def inspect_references(directory, prompt, width, height, references, *, background):
             self.assertEqual([Path(path).parent for path in references], [directory, directory])
             self.assertEqual([Path(path).read_bytes() for path in references], [SOURCE, LIGHTING])
-            self.assertIn("附件 2 是光照参考", prompt)
-            self.assertIn("不要把石膏头、灰球或深色背景画进结果", prompt)
-            self.assertIn("必须保持不变：角色身份、脸型与五官比例、表情、眼睛形状与颜色、发型与发色、服装款式、"
-                          "图案与固有色、配饰、姿势、构图、取景与画幅、线稿、画风与上色方式、角色轮廓", prompt)
+            self.assert_lighting_guardrails(prompt)
+            self.assertIn("附件 2 是光照参考：中性灰石膏头像与灰球在目标光照下的样子，只用来说明光", prompt)
+            self.assertIn("照着附件 2 复现明暗交界线（terminator）的位置、形状与锐利程度，"
+                          "并将光影对应到附件 1 的角色形体。", prompt)
+            self.assertIn("若参考图与文字描述的光质不同，边缘的软硬以文字光质为准。", prompt)
+            self.assertIn("不要照抄参考物的形体，不要把石膏头、灰球或深色背景画进结果。", prompt)
             return self.model_image(directory, prompt, width, height, references, background=background)
 
         self.model.side_effect = inspect_references
@@ -146,14 +171,15 @@ class RelightBackendTests(unittest.TestCase):
         def nearby_output(directory, prompt, width, height, references, *, background):
             self.assertEqual(len(references), 1)
             self.assertNotIn("附件 2", prompt)
-            self.assertIn("必须保持不变", prompt)
+            self.assert_lighting_guardrails(prompt)
+            self.assertTrue(prompt.endswith("\n\n" + SOFT_PROMPT))
             self.assertEqual((width, height, background), (100, 80, "opaque"))
             target = directory / "generated.png"
             target.write_bytes(rgb_png(102, 80, lambda x: (255, 0, 0) if x in (0, 101) else (0, 255, 0)))
             return target
 
         self.model.side_effect = nearby_output
-        job = request_body(processing={"denoise": True})
+        job = request_body(prompt=SOFT_PROMPT, processing={"denoise": True})
         del job["lighting"]
         with patch.dict(CONFIG, {"denoise_generated_image": Mock(wraps=CONFIG["denoise_generated_image"])}) as config:
             result = self.assert_png(http_request(job))

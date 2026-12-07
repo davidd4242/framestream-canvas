@@ -133,9 +133,20 @@ RELIGHT_PREAMBLE_V1 = (
     "配饰、姿势、构图、取景与画幅、线稿、画风与上色方式、角色轮廓。"
     "不要增加或删除任何物体，不要添加文字、水印或边框，不要改变背景里的内容。"
 )
+RELIGHT_PREAMBLE_V2 = RELIGHT_PREAMBLE_V1 + (
+    "\n必须整体重做光照。不要只在原有阴影上轻微加减明暗。"
+    "原图光影方向与目标光向不一致时，抹去原有光影，按目标光向重新绘制。"
+    "按目标光向与角色形体确定投影落点，例如头发在脸和颈上的投影、衣褶与身体之间的遮挡投影。\n"
+    "以任务末尾文字描述中的「光质」为准。硬光下，将亮部、半调、暗部画成分层的色块，"
+    "明暗交界线（terminator）要清晰锐利，投影与暗部边缘要硬而干净。"
+    "保持原画风，呈现动漫赛璐璐或厚涂的硬阴影质感，禁止用平滑渐变模糊明暗交界。"
+    "中等光质只允许投影边缘略柔。只有柔光才允许用渐变表现明暗过渡。"
+)
 RELIGHT_LIGHTING_GUIDE = (
     "附件 2 是光照参考：中性灰石膏头像与灰球在目标光照下的样子，只用来说明光从哪里来、多硬、多亮、什么颜色。"
-    "不要把石膏头、灰球或深色背景画进结果。"
+    "照着附件 2 复现明暗交界线（terminator）的位置、形状与锐利程度，并将光影对应到附件 1 的角色形体。"
+    "若参考图与文字描述的光质不同，边缘的软硬以文字光质为准。"
+    "不要照抄参考物的形体，不要把石膏头、灰球或深色背景画进结果。"
 )
 DOCX_NAMESPACES = (
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
@@ -2697,7 +2708,7 @@ def relight_image(data, directory):
             raise MediaError(400, f"{label}的 PNG 数据无法解码。")
 
     guide = RELIGHT_LIGHTING_GUIDE if len(references) == 2 else ""
-    model_prompt = RELIGHT_PREAMBLE_V1.format(lighting=guide) + "\n\n" + prompt
+    model_prompt = RELIGHT_PREAMBLE_V2.format(lighting=guide) + "\n\n" + prompt
     generated = request_model_image(directory, model_prompt, width, height,
                                     [str(path) for path, _ in references], background="opaque")
     target = format_relight_image(ffmpeg, generated, width, height)

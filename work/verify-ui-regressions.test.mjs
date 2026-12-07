@@ -1889,7 +1889,7 @@ const openUpdatePage = async (name, mode, size = [1440, 900]) => {
 test('V1 静默：无新版 / 不可用 / 未启用 / 404 都不出现按钮、不弹 toast、控制台无异常', { skip, timeout: 60_000 }, async () => {
   for (const mode of ['latest', 'unavailable', 'disabled', 'none']) {
     await openUpdatePage(`v1-${mode}`, mode);
-    await cdp.until(`document.querySelector('meta[name="app-version"]').content==='0.1.0'`, 'version meta');
+    await cdp.until(`document.querySelector('meta[name="app-version"]').content===${JSON.stringify(readFileSync(resolve(work,'..','outputs','VERSION'),'utf8').trim())}`, 'version meta');
     if (mode !== 'none') await cdp.until(`true`, 'noop').then(() => sleep(3600));
     else await sleep(3600);
     assert.ok(mock.update.checks.length >= (mode === 'none' ? 0 : 1), `${mode} 已检查`);

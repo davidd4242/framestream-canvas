@@ -103,7 +103,8 @@ const effectiveTemperature = (l) => l.temperature ?? (l.type === 'sun' ? sunTemp
 const pick = (v, rows) => row(v, rows)[1];
 const intensityWord = (i) => pick(Math.round(i * 100), [[-Infinity, '微弱'], [40, '柔和'], [80, '正常'], [120, '强烈'], [160, '非常强烈、高对比']]);
 const colorWord = (k) => pick(k, [[-Infinity, '橙红烛光'], [2600, '暖橙黄'], [3500, '暖黄'], [4500, '中性偏暖'], [5500, '中性白'], [6500, '冷白'], [8000, '冷蓝']]);
-const softnessWord = (s) => pick(s, [[-Infinity, '硬光，投影边缘清晰'], [0.2, '中等，投影边缘略柔'], [0.6, '柔光，几乎没有清晰投影']]);
+const HARD = 0.2;
+const softnessWord = (s) => pick(s, [[-Infinity, '硬光，明暗交界与投影边缘清晰锐利'], [HARD, '中等，投影边缘略柔'], [0.6, '柔光，几乎没有清晰投影']]);
 const levelWord = (v) => (v <= 0 ? '无' : v <= 0.25 ? '较弱' : v <= 0.6 ? '中等' : '较强');
 const sourceWord = (l) => ({ moon: '月光', lamp: '人造灯光' })[l.type] || (l.elevation > 30 ? '直射阳光' : '低角度阳光');
 const ambientWord = (l) => ({ moon: '深蓝', lamp: '中性灰' })[l.type] || (l.elevation >= 15 ? '天空蓝' : '暮色橙紫');
@@ -129,6 +130,19 @@ function bodyText(r) {
     : /back/.test(rel + az) ? '从头到脚沿外轮廓形成亮边，身体正面在阴影里。' : az === 'front' ? '从头到脚正面受光，阴影落在手臂内侧与两腿之间。'
     : /^(left|right)$/.test(rel) ? side + '的手臂、躯干与腿外侧受光，另一侧转入阴影。' : side + '的身体与四肢较亮，明暗交界沿身体一直延伸到脚。';
 }
+// 硬光（softness < 0.2）多一行画法要求，并写出明暗交界的大致方位：主光方向投到画面上（X 右、Y 上），
+// 交界线与之垂直；按 45° 分 8 区，用与主光行相同的「画面左 / 右 / 上 / 下」措辞。光越正对观者，交界越靠背光一侧轮廓。
+const SIDE8 = ['画面右侧', '画面右上方', '上方', '画面左上方', '画面左侧', '画面左下方', '下方', '画面右下方'];
+const LINE4 = ['大致竖直', '从画面左上斜向右下', '大致水平', '从画面右上斜向左下'];
+function terminatorText(l) {
+  const d = toXYZ(l.azimuth, l.elevation), flat = Math.hypot(d.x, d.y);
+  const sector = ((Math.round(Math.atan2(d.y, d.x) / (45 * RAD)) % 8) + 8) % 8, lit = SIDE8[sector], dark = SIDE8[(sector + 4) % 8];
+  if (flat < 0.3) return d.z > 0 ? '光几乎正对角色，暗部只剩轮廓边缘一圈窄而硬的暗边，与亮部界线分明。' : '光几乎在角色正后方，角色主体都在暗部，只有轮廓边缘一圈窄而硬的亮边。';
+  if (d.z < -0.35) return `角色主体在暗部，只有${lit}一侧的轮廓边缘留一条窄而硬的亮边，亮边与暗部界线分明。`;
+  const where = d.z > 0.6 ? `贴近${dark}的轮廓` : d.z > 0.2 ? `偏向${dark}` : '大致穿过脸部与身体中部';
+  return `明暗交界线${LINE4[sector % 4]}、${where}，亮部在${lit}，暗部在${dark}。`;
+}
+const hardText = (l) => `明暗交界线清晰锐利，亮部、半调、暗部分层成边界分明的色块，投影边缘硬而干净；不要画成平滑的明暗渐变或柔和过渡。${terminatorText(l)}`;
 const moodText = (l) => ({ moon: '夜晚，冷色调，角色仍清晰可辨，整体曝光不低于原图的约 60%。', lamp: '室内人工光。' })[l.type]
   || `${period(sunTimeFromElevation(l.elevation, sunHalf(l.time)))}的户外日光。`;
 const deg = (v) => String(Math.round(v) || 0);
@@ -139,6 +153,7 @@ function describe(relight) {
   return ['目标光照：',
     `- 主光：${sourceWord(l)}，从${place(l.azimuth, l.elevation)}照射（相对角色：${characterZone(l.azimuth, r.proxy.facing).character}），方位约 ${deg(l.azimuth)}°、仰角约 ${deg(l.elevation)}°。`,
     `- 光质：${softnessWord(l.softness)}；强度${intensityWord(l.intensity)}；色温约 ${kText(l)}K（${colorWord(k)}）。`,
+    ...(l.softness < HARD ? [`- 硬光画法：${hardText(l)}`] : []),
     `- 补光：${levelWord(r.fill)}；环境光：${levelWord(r.ambient)}${r.ambient > 0 ? `（${ambientWord(l)}）` : ''}；轮廓光：${levelWord(r.rim)}。`,
     `- 预期效果：${effectText(r)}`, ...(r.proxy.build === 'full' ? [`- 全身立绘：${bodyText(r)}`] : []), `- 整体氛围：${moodText(l)}`, ...(note ? [`补充说明：${note}`] : [])].join('\n');
 }
@@ -166,7 +181,7 @@ function lightingModel(relight) {
 const api = Object.freeze({
   wrap, clamp, smoothstep, toXYZ, fromXYZ, azimuthZone, elevationZone, characterZone, place, kelvinRGB, kelvinHex, hexLinear, toHex, luminance,
   sunElevation, sunTimeFromElevation, sunHalf, sunTemperature, sunIntensity, moonBrightness, SOFTNESS_DEFAULTS: SOFT, FACINGS, PRESETS, PRESET_KEYS,
-  withDefaults, applyPreset, setFacing, effectiveTemperature, intensityWord, colorWord, softnessWord, levelWord, bodyText, describe, summary, caption, lightingModel,
+  withDefaults, applyPreset, setFacing, effectiveTemperature, intensityWord, colorWord, softnessWord, levelWord, bodyText, terminatorText, describe, summary, caption, lightingModel,
 });
 if (typeof module === 'object' && module?.exports) module.exports = api;
 globalThis.CanvasRelightMath = api;

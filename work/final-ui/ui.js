@@ -5854,7 +5854,8 @@
           const out = await R.relightImage({
             source:{dataUrl:job.source.dataUrl,width:job.output.width,height:job.output.height},
             lighting:job.lighting || null,prompt:job.prompt,processing:{denoise:false},
-            output:{keepAlpha:job.relight?.output?.keepAlpha!==false,compose:job.relight?.output?.compose==='raw' ? 'raw' : 'transfer',strength},
+            // softness：硬光时光影迁移保留模型画出的硬明暗交界（不再被低通磨成渐变）。
+            output:{keepAlpha:job.relight?.output?.keepAlpha!==false,compose:job.relight?.output?.compose==='raw' ? 'raw' : 'transfer',strength,softness:job.relight?.light?.softness},
           },{signal:controller.signal});
           if (controller.signal.aborted) break;
           if (lookup(result.id)!==result) continue;
@@ -5919,7 +5920,7 @@
     relightRecomposing.add(node.id);
     try {
       const out = await R.recomposeRelight({source:node.job.source.dataUrl,model:node.rawDataUrl,
-        output:{compose:next,keepAlpha:node.job.relight?.output?.keepAlpha!==false,strength:relightStrength.get(card?.id) ?? 1}});
+        output:{compose:next,keepAlpha:node.job.relight?.output?.keepAlpha!==false,strength:relightStrength.get(card?.id) ?? 1,softness:node.job.relight?.light?.softness}});
       if (lookup(node.id)!==node) return;
       checkpoint();
       node.dataUrl = out.dataUrl;

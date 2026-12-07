@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="app-version" content="0.1.0">
+<meta name="app-version" content="1.1.0">
 <title>帧流 · 无限画布</title>
 <style>:root {
   color-scheme: dark;
@@ -2551,7 +2551,8 @@ const effectiveTemperature = (l) => l.temperature ?? (l.type === 'sun' ? sunTemp
 const pick = (v, rows) => row(v, rows)[1];
 const intensityWord = (i) => pick(Math.round(i * 100), [[-Infinity, '微弱'], [40, '柔和'], [80, '正常'], [120, '强烈'], [160, '非常强烈、高对比']]);
 const colorWord = (k) => pick(k, [[-Infinity, '橙红烛光'], [2600, '暖橙黄'], [3500, '暖黄'], [4500, '中性偏暖'], [5500, '中性白'], [6500, '冷白'], [8000, '冷蓝']]);
-const softnessWord = (s) => pick(s, [[-Infinity, '硬光，投影边缘清晰'], [0.2, '中等，投影边缘略柔'], [0.6, '柔光，几乎没有清晰投影']]);
+const HARD = 0.2;
+const softnessWord = (s) => pick(s, [[-Infinity, '硬光，明暗交界与投影边缘清晰锐利'], [HARD, '中等，投影边缘略柔'], [0.6, '柔光，几乎没有清晰投影']]);
 const levelWord = (v) => (v <= 0 ? '无' : v <= 0.25 ? '较弱' : v <= 0.6 ? '中等' : '较强');
 const sourceWord = (l) => ({ moon: '月光', lamp: '人造灯光' })[l.type] || (l.elevation > 30 ? '直射阳光' : '低角度阳光');
 const ambientWord = (l) => ({ moon: '深蓝', lamp: '中性灰' })[l.type] || (l.elevation >= 15 ? '天空蓝' : '暮色橙紫');
@@ -2577,6 +2578,19 @@ function bodyText(r) {
     : /back/.test(rel + az) ? '从头到脚沿外轮廓形成亮边，身体正面在阴影里。' : az === 'front' ? '从头到脚正面受光，阴影落在手臂内侧与两腿之间。'
     : /^(left|right)$/.test(rel) ? side + '的手臂、躯干与腿外侧受光，另一侧转入阴影。' : side + '的身体与四肢较亮，明暗交界沿身体一直延伸到脚。';
 }
+// 硬光（softness < 0.2）多一行画法要求，并写出明暗交界的大致方位：主光方向投到画面上（X 右、Y 上），
+// 交界线与之垂直；按 45° 分 8 区，用与主光行相同的「画面左 / 右 / 上 / 下」措辞。光越正对观者，交界越靠背光一侧轮廓。
+const SIDE8 = ['画面右侧', '画面右上方', '上方', '画面左上方', '画面左侧', '画面左下方', '下方', '画面右下方'];
+const LINE4 = ['大致竖直', '从画面左上斜向右下', '大致水平', '从画面右上斜向左下'];
+function terminatorText(l) {
+  const d = toXYZ(l.azimuth, l.elevation), flat = Math.hypot(d.x, d.y);
+  const sector = ((Math.round(Math.atan2(d.y, d.x) / (45 * RAD)) % 8) + 8) % 8, lit = SIDE8[sector], dark = SIDE8[(sector + 4) % 8];
+  if (flat < 0.3) return d.z > 0 ? '光几乎正对角色，暗部只剩轮廓边缘一圈窄而硬的暗边，与亮部界线分明。' : '光几乎在角色正后方，角色主体都在暗部，只有轮廓边缘一圈窄而硬的亮边。';
+  if (d.z < -0.35) return `角色主体在暗部，只有${lit}一侧的轮廓边缘留一条窄而硬的亮边，亮边与暗部界线分明。`;
+  const where = d.z > 0.6 ? `贴近${dark}的轮廓` : d.z > 0.2 ? `偏向${dark}` : '大致穿过脸部与身体中部';
+  return `明暗交界线${LINE4[sector % 4]}、${where}，亮部在${lit}，暗部在${dark}。`;
+}
+const hardText = (l) => `明暗交界线清晰锐利，亮部、半调、暗部分层成边界分明的色块，投影边缘硬而干净；不要画成平滑的明暗渐变或柔和过渡。${terminatorText(l)}`;
 const moodText = (l) => ({ moon: '夜晚，冷色调，角色仍清晰可辨，整体曝光不低于原图的约 60%。', lamp: '室内人工光。' })[l.type]
   || `${period(sunTimeFromElevation(l.elevation, sunHalf(l.time)))}的户外日光。`;
 const deg = (v) => String(Math.round(v) || 0);
@@ -2587,6 +2601,7 @@ function describe(relight) {
   return ['目标光照：',
     `- 主光：${sourceWord(l)}，从${place(l.azimuth, l.elevation)}照射（相对角色：${characterZone(l.azimuth, r.proxy.facing).character}），方位约 ${deg(l.azimuth)}°、仰角约 ${deg(l.elevation)}°。`,
     `- 光质：${softnessWord(l.softness)}；强度${intensityWord(l.intensity)}；色温约 ${kText(l)}K（${colorWord(k)}）。`,
+    ...(l.softness < HARD ? [`- 硬光画法：${hardText(l)}`] : []),
     `- 补光：${levelWord(r.fill)}；环境光：${levelWord(r.ambient)}${r.ambient > 0 ? `（${ambientWord(l)}）` : ''}；轮廓光：${levelWord(r.rim)}。`,
     `- 预期效果：${effectText(r)}`, ...(r.proxy.build === 'full' ? [`- 全身立绘：${bodyText(r)}`] : []), `- 整体氛围：${moodText(l)}`, ...(note ? [`补充说明：${note}`] : [])].join('\n');
 }
@@ -2614,7 +2629,7 @@ function lightingModel(relight) {
 const api = Object.freeze({
   wrap, clamp, smoothstep, toXYZ, fromXYZ, azimuthZone, elevationZone, characterZone, place, kelvinRGB, kelvinHex, hexLinear, toHex, luminance,
   sunElevation, sunTimeFromElevation, sunHalf, sunTemperature, sunIntensity, moonBrightness, SOFTNESS_DEFAULTS: SOFT, FACINGS, PRESETS, PRESET_KEYS,
-  withDefaults, applyPreset, setFacing, effectiveTemperature, intensityWord, colorWord, softnessWord, levelWord, bodyText, describe, summary, caption, lightingModel,
+  withDefaults, applyPreset, setFacing, effectiveTemperature, intensityWord, colorWord, softnessWord, levelWord, bodyText, terminatorText, describe, summary, caption, lightingModel,
 });
 if (typeof module === 'object' && module?.exports) module.exports = api;
 globalThis.CanvasRelightMath = api;
@@ -6419,6 +6434,8 @@ globalThis.CanvasRelightRender = Object.freeze({
     version: 1, maxEdge: 2048, maxAspect: 3, matte: 128, promptLimit: 12_000, timeoutMs: 425_000,
     analysisEdge: 256, refineEdge: 512, search: 0.03, driftOk: 0.25, driftLimit: 0.4, minShift: 0.5,
     blur: 0.015, ratioMin: 0.15, ratioMax: 4, darkLow: 0.01, darkHigh: 0.05, alphaFloor: 0.1,
+    // Edge-preserving transfer for hard light (light.softness < hardSoft → full, ≥ softSoft → the plain low-pass).
+    hardSoft: 0.2, softSoft: 0.6, edgeRange: 0.12, edgeDespeckle: 0.008, edgeEps: 0.01,
   });
   const relightStatusMessages = Object.freeze({
     400: '打光参数无效，请检查源图与光照设置后重试。',
@@ -6781,10 +6798,84 @@ globalThis.CanvasRelightRender = Object.freeze({
     return { image: { width, height, data: out }, matte: global.map((value) => Math.round(value)) };
   }
 
+  // How strongly the light transfer keeps hard terminators: 1 for hard light (softness < 0.2), easing to 0 at
+  // softness 0.6; 0 (the plain low-pass of §3.6) for soft light or when the softness is not known.
+  function relightEdgeAmount(softness) {
+    if (typeof softness !== 'number' || !Number.isFinite(softness)) return 0;
+    return 1 - relightSmooth(relightLimits.hardSoft, relightLimits.softSoft, clamp(softness, 0, 1));
+  }
+
+  // Guide for the hard-light transfer, on the transfer grid: log of the luminance light ratio M/S per cell, then
+  // a median over (2·despeckle + 1)² cells. The median keeps the plateaus and the terminator between them but
+  // drops anything thinner than half the window: line art the model lost, moved or redrew, and the ratio flicker
+  // along strong source edges that a sub-pixel misalignment leaves. Cells with no opaque pixel are NaN.
+  function relightEdgeGuide(planes, gw, gh, despeckle) {
+    const [sr, sg, sb, mr, mg, mb, weight] = planes, n = gw * gh, eps = relightLimits.edgeEps, raw = new Float32Array(n);
+    for (let c = 0; c < n; c += 1) {
+      const w = weight[c];
+      if (!(w > 1e-6)) { raw[c] = NaN; continue; }
+      const s = (0.2126 * sr[c] + 0.7152 * sg[c] + 0.0722 * sb[c]) / w, m = (0.2126 * mr[c] + 0.7152 * mg[c] + 0.0722 * mb[c]) / w;
+      raw[c] = Math.log((m + eps) / (s + eps));
+    }
+    const guide = new Float32Array(n), window = new Float32Array((2 * despeckle + 1) ** 2);
+    for (let y = 0; y < gh; y += 1) {
+      const top = Math.max(0, y - despeckle), bottom = Math.min(gh - 1, y + despeckle);
+      for (let x = 0; x < gw; x += 1) {
+        const c = y * gw + x;
+        if (raw[c] !== raw[c]) { guide[c] = NaN; continue; }
+        const left = Math.max(0, x - despeckle), right = Math.min(gw - 1, x + despeckle);
+        let count = 0;
+        for (let yy = top; yy <= bottom; yy += 1) for (let k = yy * gw + left, end = yy * gw + right; k <= end; k += 1) {
+          const value = raw[k];
+          if (value !== value) continue;
+          let i = count++;
+          while (i > 0 && window[i - 1] > value) { window[i] = window[i - 1]; i -= 1; }
+          window[i] = value;
+        }
+        guide[c] = count & 1 ? window[count >> 1] : 0.5 * (window[(count >> 1) - 1] + window[count >> 1]);
+      }
+    }
+    return guide;
+  }
+
+  // Separable cross-bilateral low-pass of the transfer planes: Gaussian in space with the variance of boxBlur3 at
+  // `radius` (so inside a light plateau it matches the plain transfer), times a range weight on the guide that
+  // keeps the far side of a light-ratio jump out (a share 1 − amount of it still leaks in for medium softness).
+  function relightEdgeBlur(planes, guide, gw, gh, radius, amount, range) {
+    const sigma = Math.sqrt(radius * (radius + 1)), reach = Math.max(1, Math.ceil(2.5 * sigma));
+    const spatial = Float32Array.from({ length: reach + 1 }, (_, j) => Math.exp(-j * j / (2 * sigma * sigma)));
+    const steps = 1024, top = 16, scale = steps / (top * range * range);
+    const rangeWeight = Float32Array.from({ length: steps + 1 }, (_, i) => 1 - amount + amount * Math.exp(-0.5 * i * top / steps));
+    const n = gw * gh;
+    // The seven planes (S rgb, M rgb, weight) are unrolled: this loop is the whole cost of the hard-light path.
+    const pass = ([i0, i1, i2, i3, i4, i5, i6], horizontal) => {
+      const output = Array.from({ length: 7 }, () => new Float32Array(n)), [o0, o1, o2, o3, o4, o5, o6] = output;
+      const lines = horizontal ? gh : gw, length = horizontal ? gw : gh, stride = horizontal ? 1 : gw;
+      for (let line = 0; line < lines; line += 1) {
+        const base = horizontal ? line * gw : line;
+        for (let i = 0; i < length; i += 1) {
+          const c = base + i * stride, g = guide[c];
+          let a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0;
+          for (let j = Math.max(0, i - reach), end = Math.min(length - 1, i + reach); j <= end; j += 1) {
+            const k = base + j * stride, d = g - guide[k];
+            // NaN (no opaque pixel on either side): plain spatial weight; the empty cell's sums are zero anyway.
+            const w = spatial[i > j ? i - j : j - i] * (d === d ? rangeWeight[Math.min(steps, (d * d * scale) | 0)] : 1);
+            a0 += w * i0[k]; a1 += w * i1[k]; a2 += w * i2[k]; a3 += w * i3[k]; a4 += w * i4[k]; a5 += w * i5[k]; a6 += w * i6[k];
+          }
+          o0[c] = a0; o1[c] = a1; o2[c] = a2; o3[c] = a3; o4[c] = a4; o5[c] = a5; o6[c] = a6;
+        }
+      }
+      return output;
+    };
+    return pass(pass(planes, true), false);
+  }
+
   // §3.6 step 3: final = S × blur(M)/blur(S) per channel in linear light, ratio clamped to [0.15, 4];
   // where the source is very dark at low frequency the ratio is unstable and the model colour fades in.
   // A model that already carries alpha is taken as straight colour (e.g. the stored aligned model image).
-  function transferLighting(source, model, { strength = 1, keepAlpha = true, matte = relightLimits.matte, radius } = {}) {
+  // `softness` is relight.light.softness: for hard light the low-pass becomes edge-preserving (relightEdgeBlur),
+  // so the model's terminator stays sharp instead of being smeared over ±1.5 % of the short edge.
+  function transferLighting(source, model, { strength = 1, keepAlpha = true, matte = relightLimits.matte, radius, softness } = {}) {
     relightPixels(source, '源图');
     relightPixels(model, '打光结果');
     if (model.width !== source.width || model.height !== source.height) throw new Error('打光结果与源图尺寸不同。');
@@ -6808,7 +6899,11 @@ globalThis.CanvasRelightRender = Object.freeze({
         weight[c] += a;
       }
     }
-    const [bsr, bsg, bsb, bmr, bmg, bmb, bw] = planes.map((plane) => boxBlur3(plane, gw, grid.height, grid.radius));
+    const edge = relightEdgeAmount(softness);
+    const despeckle = clamp(Math.round(limits.edgeDespeckle * Math.min(width, height) / grid.factor), 1, 3);
+    const [bsr, bsg, bsb, bmr, bmg, bmb, bw] = edge > 0
+      ? relightEdgeBlur(planes, relightEdgeGuide(planes, gw, grid.height, despeckle), gw, grid.height, grid.radius, edge, limits.edgeRange)
+      : planes.map((plane) => boxBlur3(plane, gw, grid.height, grid.radius));
     const ratios = [new Float32Array(cells), new Float32Array(cells), new Float32Array(cells)], dark = new Float32Array(cells);
     const eps = 1e-4, fade = Math.min(1, power);
     const stats = { mean: [0, 0, 0], min: Infinity, max: 0, weight: 0, dark: 0 };
@@ -6853,6 +6948,7 @@ globalThis.CanvasRelightRender = Object.freeze({
       image: { width, height, data: out },
       stats: {
         radius: blurRadius, gridFactor: grid.factor, strength: power, alpha: useAlpha,
+        edge, ...(edge > 0 ? { despeckle } : {}),
         ratio: { mean: stats.mean.map((value) => value / total), min: stats.weight ? stats.min : 1, max: stats.weight ? stats.max : 1 },
         darkFraction: stats.dark / total,
       },
@@ -6860,7 +6956,7 @@ globalThis.CanvasRelightRender = Object.freeze({
   }
 
   // Post-processing in steps so the async caller can yield (and notice cancellation) between them.
-  function* relightStages(source, model, prep, { compose = 'transfer', keepAlpha = true, strength = 1 } = {}) {
+  function* relightStages(source, model, prep, { compose = 'transfer', keepAlpha = true, strength = 1, softness } = {}) {
     relightPixels(source, '源图');
     relightPixels(model, '打光结果');
     relightPrep(prep);
@@ -6891,7 +6987,7 @@ globalThis.CanvasRelightRender = Object.freeze({
     }
     let image = raw, transfer = null;
     if (compose !== 'raw') {
-      const result = transferLighting(source, raw, { strength, keepAlpha, matte });
+      const result = transferLighting(source, raw, { strength, keepAlpha, matte, softness });
       image = result.image;
       transfer = result.stats;
       lap('transfer');
@@ -6908,6 +7004,8 @@ globalThis.CanvasRelightRender = Object.freeze({
     step.value.stats.timings.total = relightNow() - started;
     return step.value;
   }
+
+  const relightSoftness = (value) => (Number.isFinite(value) ? clamp(value, 0, 1) : undefined);
 
   // Race any pending work against cancellation, so a stalled decode cannot keep the request alive.
   function relightRace(work, signal) {
@@ -6977,7 +7075,8 @@ globalThis.CanvasRelightRender = Object.freeze({
 
   // §3.4: one POST /relight (one model call), then local post-processing. No retries.
   // request = { source: { dataUrl, width?, height? }, lighting: { dataUrl } | null, prompt,
-  //             processing?: { denoise }, output?: { keepAlpha = true, compose = 'transfer' | 'raw', strength = 1 } }
+  //             processing?: { denoise }, output?: { keepAlpha = true, compose = 'transfer' | 'raw', strength = 1,
+  //             softness?: 0–1 (relight.light.softness; hard light keeps the terminator sharp in the transfer) } }
   async function relightImage(request, { signal, timeoutMs = relightLimits.timeoutMs } = {}) {
     const started = relightNow();
     if (signal?.aborted) throw relightAbortError();
@@ -6993,6 +7092,7 @@ globalThis.CanvasRelightRender = Object.freeze({
     const compose = output?.compose === 'raw' ? 'raw' : 'transfer';
     const keepAlpha = output?.keepAlpha !== false;
     const strength = Number.isFinite(output?.strength) ? clamp(output.strength, 0, 2) : 1;
+    const softness = relightSoftness(output?.softness);
     const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : relightLimits.timeoutMs;
     const url = localCanvasUrl('/relight', '重新打光');
     const timings = {};
@@ -7016,7 +7116,7 @@ globalThis.CanvasRelightRender = Object.freeze({
       const pixels = await relightRace(imagePixels(returned.dataUrl, { signal }), signal);
       const model = { width: pixels.width, height: pixels.height, data: pixels.pixels };
       lap('decodeModel');
-      const stages = relightStages(original, model, prep, { compose, keepAlpha, strength });
+      const stages = relightStages(original, model, prep, { compose, keepAlpha, strength, softness });
       let step;
       while (!(step = stages.next()).done) await relightYield(signal);
       const post = step.value;
@@ -7051,10 +7151,11 @@ globalThis.CanvasRelightRender = Object.freeze({
       const compose = output?.compose === 'raw' ? 'raw' : 'transfer';
       const keepAlpha = output?.keepAlpha !== false;
       const strength = Number.isFinite(output?.strength) ? clamp(output.strength, 0, 2) : 1;
+      const softness = relightSoftness(output?.softness);
       const applyAlpha = keepAlpha && relightHasAlpha(original);
       const image = compose === 'raw'
         ? (applyAlpha && !relightHasAlpha(aligned) ? restoreRelightAlpha(aligned, original).image : aligned)
-        : transferLighting(original, aligned, { strength, keepAlpha }).image;
+        : transferLighting(original, aligned, { strength, keepAlpha, softness }).image;
       return { dataUrl: await relightRace(pixelPng(image.width, image.height, image.data), signal), mode: compose,
         transparency: applyAlpha ? 'source' : null };
     } catch (error) {
@@ -14592,7 +14693,8 @@ globalThis.CanvasRelightRender = Object.freeze({
           const out = await R.relightImage({
             source:{dataUrl:job.source.dataUrl,width:job.output.width,height:job.output.height},
             lighting:job.lighting || null,prompt:job.prompt,processing:{denoise:false},
-            output:{keepAlpha:job.relight?.output?.keepAlpha!==false,compose:job.relight?.output?.compose==='raw' ? 'raw' : 'transfer',strength},
+            // softness：硬光时光影迁移保留模型画出的硬明暗交界（不再被低通磨成渐变）。
+            output:{keepAlpha:job.relight?.output?.keepAlpha!==false,compose:job.relight?.output?.compose==='raw' ? 'raw' : 'transfer',strength,softness:job.relight?.light?.softness},
           },{signal:controller.signal});
           if (controller.signal.aborted) break;
           if (lookup(result.id)!==result) continue;
@@ -14657,7 +14759,7 @@ globalThis.CanvasRelightRender = Object.freeze({
     relightRecomposing.add(node.id);
     try {
       const out = await R.recomposeRelight({source:node.job.source.dataUrl,model:node.rawDataUrl,
-        output:{compose:next,keepAlpha:node.job.relight?.output?.keepAlpha!==false,strength:relightStrength.get(card?.id) ?? 1}});
+        output:{compose:next,keepAlpha:node.job.relight?.output?.keepAlpha!==false,strength:relightStrength.get(card?.id) ?? 1,softness:node.job.relight?.light?.softness}});
       if (lookup(node.id)!==node) return;
       checkpoint();
       node.dataUrl = out.dataUrl;
