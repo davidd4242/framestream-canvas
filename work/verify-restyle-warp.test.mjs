@@ -122,5 +122,8 @@ test('画风分级转成程度描述，本图没有的进禁止项', () => {
   assert.ok(!text.includes('明显变化') && !text.includes('2/5'));
   assert.equal(text.split('纯黑粗描边').length, 2, '去重');
   assert.ok(W.buildPrompt({ notes: '', detail: 'x', force: 'light' }).includes('轻度靠拢'));
+  const vector = W.buildPrompt({ notes: '', detail: 'balanced', transparent: true, vector: true });
+  assert.ok(vector.includes('透明背景') && vector.includes('矢量：'));
+  assert.ok(!W.buildPrompt({ notes: '', detail: 'balanced' }).includes('矢量：'));
   assert.ok(!W.buildPrompt({ notes: '线稿：粗黑线。线宽 4/5', detail: 'x' }).includes('不要出现'));
 });

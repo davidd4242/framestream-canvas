@@ -832,12 +832,15 @@ def generation_input(data, directory):
     background = output.get("background")
     if "format" in output and output_format not in ("svg", "png"):
         raise MediaError(400, "输出格式请选择 SVG 或 PNG。")
-    if output_format != "svg" and "background" in output and background not in ("transparent", "opaque"):
-        raise MediaError(400, "PNG 背景请选择透明或不透明。")
     if output_format == "svg":
-        background = None
-    elif background:
-        output_format = "png"
+        background = output.get("background", "opaque")
+        if background not in ("transparent", "opaque"):
+            raise MediaError(400, "SVG 背景请选择透明或不透明。")
+    else:
+        if "background" in output and background not in ("transparent", "opaque"):
+            raise MediaError(400, "PNG 背景请选择透明或不透明。")
+        if background:
+            output_format = "png"
     references = data.get("references", [])
     if not isinstance(references, list):
         raise MediaError(400, "参考图数据无效，请检查图片连线。")
@@ -854,8 +857,9 @@ def generation_input(data, directory):
     if reference_lines:
         prompt = ("附件按以下顺序对应提示词中的 @引用，请按标明的用途使用各图。\n"
                   + "\n".join(reference_lines) + "\n\n" + prompt)
+    # Keep reference color correction for SVG. The matte key is only used for raster fallback.
     prompt = apply_reference_colors(data.get("processing"), prompt, references, reference_paths,
-                                    background == "transparent")
+                                    output_format != "svg" and background == "transparent")
     return prompt, width, height, reference_paths, output_format, background
 
 
@@ -1614,6 +1618,17 @@ Use simple numeric coordinates, standard transforms and number, px or percent le
 Do not include raster images, links, href, CSS, styles, external resources, animation, scripts,
 foreign objects, namespaces other than SVG, comments, or a doctype.
 Return only the SVG markup in the svg property of the response JSON."""
+SVG_BACKGROUND_INSTRUCTIONS = {
+    "transparent": (
+        "Use a transparent background. Draw only the subject and leave everything outside it transparent. "
+        "Do not draw any full-canvas rect or path, background color block, ground, sky, or gradient backdrop."
+    ),
+    "opaque": (
+        'The first drawing element must be an opaque background rect covering the entire viewBox, '
+        'with x="0", y="0", width="{width}", and height="{height}". '
+        'Choose its color from the prompt or reference images. If no color is specified, use pure white (#ffffff).'
+    ),
+}
 
 
 def svg_attribute_is_valid(name, value):
@@ -1642,7 +1657,66 @@ def svg_attribute_is_valid(name, value):
     )
 
 
-def validated_vector_image(svg, width, height):
+def svg_length(value, extent, default=0):
+    match = re.fullmatch(rf"({SVG_NUMBER})(%|px)?", value)
+    if not match:
+        return default
+    length = float(match[1])
+    return length * extent / 100 if match[2] == "%" else length
+
+
+def svg_fill_alpha(fill):
+    fill = fill.lower()
+    if fill in {"none", "transparent"}:
+        return 0
+    if fill.startswith("#") and len(fill) in {5, 9}:
+        digits = (len(fill) - 1) // 4
+        return int(fill[-digits:], 16) / (16 ** digits - 1)
+    if fill.startswith(("rgb(", "rgba(", "hsl(", "hsla(")):
+        components = fill[fill.index("(") + 1:-1]
+        if "/" in components:
+            return svg_length(components.rsplit("/", 1)[1].strip(), 1, default=1)
+        if components.count(",") == 3:
+            return svg_length(components.rsplit(",", 1)[1].strip(), 1, default=1)
+    return 1
+
+
+def svg_background_rect(root, width, height, scale, dx, dy, background):
+    metadata = {"defs", "title", "desc"}
+    parent = root
+    rect = next((child for child in root if child.tag not in metadata), None)
+    if rect is not None and rect.tag == "g":
+        parent = rect
+        rect = next((child for child in parent if child.tag not in metadata), None)
+    if rect is None or rect.tag != "rect":
+        return parent, None
+
+    layers = (root, rect) if parent is root else (root, parent, rect)
+    # Raw rect bounds cannot establish coverage under model-authored transforms or clips.
+    if any("transform" in layer.attrib or layer.get("clip-path", "none") != "none" for layer in layers):
+        return parent, None
+    x, y, rect_width, rect_height = (
+        svg_length(rect.get(name, "0"), extent)
+        for name, extent in (("x", width), ("y", height), ("width", width), ("height", height))
+    )
+    coverage = 0.98 if background == "transparent" else 1
+    if (x * scale + dx > 0 or y * scale + dy > 0
+            or (x + rect_width) * scale + dx < width * coverage
+            or (y + rect_height) * scale + dy < height * coverage):
+        return parent, None
+
+    fill, fill_opacity, opacity = "#000000", "1", 1
+    for layer in layers:
+        fill = layer.get("fill", fill)
+        fill_opacity = layer.get("fill-opacity", fill_opacity)
+        opacity *= min(1, max(0, svg_length(layer.get("opacity", "1"), 1, default=1)))
+    alpha = opacity * min(1, max(0, svg_length(fill_opacity, 1, default=1)))
+    alpha *= min(1, max(0, svg_fill_alpha(fill)))
+    visible = alpha > 0 if background == "transparent" else alpha >= 1
+    return parent, rect if visible else None
+
+
+def validated_vector_image(svg, width, height, background=None):
     from xml.etree import ElementTree
 
     if not isinstance(svg, str) or len(svg.encode("utf-8")) > SVG_MAX_BYTES:
@@ -1731,11 +1805,20 @@ def validated_vector_image(svg, width, height):
         if ids.get(target) not in allowed_targets:
             raise ValueError("Invalid SVG reference")
 
-    if source_viewbox != (0, 0, width, height):
-        x, y, source_width, source_height = source_viewbox
-        scale = min(width / source_width, height / source_height)
-        dx = (width - source_width * scale) / 2 - x * scale
-        dy = (height - source_height * scale) / 2 - y * scale
+    x, y, source_width, source_height = source_viewbox
+    scale = min(width / source_width, height / source_height)
+    dx = (width - source_width * scale) / 2 - x * scale
+    dy = (height - source_height * scale) / 2 - y * scale
+    rect = None
+    adjusted = False
+    needs_normalization = source_viewbox != (0, 0, width, height)
+    if background is not None:
+        parent, rect = svg_background_rect(root, width, height, scale, dx, dy, background)
+        if background == "transparent" and rect is not None:
+            parent.remove(rect)
+            adjusted = True
+
+    if needs_normalization:
         matrix = f"matrix({scale:.10g} 0 0 {scale:.10g} {dx:.10g} {dy:.10g})"
         group = ElementTree.Element("g", {"transform": matrix})
         for child in list(root):
@@ -1743,15 +1826,22 @@ def validated_vector_image(svg, width, height):
                 root.remove(child)
                 group.append(child)
         root.append(group)
+    if background == "opaque" and rect is None:
+        root.insert(0, ElementTree.Element("rect", {"x": "0", "y": "0", "width": str(width),
+                                                  "height": str(height), "fill": "#ffffff"}))
+        adjusted = True
     root.attrib.update({"xmlns": SVG_NAMESPACE, "width": str(width), "height": str(height),
                         "viewBox": f"0 0 {width} {height}"})
     result = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
     if len(result) > SVG_MAX_BYTES:
         raise ValueError("SVG exceeds output size limit")
+    if background is not None and (adjusted or needs_normalization):
+        # Node removal and insertion can affect references, drawable content, and complexity limits.
+        return validated_vector_image(result.decode("utf-8"), width, height)
     return result
 
 
-def request_vector_image(directory, prompt, width, height, reference_paths):
+def request_vector_image(directory, prompt, width, height, reference_paths, background):
     environment = optimizer_environment()
     executable = shutil.which("codex") or shutil.which("codex", path=environment["PATH"])
     if not executable:
@@ -1773,7 +1863,8 @@ def request_vector_image(directory, prompt, width, height, reference_paths):
     if reference_paths:
         command.extend(["--image", *map(str, reference_paths), "--"])
     command.append("-")
-    source = SVG_INSTRUCTIONS + "\n\n" + json.dumps(
+    background_instructions = SVG_BACKGROUND_INSTRUCTIONS[background].format(width=width, height=height)
+    source = SVG_INSTRUCTIONS + "\n\n" + background_instructions + "\n\n" + json.dumps(
         {"width": width, "height": height, "prompt": prompt}, ensure_ascii=False,
     )
     try:
@@ -1803,7 +1894,7 @@ def request_vector_image(directory, prompt, width, height, reference_paths):
         result = json.loads(raw)
         if not isinstance(result, dict) or set(result) != {"svg"}:
             raise ValueError("Unexpected SVG JSON")
-        svg = validated_vector_image(result["svg"], width, height)
+        svg = validated_vector_image(result["svg"], width, height, background)
     except (FileNotFoundError, ValueError, RecursionError):
         raise MediaError(502, "模型未返回有效的可编辑 SVG，请重试。") from None
     target = directory / "result.svg"
@@ -3732,8 +3823,10 @@ class Preview(BaseHTTPRequestHandler):
                     del data
                     transparency = None
                     if output_format == "svg":
-                        target = request_vector_image(directory, prompt, width, height, references)
+                        target = request_vector_image(directory, prompt, width, height, references, background)
                         content_type = "image/svg+xml"
+                        if background == "transparent":
+                            transparency = "native"
                     else:
                         target, content_type, transparency = generate_raster(
                             directory, prompt, width, height, references, output_format, background,

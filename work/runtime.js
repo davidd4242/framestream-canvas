@@ -672,8 +672,12 @@
     return { ...runtimeConfig };
   }
 
+  // 本机 SVG 由 Codex 手写，后端最多等 300 秒；前端多留 30 秒，避免前端先放弃而后端还在画。
+  const svgTimeoutMs = 330_000;
+
   async function execute(endpoint, job, { signal, timeoutMs = runtimeConfig.generationTimeoutMs } = {}) {
     abortIfRequested(signal);
+    if (job?.output?.format === 'svg' && Number.isFinite(timeoutMs) && timeoutMs > 0) timeoutMs = Math.max(timeoutMs, svgTimeoutMs);
     const controller = new AbortController();
     const forward = () => controller.abort(signal.reason);
     signal?.addEventListener('abort', forward, { once: true });
@@ -4005,12 +4009,15 @@
         ? await response.json().catch(() => null) : null;
       abortIfRequested(signal);
       const detail = typeof result?.error === 'string' ? result.error.trim() : '';
-      throw new Error(detail || `生成接口请求失败（HTTP ${response.status}）。`);
+      // 带上状态码：前端据此判断是否值得自动重试（只有 500/502 这类偶发失败会重试）。
+      throw Object.assign(new Error(detail || `生成接口请求失败（HTTP ${response.status}）。`), { status: response.status });
     }
     const kind = response.headers.get('Content-Type')?.split(';',1)[0].trim().toLowerCase();
     if (job.output?.format==='svg') {
       if (kind!=='image/svg+xml') throw new Error('生成接口没有返回 SVG 矢量文件。');
-      return readSvgResponse(response,job.output,signal);
+      const transparent = job.output.background==='transparent' && response.headers.get('X-Canvas-Transparency')==='native';
+      const vector = await readSvgResponse(response,job.output,signal);
+      return transparent ? {...vector,transparency:'native'} : vector;
     }
     const checkFormat = (image) => {
       if (job.output?.format==='png' && !image.dataUrl.startsWith('data:image/png;')) {

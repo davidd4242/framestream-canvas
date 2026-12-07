@@ -283,7 +283,14 @@ before(async () => {
         return;
       }
       if (mock.mode === 'fail') {
-        response.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: '模型额度不足：请稍后再试\n第二行细节' }));
+        response.writeHead(429, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: '模型额度不足：请稍后再试\n第二行细节' }));
+        return;
+      }
+      // 偶发失败：flaky 第一次 502、之后成功；broken 一直 502；reject 一直 422（参数问题，不该重试）。
+      if (mock.mode === 'broken' || mock.mode === 'reject' || (mock.mode === 'flaky' && !mock.flakyDone)) {
+        if (mock.mode === 'flaky') mock.flakyDone = true;
+        const status = mock.mode === 'reject' ? 422 : 502;
+        response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: status === 422 ? '图片模型未接受这次请求，请调整提示词或参考图后重试。' : '图片模型生成失败，请在 Magpie 检查图像模型状态后重试。' }));
         return;
       }
       if (mock.mode === 'hang') {
@@ -822,6 +829,66 @@ test('U6 a failed result shows a one-line error summary with the full text, retr
   await cdp.until("document.querySelector('.node.output [data-action=\"cancel-run\"]')", 'cancel while running');
   await cdp.eval("document.querySelector('.node.output [data-action=\"cancel-run\"]').click()");
   await sleep(100);
+  mock.mode = 'ok';
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('R1 模型偶发失败（502）自动重试 1 次；额度（429）、参数（422）不重试；重试最多 1 次；关闭开关后不重试', { skip, timeout: 60_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  const generate = "document.querySelector('#prompt-bar [data-action=\"generate\"]').click()";
+  const lastOutput = "[...document.querySelectorAll('.node.output')].at(-1)";
+  const run = async (mode, name) => {
+    mock.mode = mode;
+    mock.flakyDone = false;
+    await cdp.open(`${origin}/r1-${name}/${boardSeed}`);
+    await cdp.eval("sessionStorage.setItem('canvas-local-generation-confirmed','1')");
+    const before = mock.requests;
+    await cdp.eval(generate);
+    return before;
+  };
+  // 502 一次后成功：卡片先显示自动重试，再成功并标记「已自动重试」，共 2 次请求。
+  let before = await run('flaky', 'flaky');
+  await cdp.until(`${lastOutput}?.textContent.includes('自动重试')`, 'retrying label');
+  await cdp.until(`${lastOutput}?.querySelector('.node-foot span')?.textContent === '1 × 1 · 已自动重试'`, 'retried result');
+  assert.equal(mock.requests - before, 2);
+  // 一直 502：只重试 1 次，最后显示错误。
+  before = await run('broken', 'broken');
+  await cdp.until(`${lastOutput}?.querySelector('.node-error')`, 'error after retry');
+  await sleep(300);
+  assert.equal(mock.requests - before, 2);
+  // 429、422：不重试。
+  for (const mode of ['fail', 'reject']) {
+    before = await run(mode, mode);
+    await cdp.until(`${lastOutput}?.querySelector('.node-error')`, mode + ' error');
+    await sleep(3500);
+    assert.equal(mock.requests - before, 1, mode);
+  }
+  // 关闭开关：502 也不重试。
+  await cdp.eval("localStorage.setItem('canvas-auto-retry','0')");
+  before = await run('broken', 'off');
+  await cdp.until(`${lastOutput}?.querySelector('.node-error')`, 'error without retry');
+  await sleep(3500);
+  assert.equal(mock.requests - before, 1);
+  await cdp.eval("localStorage.removeItem('canvas-auto-retry')");
+  mock.mode = 'ok';
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('R2 自动重试等待中可以取消，取消后不再请求；确认框写明最多调用次数', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  mock.mode = 'broken';
+  await cdp.open(`${origin}/r2/${boardSeed}`);
+  await cdp.eval("sessionStorage.removeItem('canvas-local-generation-confirmed')");
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"generate\"]').click()");
+  await cdp.until("document.getElementById('dialog').open", 'confirmation');
+  assert.match(await cdp.eval("document.getElementById('dialog-content').textContent"), /失败时自动重试 1 次（仅模型偶发失败），最多 2 次调用/);
+  const before = mock.requests;
+  await cdp.eval("document.querySelector('#dialog [data-action=\"confirm-generate\"]').click()");
+  await cdp.until("[...document.querySelectorAll('.node.output')].at(-1)?.textContent.includes('自动重试')", 'retrying');
+  await cdp.eval("[...document.querySelectorAll('.node.output')].at(-1).querySelector('[data-action=\"cancel-run\"]').click()");
+  await sleep(3500);
+  assert.equal(mock.requests - before, 1, 'cancel stops the retry');
+  assert.match(await cdp.eval("[...document.querySelectorAll('.node.output')].at(-1).querySelector('.node-error')?.textContent || ''"), /已取消/);
   mock.mode = 'ok';
   assert.deepEqual(cdp.errors, []);
 });

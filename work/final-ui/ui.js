@@ -2,6 +2,9 @@
   'use strict';
   const G = CanvasGraph;
   const R = CanvasRuntime;
+  // 自动重试中 / 已自动重试的结果（只在本页会话里显示）。
+  const retryingIds = new Set();
+  const autoRetriedIds = new Set();
   const $ = (selector, scope = document) => scope.querySelector(selector);
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const icons = {
@@ -667,7 +670,8 @@
       return '<div class="node-media has-image" title="' + (hasVideo(node)?'双击预览视频':'双击查看大图') +
         '" data-preview="true" data-id="' + esc(node.id) + '"><img data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '" draggable="false"></div>';
     }
-    const status = node.type === 'reference' ? '导入参考素材' : ({running:'正在生成…',waiting:'等待载入结果图',error:'生成失败'})[node.status] || '载入结果图';
+    const status = node.type === 'reference' ? '导入参考素材' : node.status==='running' && retryingIds.has(node.id) ? '第 1 次失败，正在自动重试…' :
+      ({running:'正在生成…',waiting:'等待载入结果图',error:'生成失败'})[node.status] || '载入结果图';
     return '<button type="button" class="node-media is-empty" data-action="' + (node.status === 'running'?'ignore':'fill') + '" data-id="' + esc(node.id) + '">' + icon(node.status==='running'?'clock':'image') + '<span>' + esc(status) + '</span></button>';
   }
 
@@ -894,7 +898,8 @@
       content = restyleCardHtml(node);
     } else {
       const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
-      const meta = failure ? '失败：' + failure : node.status === 'running' ? '生成中' : shownSize(node.width,node.height);
+      const meta = failure ? '失败：' + failure : node.status === 'running' ? (retryingIds.has(node.id) ? '自动重试中' : '生成中') :
+        shownSize(node.width,node.height) + (autoRetriedIds.has(node.id) ? ' · 已自动重试' : '');
       const runLabel = resultRunLabel(node);
       let footBtn = '';
       if (runLabel) {
@@ -1660,6 +1665,7 @@
     showDialog('生成方式','<p>' + defaultMode + '</p>' +
       '<form id="endpoint-form" class="field"><span>自定义生图端点 URL（可选）</span><input type="url" id="endpoint" class="form-input" placeholder="http://127.0.0.1:8180/generate" value="' +
       esc(endpoint) + '"><button class="button generate-button" type="submit">保存设置</button></form>' +
+      '<label class="processing-toggle"><input type="checkbox" id="auto-retry"' + (autoRetryOn() ? ' checked' : '') + '><span>失败自动重试一次（仅模型偶发失败：生成失败或没返回有效图片；额度、参数、超时不重试。重试会多 1 次调用）</span></label>' +
       '<p>端点接受 JSON POST，返回图片、imageDataUrl 或 imageUrl。跨域端点需允许当前预览来源。</p>');
   }
 
@@ -1679,7 +1685,7 @@
   function openImage(node) {
     if (!canSeeImage(node)) return fileForNode(node);
     if (hasVideo(node)) return openVideoPreview(node);
-    const format = node.svgSource ? 'SVG' : transparencyTitles[node.transparency] || '';
+    const format = node.svgSource ? (node.transparency ? '透明 SVG' : 'SVG') : transparencyTitles[node.transparency] || '';
     const meta = format ? format + ' · ' : node.media?.kind === 'document' ? node.media.format + ' 合成图 · ' :
       (node.media?.kind === 'video' ? '已保存参考帧 · ' : '');
     const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':'下载图片',node.id) : '';
@@ -2190,6 +2196,13 @@
     $('#node-name').select();
   }
 
+  // 失败自动重试：只对模型偶发失败（HTTP 500/502：生成失败、没返回有效图片）重试 1 次；额度、参数、超时、取消都不重试。
+  // 开关存在本机（默认打开），在「生成方式与端点」里改。
+  const autoRetryKey = 'canvas-auto-retry';
+  const autoRetryDelayMs = 3000;
+  const autoRetryOn = () => { try { return localStorage.getItem(autoRetryKey)!=='0'; } catch { return true; } };
+  const retryableFailure = (error) => error?.name!=='AbortError' && (error?.status===500 || error?.status===502);
+
   // F11: the local generator calls a paid model, so the first generation in a tab session is confirmed.
   const generationConfirmKey = 'canvas-local-generation-confirmed';
   let generationConfirm = null;
@@ -2215,9 +2228,10 @@
         generationConfirm = resolve;
         return;
       }
+      const retry = autoRetryOn() ? '<p class="ep-hint">' + (count>1 ? '某张' : '') + '失败时自动重试 1 次（仅模型偶发失败），最多 ' + count*2 + ' 次调用。</p>' : '';
       const text = kind==='mask' ? '<p>将调用 <strong>1</strong> 次本机生图来识别蒙版，可能消耗积分。</p>' : kind==='layer' ? '<p>将依次请求 <strong>' + count + '</strong> 次，补画 ' + count + ' 个图层，每次单独计费。</p>' : count>1 ?
-        '<p>将依次请求 <strong>' + count + '</strong> 次，生成 ' + count + ' 张图片，每张单独计费。</p>' :
-        '<p>将调用本机生图模型，可能消耗积分。</p><label class="processing-toggle"><input type="checkbox" id="confirm-remember"><span>本次会话不再提示</span></label>';
+        '<p>将依次请求 <strong>' + count + '</strong> 次，生成 ' + count + ' 张图片，每张单独计费。</p>' + retry :
+        '<p>将调用本机生图模型，可能消耗积分。</p>' + retry + '<label class="processing-toggle"><input type="checkbox" id="confirm-remember"><span>本次会话不再提示</span></label>';
       showDialog(count>1 ? '确认批量生成' : '确认生成',text +
         '<div class="inline-actions"><button type="button" class="button generate-button" data-action="confirm-generate">' + icon('spark') + '继续生成</button>' +
         button(null,'close-dialog','取消') + '</div>');
@@ -2270,7 +2284,8 @@
     if (!job.references.length && !job.textReferences?.length && !Object.values(job.fields).some((value) => value.trim())) throw new Error('请先填写提示词或连接参考素材');
     const count = retryResult || prepared ? 1 : variantsOf(node);
     // 画风重绘每次都确认。
-    const confirmed = prepared || node.type==='restyle' ? await askConfirm('画风重绘','将调用 1 次本机生图模型（' + job.references.length + ' 张参考图），可能消耗积分。','调用 1 次','spark') : count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
+    const confirmed = prepared || node.type==='restyle' ? await askConfirm('画风重绘',(job.output?.format==='svg' ? '将调用 1 次本机 Codex 直接画' + (job.output.background==='transparent' ? '透明 ' : '') + 'SVG（' + job.references.length + ' 张参考图，不做本地比例变形）。'
+      : '将调用 1 次本机生图模型（' + job.references.length + ' 张参考图' + (job.output?.background==='transparent' ? '，透明 PNG' : '') + '），可能消耗积分。') + (autoRetryOn() ? '失败时自动重试 1 次（仅模型偶发失败），最多 2 次调用。' : ''),'调用 1 次','spark') : count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
     if (!confirmed || lookup(node.id)!==node || jobsInFlight.has(node.id)) return;
     const results = retryResult ? [retryResult] : step(() => Array.from({length:count},() => prepared ? G.makeRestyleResult(state,node.id,null,job) : G.makeResult(state,node.id,job)));
     const target = generationTarget();
@@ -2295,6 +2310,8 @@
     persist();
     let done = 0;
     let lastError = null;
+    const errors = new Map();
+    const finishImage = async (image) => job.restyleWarp && !image.svgSource ? RestyleEditor.finish(job.restyleWarp,image) : image;
     const apply = (result,image) => {
       if (lookup(result.id)!==result) return;
       Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,svgSource:G.normalizeSvgSource(image.svgSource),
@@ -2310,7 +2327,30 @@
       result.status = 'error';
       result.error = error?.message || String(error || '生成失败');
       lastError = error;
+      errors.set(result,error);
       renderGraph();
+    };
+    // 偶发失败自动再生成一次（每张最多 1 次），等待期间可以取消。
+    const autoRetry = async () => {
+      if (!autoRetryOn()) return;
+      for (const result of results) {
+        if (controller.signal.aborted) return;
+        if (lookup(result.id)!==result || result.status!=='error' || !retryableFailure(errors.get(result))) continue;
+        Object.assign(result,{status:'running',error:''});
+        retryingIds.add(result.id);
+        renderGraph();
+        try {
+          await new Promise((done) => {
+            const timer = setTimeout(done,autoRetryDelayMs);
+            controller.signal.addEventListener('abort',() => { clearTimeout(timer); done(); },{once:true});
+          });
+          if (controller.signal.aborted) return;
+          const image = await finishImage(await R.execute(target,job,{signal:controller.signal}));
+          autoRetriedIds.add(result.id);
+          apply(result,image);
+        } catch (error) { fail(result,error); }
+        finally { retryingIds.delete(result.id); }
+      }
     };
     try {
       if (results.length>1 && hasFn(R,'generateVariants')) {
@@ -2324,18 +2364,18 @@
         for (const result of results) {
           if (controller.signal.aborted) break;
           try {
-            const image = await R.execute(target,job,{signal:controller.signal});
             // 画风迁移：模型只换画法，比例在本地变形（0 次调用）。
-            apply(result,job.restyleWarp ? await RestyleEditor.finish(job.restyleWarp,image) : image);
+            apply(result,await finishImage(await R.execute(target,job,{signal:controller.signal})));
           }
           catch (error) { fail(result,error); }
         }
       }
+      await autoRetry();
       const failed = results.length - done;
       if (!controller.signal.aborted) {
         if (results.length===1 && done) {
           const first = results[0];
-          toast(first.svgSource?'SVG 已生成并连接':first.transparency ? transparencyTitles[first.transparency] + ' 已生成' : '生成完成，结果图已连接');
+          toast(first.svgSource?(first.transparency ? '透明 SVG' : 'SVG') + ' 已生成并连接':first.transparency ? transparencyTitles[first.transparency] + ' 已生成' : '生成完成，结果图已连接');
         } else if (results.length>1) toast('已生成 ' + done + '/' + results.length + ' 张' + (failed ? '，' + failed + ' 张失败' : ''));
         else if (lastError) report(lastError);
       }
@@ -5281,12 +5321,14 @@
         if (!await askConfirm('AI 识别关键点','将调用 1 次图像识别模型，找出头顶、五官和身体关键点的位置，并判断姿势与是否斜脸。手动调过的点会保留。','识别','scan')) return null;
         return R.detectPoints(dataUrl);
       } : null,
-      onGenerate:({prompt,references,width,height,warp}) => {
+      onGenerate:({prompt,references,width,height,warp,format = 'png'}) => {
         const node = lookup(id);
         if (!node) return;
         const scale = Math.min(1,2048/Math.max(width,height));
+        const output = {width:Math.round(width*scale),height:Math.round(height*scale),format:/^svg/.test(format) ? 'svg' : 'png',
+          background:/transparent$/.test(format) ? 'transparent' : 'opaque'};
         const job = {version:1,id:'restyle_' + Date.now().toString(36),nodeId:id,nodeName:node.name,variants:1,fields:{subject:''},
-          output:{width:Math.round(width*scale),height:Math.round(height*scale),format:'png',background:'opaque'},references,prompt,restyleWarp:warp};
+          output,references,prompt,...(warp ? {restyleWarp:warp} : {})};
         generate(node,null,job).catch(report);
       },
       onChange(params) {
@@ -6405,6 +6447,12 @@
     const control = event.target.closest('[data-action]');
     if (!control) { if (!popover.contains(event.target)) closePopover(); return; }
     action(event,control).catch(report);
+  });
+
+  document.addEventListener('change',(event) => {
+    if (event.target?.id!=='auto-retry') return;
+    try { localStorage.setItem(autoRetryKey,event.target.checked ? '1' : '0'); } catch { /* storage is optional */ }
+    toast(event.target.checked ? '已打开失败自动重试' : '已关闭失败自动重试');
   });
 
   document.addEventListener('submit',(event) => {

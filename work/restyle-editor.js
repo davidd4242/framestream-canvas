@@ -267,7 +267,16 @@ var RestyleEditor = (() => {
 
     const number = (value, step) => value === null || value === undefined ? '—' : value.toFixed(step >= 0.1 ? 1 : 2);
 
+    // 识别完成等异步重绘时，正在输入的画法要点不丢焦点和光标。
     function renderPanel() {
+      const typing = body.querySelector('[data-notes]');
+      const keep = typing && typing === document.activeElement ? [typing.selectionStart, typing.selectionEnd, typing.scrollTop] : null;
+      renderPanelBody();
+      const notes = keep && body.querySelector('[data-notes]');
+      if (notes) { notes.focus(); notes.setSelectionRange(keep[0], keep[1]); notes.scrollTop = keep[2]; }
+    }
+
+    function renderPanelBody() {
       renderViews();
       outputButton.disabled = !images.target;
       const editing = view === 'target' || view === 'style';
@@ -285,7 +294,8 @@ var RestyleEditor = (() => {
           '<label class="rs-check"><input type="checkbox" data-turned' + (params.turned[role()] ? ' checked' : '') + '>斜脸（脸宽、眼距不参与迁移，眼睛大小按近侧眼换算）</label></section>' +
           '<section class="ep-sec"><h4>关键点</h4><div class="rs-points">' + RestyleWarp.pointNames
             .filter((name) => points[name] && !(params.bodyUnmeasured[role()] && RestyleWarp.bodyPoints.includes(name)))
-            .map((name) => '<button type="button" data-point="' + name + '" aria-pressed="' + (name === selectedPoint) + '">' + labels[name] + '</button>').join('') + '</div></section>';
+            .map((name) => '<button type="button" data-point="' + name + '" aria-pressed="' + (name === selectedPoint) + '">' + labels[name] + '</button>').join('') + '</div></section>' +
+          (role() === 'target' ? styleSection() : '');
         return;
       }
       const own = metricsOf('target') || {};
@@ -321,13 +331,16 @@ var RestyleEditor = (() => {
 
     function styleSection() {
       const details = { strict: '严格', balanced: '平衡', loose: '宽松' };
-      return '<section class="ep-sec"><h4>画风重绘（每张 1 次生图调用，出图后按上面的比例在本地变形）</h4>' +
+      return '<section class="ep-sec"><h4>画风重绘（每张 1 次调用，改线稿、上色、阴影和高光' + (/^svg/.test(params.format) ? '' : '，出图后按「变形预览」里的比例在本地变形') + '）</h4>' +
         '<textarea class="rs-notes" data-notes rows="5" maxlength="2000" placeholder="画法要点：线稿、上色、阴影、眼睛画法…（可留空）">' + esc(params.notes) + '</textarea>' +
         '<div class="ep-tools"><button type="button" class="button" data-describe' + (images.style && options.onDescribe ? '' : ' disabled') + '>识别画风（1 次调用）</button></div>' +
         '<div class="rs-check">细节保留<div class="seg">' + Object.entries(details).map(([key, label]) =>
           '<button type="button" data-detail="' + key + '" aria-pressed="' + (params.detail === key) + '">' + label + '</button>').join('') + '</div></div>' +
         '<div class="rs-check">画风力度<div class="seg">' + Object.entries({ light: '轻', medium: '中', strong: '强' }).map(([key, label]) =>
           '<button type="button" data-force="' + key + '" aria-pressed="' + (params.force === key) + '">' + label + '</button>').join('') + '</div></div>' +
+        '<div class="rs-check">输出格式<div class="seg">' + Object.entries({ png: 'PNG', 'png-transparent': '透明 PNG' }).map(([key, label]) =>
+          '<button type="button" data-format="' + key + '" aria-pressed="' + (params.format === key) + '">' + label + '</button>').join('') + '</div></div>' +
+        (/^svg/.test(params.format) ? '<p class="ep-hint">SVG 由本机 Codex 直接画成矢量，不经过本地比例变形；比例以角色原图为准。</p>' : '') +
         '<label class="rs-check"><input type="checkbox" data-whole' + (params.wholeStyle ? ' checked' : '') + '>同时发整张风格图（姿势、表情可能被带过来）</label>' +
         '<button type="button" class="button generate-button" data-redraw' + (images.target && images.style && options.onGenerate ? '' : ' disabled') +
         (images.style ? '' : ' title="先连接风格图"') + '>画风重绘…</button></section>';
@@ -424,11 +437,13 @@ var RestyleEditor = (() => {
         ...(patch ? [reference('画风局部', '画风参考', style, patch)] : [])];
       if (params.wholeStyle || !styles.length) styles.push(reference('画风图', '画风参考', style));
       const references = [reference('角色原图', '角色参考', image.full), ...styles];
-      const prompt = RestyleWarp.buildPrompt({ notes: params.notes, detail: params.detail, force: params.force, styleNames: styles.map((item) => item.name) });
+      const format = params.format || 'png';
+      const prompt = RestyleWarp.buildPrompt({ notes: params.notes, detail: params.detail, force: params.force, styleNames: styles.map((item) => item.name),
+        transparent: /transparent$/.test(format), vector: /^svg/.test(format) });
       const warp = { points: pointsOf('target'), box: image.box, targetMetrics: metricsOf('target'), styleMetrics: metricsOf('style') || {},
         strength: params.strength, preset: params.preset, overrides: { ...params.overrides }, styleTurned: params.turned.style };
       close();
-      options.onGenerate({ prompt, references, width: size.width, height: size.height, warp });
+      options.onGenerate({ prompt, references, width: size.width, height: size.height, warp: /^svg/.test(format) ? null : warp, format });
     }
 
     function close() {
@@ -451,6 +466,7 @@ var RestyleEditor = (() => {
       if ('redraw' in data) return output(true);
       if (data.detail) params.detail = data.detail;
       else if (data.force) params.force = data.force;
+      else if (data.format) params.format = data.format;
       else if (data.reset) delete params.overrides[data.reset];
       else if ('auto' in data) return detect(role());
       else if ('autoAll' in data) return detect(role(), { all: true });

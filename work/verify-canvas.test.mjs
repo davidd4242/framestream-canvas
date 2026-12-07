@@ -863,6 +863,15 @@ test('K5 generation requests time out with a clear message and stay cancellable'
   const pending = runtime.execute(url, job, { signal: controller.signal });
   setTimeout(() => controller.abort(), 30);
   await assert.rejects(pending, { name: 'AbortError' });
+  // SVG 由本机 Codex 手写，前端等待不短于后端的 300 秒。
+  const svgController = new AbortController();
+  const svgJob = { ...job, output: { ...job.output, format: 'svg' } };
+  let settled = false;
+  const svgPending = runtime.execute(url, svgJob, { signal: svgController.signal, timeoutMs: 60 }).finally(() => { settled = true; });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(settled, false);
+  svgController.abort();
+  await assert.rejects(svgPending, { name: 'AbortError' });
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(open.size, 0);
 });

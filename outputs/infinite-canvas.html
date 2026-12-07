@@ -1614,6 +1614,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       .map(([key, c]) => [key, Math.round(Math.min(1, Math.max(0, c)) * 100) / 100]));
   }
 
+  // 画风迁移的输出格式：PNG 走本地比例变形；SVG 由本机 Codex 直接画矢量，不做本地变形。
+  // SVG 画风迁移暂不开放（本机 Codex 手写 SVG 超过 300 秒上限），旧卡片里的 SVG 选项回落到 PNG。
+  const restyleFormats = ['png', 'png-transparent'];
+
   function normalizeRestyle(value) {
     const source = isRecord(value) ? value : {};
     const part = (key) => isRecord(source[key]) ? source[key] : {};
@@ -1633,6 +1637,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       detail: ['strict', 'balanced', 'loose'].includes(source.detail) ? source.detail : 'balanced',
       wholeStyle: source.wholeStyle === true,
       force: ['light', 'medium', 'strong'].includes(source.force) ? source.force : 'medium',
+      format: restyleFormats.includes(source.format) ? source.format : 'png',
     };
   }
 
@@ -3794,7 +3799,7 @@ var RestyleWarp = (() => {
 
   // 先画后变形：模型只换画法，构图与比例保持角色原图，出图后在本地按关键点变形。
   // references 顺序固定：角色原图、（可选）画风脸部、画风局部、画风图。
-  function buildPrompt({ notes, detail, styleNames = ['画风图'], transparent, force = 'medium' }) {
+  function buildPrompt({ notes, detail, styleNames = ['画风图'], transparent, force = 'medium', vector = false }) {
     const parsed = parseGrades(notes);
     const clean = cleanNotes(parsed.text);
     const levels = Object.entries(gradeLines).filter(([key]) => parsed.grades[key]).map(([key, list]) => list[parsed.grades[key] - 1]);
@@ -3813,6 +3818,7 @@ var RestyleWarp = (() => {
         (avoid ? '不要出现：' + avoid + '。' : ''),
       '呈现：日常、得体的立绘，服装按原图完整穿着，不突出身体部位。',
       '背景：' + (transparent ? '透明背景。' : '纯白背景。'),
+      ...(vector ? ['矢量：用干净的色块与路径表现上述画法，线稿与阴影按参考的轻重分层，保持可编辑。'] : []),
     ].join('\n');
   }
 
@@ -4640,7 +4646,16 @@ var RestyleEditor = (() => {
 
     const number = (value, step) => value === null || value === undefined ? '—' : value.toFixed(step >= 0.1 ? 1 : 2);
 
+    // 识别完成等异步重绘时，正在输入的画法要点不丢焦点和光标。
     function renderPanel() {
+      const typing = body.querySelector('[data-notes]');
+      const keep = typing && typing === document.activeElement ? [typing.selectionStart, typing.selectionEnd, typing.scrollTop] : null;
+      renderPanelBody();
+      const notes = keep && body.querySelector('[data-notes]');
+      if (notes) { notes.focus(); notes.setSelectionRange(keep[0], keep[1]); notes.scrollTop = keep[2]; }
+    }
+
+    function renderPanelBody() {
       renderViews();
       outputButton.disabled = !images.target;
       const editing = view === 'target' || view === 'style';
@@ -4658,7 +4673,8 @@ var RestyleEditor = (() => {
           '<label class="rs-check"><input type="checkbox" data-turned' + (params.turned[role()] ? ' checked' : '') + '>斜脸（脸宽、眼距不参与迁移，眼睛大小按近侧眼换算）</label></section>' +
           '<section class="ep-sec"><h4>关键点</h4><div class="rs-points">' + RestyleWarp.pointNames
             .filter((name) => points[name] && !(params.bodyUnmeasured[role()] && RestyleWarp.bodyPoints.includes(name)))
-            .map((name) => '<button type="button" data-point="' + name + '" aria-pressed="' + (name === selectedPoint) + '">' + labels[name] + '</button>').join('') + '</div></section>';
+            .map((name) => '<button type="button" data-point="' + name + '" aria-pressed="' + (name === selectedPoint) + '">' + labels[name] + '</button>').join('') + '</div></section>' +
+          (role() === 'target' ? styleSection() : '');
         return;
       }
       const own = metricsOf('target') || {};
@@ -4694,13 +4710,16 @@ var RestyleEditor = (() => {
 
     function styleSection() {
       const details = { strict: '严格', balanced: '平衡', loose: '宽松' };
-      return '<section class="ep-sec"><h4>画风重绘（每张 1 次生图调用，出图后按上面的比例在本地变形）</h4>' +
+      return '<section class="ep-sec"><h4>画风重绘（每张 1 次调用，改线稿、上色、阴影和高光' + (/^svg/.test(params.format) ? '' : '，出图后按「变形预览」里的比例在本地变形') + '）</h4>' +
         '<textarea class="rs-notes" data-notes rows="5" maxlength="2000" placeholder="画法要点：线稿、上色、阴影、眼睛画法…（可留空）">' + esc(params.notes) + '</textarea>' +
         '<div class="ep-tools"><button type="button" class="button" data-describe' + (images.style && options.onDescribe ? '' : ' disabled') + '>识别画风（1 次调用）</button></div>' +
         '<div class="rs-check">细节保留<div class="seg">' + Object.entries(details).map(([key, label]) =>
           '<button type="button" data-detail="' + key + '" aria-pressed="' + (params.detail === key) + '">' + label + '</button>').join('') + '</div></div>' +
         '<div class="rs-check">画风力度<div class="seg">' + Object.entries({ light: '轻', medium: '中', strong: '强' }).map(([key, label]) =>
           '<button type="button" data-force="' + key + '" aria-pressed="' + (params.force === key) + '">' + label + '</button>').join('') + '</div></div>' +
+        '<div class="rs-check">输出格式<div class="seg">' + Object.entries({ png: 'PNG', 'png-transparent': '透明 PNG' }).map(([key, label]) =>
+          '<button type="button" data-format="' + key + '" aria-pressed="' + (params.format === key) + '">' + label + '</button>').join('') + '</div></div>' +
+        (/^svg/.test(params.format) ? '<p class="ep-hint">SVG 由本机 Codex 直接画成矢量，不经过本地比例变形；比例以角色原图为准。</p>' : '') +
         '<label class="rs-check"><input type="checkbox" data-whole' + (params.wholeStyle ? ' checked' : '') + '>同时发整张风格图（姿势、表情可能被带过来）</label>' +
         '<button type="button" class="button generate-button" data-redraw' + (images.target && images.style && options.onGenerate ? '' : ' disabled') +
         (images.style ? '' : ' title="先连接风格图"') + '>画风重绘…</button></section>';
@@ -4797,11 +4816,13 @@ var RestyleEditor = (() => {
         ...(patch ? [reference('画风局部', '画风参考', style, patch)] : [])];
       if (params.wholeStyle || !styles.length) styles.push(reference('画风图', '画风参考', style));
       const references = [reference('角色原图', '角色参考', image.full), ...styles];
-      const prompt = RestyleWarp.buildPrompt({ notes: params.notes, detail: params.detail, force: params.force, styleNames: styles.map((item) => item.name) });
+      const format = params.format || 'png';
+      const prompt = RestyleWarp.buildPrompt({ notes: params.notes, detail: params.detail, force: params.force, styleNames: styles.map((item) => item.name),
+        transparent: /transparent$/.test(format), vector: /^svg/.test(format) });
       const warp = { points: pointsOf('target'), box: image.box, targetMetrics: metricsOf('target'), styleMetrics: metricsOf('style') || {},
         strength: params.strength, preset: params.preset, overrides: { ...params.overrides }, styleTurned: params.turned.style };
       close();
-      options.onGenerate({ prompt, references, width: size.width, height: size.height, warp });
+      options.onGenerate({ prompt, references, width: size.width, height: size.height, warp: /^svg/.test(format) ? null : warp, format });
     }
 
     function close() {
@@ -4824,6 +4845,7 @@ var RestyleEditor = (() => {
       if ('redraw' in data) return output(true);
       if (data.detail) params.detail = data.detail;
       else if (data.force) params.force = data.force;
+      else if (data.format) params.format = data.format;
       else if (data.reset) delete params.overrides[data.reset];
       else if ('auto' in data) return detect(role());
       else if ('autoAll' in data) return detect(role(), { all: true });
@@ -5691,8 +5713,12 @@ var RestyleEditor = (() => {
     return { ...runtimeConfig };
   }
 
+  // 本机 SVG 由 Codex 手写，后端最多等 300 秒；前端多留 30 秒，避免前端先放弃而后端还在画。
+  const svgTimeoutMs = 330_000;
+
   async function execute(endpoint, job, { signal, timeoutMs = runtimeConfig.generationTimeoutMs } = {}) {
     abortIfRequested(signal);
+    if (job?.output?.format === 'svg' && Number.isFinite(timeoutMs) && timeoutMs > 0) timeoutMs = Math.max(timeoutMs, svgTimeoutMs);
     const controller = new AbortController();
     const forward = () => controller.abort(signal.reason);
     signal?.addEventListener('abort', forward, { once: true });
@@ -9024,12 +9050,15 @@ var RestyleEditor = (() => {
         ? await response.json().catch(() => null) : null;
       abortIfRequested(signal);
       const detail = typeof result?.error === 'string' ? result.error.trim() : '';
-      throw new Error(detail || `生成接口请求失败（HTTP ${response.status}）。`);
+      // 带上状态码：前端据此判断是否值得自动重试（只有 500/502 这类偶发失败会重试）。
+      throw Object.assign(new Error(detail || `生成接口请求失败（HTTP ${response.status}）。`), { status: response.status });
     }
     const kind = response.headers.get('Content-Type')?.split(';',1)[0].trim().toLowerCase();
     if (job.output?.format==='svg') {
       if (kind!=='image/svg+xml') throw new Error('生成接口没有返回 SVG 矢量文件。');
-      return readSvgResponse(response,job.output,signal);
+      const transparent = job.output.background==='transparent' && response.headers.get('X-Canvas-Transparency')==='native';
+      const vector = await readSvgResponse(response,job.output,signal);
+      return transparent ? {...vector,transparency:'native'} : vector;
     }
     const checkFormat = (image) => {
       if (job.output?.format==='png' && !image.dataUrl.startsWith('data:image/png;')) {
@@ -10670,6 +10699,9 @@ var RestyleEditor = (() => {
   'use strict';
   const G = CanvasGraph;
   const R = CanvasRuntime;
+  // 自动重试中 / 已自动重试的结果（只在本页会话里显示）。
+  const retryingIds = new Set();
+  const autoRetriedIds = new Set();
   const $ = (selector, scope = document) => scope.querySelector(selector);
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const icons = {
@@ -11335,7 +11367,8 @@ var RestyleEditor = (() => {
       return '<div class="node-media has-image" title="' + (hasVideo(node)?'双击预览视频':'双击查看大图') +
         '" data-preview="true" data-id="' + esc(node.id) + '"><img data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '" draggable="false"></div>';
     }
-    const status = node.type === 'reference' ? '导入参考素材' : ({running:'正在生成…',waiting:'等待载入结果图',error:'生成失败'})[node.status] || '载入结果图';
+    const status = node.type === 'reference' ? '导入参考素材' : node.status==='running' && retryingIds.has(node.id) ? '第 1 次失败，正在自动重试…' :
+      ({running:'正在生成…',waiting:'等待载入结果图',error:'生成失败'})[node.status] || '载入结果图';
     return '<button type="button" class="node-media is-empty" data-action="' + (node.status === 'running'?'ignore':'fill') + '" data-id="' + esc(node.id) + '">' + icon(node.status==='running'?'clock':'image') + '<span>' + esc(status) + '</span></button>';
   }
 
@@ -11562,7 +11595,8 @@ var RestyleEditor = (() => {
       content = restyleCardHtml(node);
     } else {
       const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
-      const meta = failure ? '失败：' + failure : node.status === 'running' ? '生成中' : shownSize(node.width,node.height);
+      const meta = failure ? '失败：' + failure : node.status === 'running' ? (retryingIds.has(node.id) ? '自动重试中' : '生成中') :
+        shownSize(node.width,node.height) + (autoRetriedIds.has(node.id) ? ' · 已自动重试' : '');
       const runLabel = resultRunLabel(node);
       let footBtn = '';
       if (runLabel) {
@@ -12328,6 +12362,7 @@ var RestyleEditor = (() => {
     showDialog('生成方式','<p>' + defaultMode + '</p>' +
       '<form id="endpoint-form" class="field"><span>自定义生图端点 URL（可选）</span><input type="url" id="endpoint" class="form-input" placeholder="http://127.0.0.1:8180/generate" value="' +
       esc(endpoint) + '"><button class="button generate-button" type="submit">保存设置</button></form>' +
+      '<label class="processing-toggle"><input type="checkbox" id="auto-retry"' + (autoRetryOn() ? ' checked' : '') + '><span>失败自动重试一次（仅模型偶发失败：生成失败或没返回有效图片；额度、参数、超时不重试。重试会多 1 次调用）</span></label>' +
       '<p>端点接受 JSON POST，返回图片、imageDataUrl 或 imageUrl。跨域端点需允许当前预览来源。</p>');
   }
 
@@ -12347,7 +12382,7 @@ var RestyleEditor = (() => {
   function openImage(node) {
     if (!canSeeImage(node)) return fileForNode(node);
     if (hasVideo(node)) return openVideoPreview(node);
-    const format = node.svgSource ? 'SVG' : transparencyTitles[node.transparency] || '';
+    const format = node.svgSource ? (node.transparency ? '透明 SVG' : 'SVG') : transparencyTitles[node.transparency] || '';
     const meta = format ? format + ' · ' : node.media?.kind === 'document' ? node.media.format + ' 合成图 · ' :
       (node.media?.kind === 'video' ? '已保存参考帧 · ' : '');
     const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':'下载图片',node.id) : '';
@@ -12858,6 +12893,13 @@ var RestyleEditor = (() => {
     $('#node-name').select();
   }
 
+  // 失败自动重试：只对模型偶发失败（HTTP 500/502：生成失败、没返回有效图片）重试 1 次；额度、参数、超时、取消都不重试。
+  // 开关存在本机（默认打开），在「生成方式与端点」里改。
+  const autoRetryKey = 'canvas-auto-retry';
+  const autoRetryDelayMs = 3000;
+  const autoRetryOn = () => { try { return localStorage.getItem(autoRetryKey)!=='0'; } catch { return true; } };
+  const retryableFailure = (error) => error?.name!=='AbortError' && (error?.status===500 || error?.status===502);
+
   // F11: the local generator calls a paid model, so the first generation in a tab session is confirmed.
   const generationConfirmKey = 'canvas-local-generation-confirmed';
   let generationConfirm = null;
@@ -12883,9 +12925,10 @@ var RestyleEditor = (() => {
         generationConfirm = resolve;
         return;
       }
+      const retry = autoRetryOn() ? '<p class="ep-hint">' + (count>1 ? '某张' : '') + '失败时自动重试 1 次（仅模型偶发失败），最多 ' + count*2 + ' 次调用。</p>' : '';
       const text = kind==='mask' ? '<p>将调用 <strong>1</strong> 次本机生图来识别蒙版，可能消耗积分。</p>' : kind==='layer' ? '<p>将依次请求 <strong>' + count + '</strong> 次，补画 ' + count + ' 个图层，每次单独计费。</p>' : count>1 ?
-        '<p>将依次请求 <strong>' + count + '</strong> 次，生成 ' + count + ' 张图片，每张单独计费。</p>' :
-        '<p>将调用本机生图模型，可能消耗积分。</p><label class="processing-toggle"><input type="checkbox" id="confirm-remember"><span>本次会话不再提示</span></label>';
+        '<p>将依次请求 <strong>' + count + '</strong> 次，生成 ' + count + ' 张图片，每张单独计费。</p>' + retry :
+        '<p>将调用本机生图模型，可能消耗积分。</p>' + retry + '<label class="processing-toggle"><input type="checkbox" id="confirm-remember"><span>本次会话不再提示</span></label>';
       showDialog(count>1 ? '确认批量生成' : '确认生成',text +
         '<div class="inline-actions"><button type="button" class="button generate-button" data-action="confirm-generate">' + icon('spark') + '继续生成</button>' +
         button(null,'close-dialog','取消') + '</div>');
@@ -12938,7 +12981,8 @@ var RestyleEditor = (() => {
     if (!job.references.length && !job.textReferences?.length && !Object.values(job.fields).some((value) => value.trim())) throw new Error('请先填写提示词或连接参考素材');
     const count = retryResult || prepared ? 1 : variantsOf(node);
     // 画风重绘每次都确认。
-    const confirmed = prepared || node.type==='restyle' ? await askConfirm('画风重绘','将调用 1 次本机生图模型（' + job.references.length + ' 张参考图），可能消耗积分。','调用 1 次','spark') : count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
+    const confirmed = prepared || node.type==='restyle' ? await askConfirm('画风重绘',(job.output?.format==='svg' ? '将调用 1 次本机 Codex 直接画' + (job.output.background==='transparent' ? '透明 ' : '') + 'SVG（' + job.references.length + ' 张参考图，不做本地比例变形）。'
+      : '将调用 1 次本机生图模型（' + job.references.length + ' 张参考图' + (job.output?.background==='transparent' ? '，透明 PNG' : '') + '），可能消耗积分。') + (autoRetryOn() ? '失败时自动重试 1 次（仅模型偶发失败），最多 2 次调用。' : ''),'调用 1 次','spark') : count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
     if (!confirmed || lookup(node.id)!==node || jobsInFlight.has(node.id)) return;
     const results = retryResult ? [retryResult] : step(() => Array.from({length:count},() => prepared ? G.makeRestyleResult(state,node.id,null,job) : G.makeResult(state,node.id,job)));
     const target = generationTarget();
@@ -12963,6 +13007,8 @@ var RestyleEditor = (() => {
     persist();
     let done = 0;
     let lastError = null;
+    const errors = new Map();
+    const finishImage = async (image) => job.restyleWarp && !image.svgSource ? RestyleEditor.finish(job.restyleWarp,image) : image;
     const apply = (result,image) => {
       if (lookup(result.id)!==result) return;
       Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,svgSource:G.normalizeSvgSource(image.svgSource),
@@ -12978,7 +13024,30 @@ var RestyleEditor = (() => {
       result.status = 'error';
       result.error = error?.message || String(error || '生成失败');
       lastError = error;
+      errors.set(result,error);
       renderGraph();
+    };
+    // 偶发失败自动再生成一次（每张最多 1 次），等待期间可以取消。
+    const autoRetry = async () => {
+      if (!autoRetryOn()) return;
+      for (const result of results) {
+        if (controller.signal.aborted) return;
+        if (lookup(result.id)!==result || result.status!=='error' || !retryableFailure(errors.get(result))) continue;
+        Object.assign(result,{status:'running',error:''});
+        retryingIds.add(result.id);
+        renderGraph();
+        try {
+          await new Promise((done) => {
+            const timer = setTimeout(done,autoRetryDelayMs);
+            controller.signal.addEventListener('abort',() => { clearTimeout(timer); done(); },{once:true});
+          });
+          if (controller.signal.aborted) return;
+          const image = await finishImage(await R.execute(target,job,{signal:controller.signal}));
+          autoRetriedIds.add(result.id);
+          apply(result,image);
+        } catch (error) { fail(result,error); }
+        finally { retryingIds.delete(result.id); }
+      }
     };
     try {
       if (results.length>1 && hasFn(R,'generateVariants')) {
@@ -12992,18 +13061,18 @@ var RestyleEditor = (() => {
         for (const result of results) {
           if (controller.signal.aborted) break;
           try {
-            const image = await R.execute(target,job,{signal:controller.signal});
             // 画风迁移：模型只换画法，比例在本地变形（0 次调用）。
-            apply(result,job.restyleWarp ? await RestyleEditor.finish(job.restyleWarp,image) : image);
+            apply(result,await finishImage(await R.execute(target,job,{signal:controller.signal})));
           }
           catch (error) { fail(result,error); }
         }
       }
+      await autoRetry();
       const failed = results.length - done;
       if (!controller.signal.aborted) {
         if (results.length===1 && done) {
           const first = results[0];
-          toast(first.svgSource?'SVG 已生成并连接':first.transparency ? transparencyTitles[first.transparency] + ' 已生成' : '生成完成，结果图已连接');
+          toast(first.svgSource?(first.transparency ? '透明 SVG' : 'SVG') + ' 已生成并连接':first.transparency ? transparencyTitles[first.transparency] + ' 已生成' : '生成完成，结果图已连接');
         } else if (results.length>1) toast('已生成 ' + done + '/' + results.length + ' 张' + (failed ? '，' + failed + ' 张失败' : ''));
         else if (lastError) report(lastError);
       }
@@ -15949,12 +16018,14 @@ var RestyleEditor = (() => {
         if (!await askConfirm('AI 识别关键点','将调用 1 次图像识别模型，找出头顶、五官和身体关键点的位置，并判断姿势与是否斜脸。手动调过的点会保留。','识别','scan')) return null;
         return R.detectPoints(dataUrl);
       } : null,
-      onGenerate:({prompt,references,width,height,warp}) => {
+      onGenerate:({prompt,references,width,height,warp,format = 'png'}) => {
         const node = lookup(id);
         if (!node) return;
         const scale = Math.min(1,2048/Math.max(width,height));
+        const output = {width:Math.round(width*scale),height:Math.round(height*scale),format:/^svg/.test(format) ? 'svg' : 'png',
+          background:/transparent$/.test(format) ? 'transparent' : 'opaque'};
         const job = {version:1,id:'restyle_' + Date.now().toString(36),nodeId:id,nodeName:node.name,variants:1,fields:{subject:''},
-          output:{width:Math.round(width*scale),height:Math.round(height*scale),format:'png',background:'opaque'},references,prompt,restyleWarp:warp};
+          output,references,prompt,...(warp ? {restyleWarp:warp} : {})};
         generate(node,null,job).catch(report);
       },
       onChange(params) {
@@ -17073,6 +17144,12 @@ var RestyleEditor = (() => {
     const control = event.target.closest('[data-action]');
     if (!control) { if (!popover.contains(event.target)) closePopover(); return; }
     action(event,control).catch(report);
+  });
+
+  document.addEventListener('change',(event) => {
+    if (event.target?.id!=='auto-retry') return;
+    try { localStorage.setItem(autoRetryKey,event.target.checked ? '1' : '0'); } catch { /* storage is optional */ }
+    toast(event.target.checked ? '已打开失败自动重试' : '已关闭失败自动重试');
   });
 
   document.addEventListener('submit',(event) => {

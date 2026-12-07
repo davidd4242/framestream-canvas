@@ -61,4 +61,8 @@ test('手动点、置信度、画风力度随卡片保存，互换时跟着图�
   assert.deepEqual(n.confidence, { target: {}, style: { chin: 1, mouth: 0.33 } });
   assert.equal(n.force, 'medium');
   assert.equal(G.normalizeRestyle({ force: 'light' }).force, 'light');
+  assert.equal(n.format, 'png');
+  for (const f of ['png', 'png-transparent']) assert.equal(G.normalizeRestyle({ format: f }).format, f);
+  for (const f of ['svg', 'svg-transparent']) assert.equal(G.normalizeRestyle({ format: f }).format, 'png');
+  assert.equal(G.normalizeRestyle({ format: 'gif' }).format, 'png');
 });

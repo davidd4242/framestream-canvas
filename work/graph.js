@@ -605,6 +605,10 @@
       .map(([key, c]) => [key, Math.round(Math.min(1, Math.max(0, c)) * 100) / 100]));
   }
 
+  // 画风迁移的输出格式：PNG 走本地比例变形；SVG 由本机 Codex 直接画矢量，不做本地变形。
+  // SVG 画风迁移暂不开放（本机 Codex 手写 SVG 超过 300 秒上限），旧卡片里的 SVG 选项回落到 PNG。
+  const restyleFormats = ['png', 'png-transparent'];
+
   function normalizeRestyle(value) {
     const source = isRecord(value) ? value : {};
     const part = (key) => isRecord(source[key]) ? source[key] : {};
@@ -624,6 +628,7 @@
       detail: ['strict', 'balanced', 'loose'].includes(source.detail) ? source.detail : 'balanced',
       wholeStyle: source.wholeStyle === true,
       force: ['light', 'medium', 'strong'].includes(source.force) ? source.force : 'medium',
+      format: restyleFormats.includes(source.format) ? source.format : 'png',
     };
   }
 

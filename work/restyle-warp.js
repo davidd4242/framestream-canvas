@@ -427,7 +427,7 @@ var RestyleWarp = (() => {
 
   // 先画后变形：模型只换画法，构图与比例保持角色原图，出图后在本地按关键点变形。
   // references 顺序固定：角色原图、（可选）画风脸部、画风局部、画风图。
-  function buildPrompt({ notes, detail, styleNames = ['画风图'], transparent, force = 'medium' }) {
+  function buildPrompt({ notes, detail, styleNames = ['画风图'], transparent, force = 'medium', vector = false }) {
     const parsed = parseGrades(notes);
     const clean = cleanNotes(parsed.text);
     const levels = Object.entries(gradeLines).filter(([key]) => parsed.grades[key]).map(([key, list]) => list[parsed.grades[key] - 1]);
@@ -446,6 +446,7 @@ var RestyleWarp = (() => {
         (avoid ? '不要出现：' + avoid + '。' : ''),
       '呈现：日常、得体的立绘，服装按原图完整穿着，不突出身体部位。',
       '背景：' + (transparent ? '透明背景。' : '纯白背景。'),
+      ...(vector ? ['矢量：用干净的色块与路径表现上述画法，线稿与阴影按参考的轻重分层，保持可编辑。'] : []),
     ].join('\n');
   }
 
