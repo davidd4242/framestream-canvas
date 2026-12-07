@@ -548,7 +548,11 @@ test('normalizeRelight：枚举字段只接受文档中的取值', () => {
   assert.equal(G.normalizeRelight({ shading: 'soft' }).shading, 'soft');
   assert.equal(G.normalizeRelight({ shading: 'flat' }).shading, 'study');
   assert.equal(G.normalizeRelight({ proxy: { build: 'head' } }).proxy.build, 'head');
-  assert.equal(G.normalizeRelight({ proxy: { build: 'full' } }).proxy.build, 'bust');
+  // 体型：头像 / 半身 / 全身；未知值回到默认半身。
+  assert.equal(G.normalizeRelight({ proxy: { build: 'full' } }).proxy.build, 'full');
+  assert.equal(G.normalizeRelight(G.normalizeRelight({ proxy: { build: 'full' } })).proxy.build, 'full', '全身规范化幂等');
+  for (const bad of ['Full', 'body', 'whole', '', 3, null, {}, ['full']]) assert.equal(G.normalizeRelight({ proxy: { build: bad } }).proxy.build, 'bust', String(bad));
+  assert.equal(G.normalizeRelight({}).proxy.build, 'bust');
   assert.equal(G.normalizeRelight({ output: { compose: 'raw' } }).output.compose, 'raw');
   assert.equal(G.normalizeRelight({ output: { compose: 'mix' } }).output.compose, 'transfer');
 });
@@ -592,7 +596,7 @@ test('normalizeRelight：幂等，200 组随机乱值规范化后字段全部合
       v: junk(), preset: pick(...G.relightPresetKeys, junk()),
       light: { type: pick('sun', 'moon', 'lamp', junk()), azimuth: junk(), elevation: junk(), distance: junk(), intensity: junk(), temperature: junk(), softness: junk(), time: junk(), moonPhase: junk() },
       ambient: junk(), fill: junk(), rim: junk(), shading: pick('study', 'soft', junk()),
-      proxy: { facing: pick(-90, -45, 0, 45, 90, junk()), pitch: junk(), build: pick('head', 'bust', junk()) },
+      proxy: { facing: pick(-90, -45, 0, 45, 90, junk()), pitch: junk(), build: pick('head', 'bust', 'full', junk()) },
       output: { keepAlpha: junk(), compose: pick('transfer', 'raw', junk()), withReference: junk(), note: pick('x', junk()) },
       variants: junk(),
     });

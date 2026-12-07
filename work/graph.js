@@ -318,7 +318,7 @@
   const relightLightTypes = Object.freeze(['sun', 'moon', 'lamp']);
   const relightPresetKeys = Object.freeze(['top', 'left', 'right', 'back', 'under', 'rembrandt', 'butterfly', 'noon', 'dusk', 'moonlit']);
   const relightShadings = Object.freeze(['study', 'soft']);
-  const relightBuilds = Object.freeze(['head', 'bust']);
+  const relightBuilds = Object.freeze(['head', 'bust', 'full']);
   const relightComposes = Object.freeze(['transfer', 'raw']);
   const relightFacings = Object.freeze([-90, -45, 0, 45, 90]);
   const relightDefaultSoftness = Object.freeze({ sun: 0.1, moon: 0.3, lamp: 0.4 });

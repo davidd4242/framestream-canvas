@@ -57,6 +57,7 @@
   const referenceFileTypes = fileInput.accept;
   const zoomSlider = $('#zoom-slider');
   const nodeSelector = '.node[data-node]';
+  const emptyMediaSelector = '.node-media.is-empty';   // 没有图片的结果 / 参考卡面（整块是「载入」按钮）
 
   const pins = [['琥珀','#e2b275'],['青玉','#72d2bf'],['雾蓝','#84b4e8'],['淡紫','#bfa1e8'],['珊瑚','#ea929b'],['苔绿','#a1be89']];
   const roleColors = {'角色参考':'#72d2bf','画风参考':'#bfa1e8','构图参考':'#e2b275','动作参考':'#84b4e8','生成结果':'#9aa8b8','图片转文字':'#d2a7e8','文档上下文':'#bfa1e8','识别参考图':'#84b4e8','识别文本':'#c7a5e8','Agent 参考图':'#84b4e8','Agent 上下文':'#a1be89','Agent 输出':'#a1be89','局部重绘':'#72d2bf','图层拆分':'#e6bd72','打光源图':'#f3d67a'};
@@ -1843,6 +1844,7 @@
   dialog.addEventListener('close',() => {
     if (!dialog.open) {
       answerGeneration(false);
+      answerConfirm(false);
       closeVideoPreview();
       repaintEditor = null;
       if ([...jobsInFlight.values()].some((job) => job.offline)) releaseOfflineJobs();
@@ -2218,6 +2220,27 @@
     generationConfirm = null;
     if (accepted && $('#confirm-remember')?.checked) sessionFlag(true);
     if (dialog.open) dialog.close();
+    resolve(accepted);
+  }
+
+  // 应用内确认（替代 window.confirm：桌面应用等宿主可能屏蔽原生对话框并直接返回 false）。
+  // 「取消」、关闭按钮、Esc 都算否。
+  let pendingConfirm = null;
+  function askConfirm(title,text,okLabel) {
+    answerConfirm(false);
+    return new Promise((resolve) => {
+      showDialog(title,'<p>' + esc(text) + '</p><div class="inline-actions"><button type="button" class="button generate-button" data-action="confirm-ok">' +
+        icon('trash') + esc(okLabel) + '</button>' + button(null,'close-dialog','取消') + '</div>');
+      pendingConfirm = resolve;
+      $('#dialog [data-action="confirm-ok"]')?.focus();
+    });
+  }
+
+  function answerConfirm(accepted) {
+    const resolve = pendingConfirm;
+    if (!resolve) return;
+    pendingConfirm = null;
+    if (accepted && dialog.open) dialog.close();
     resolve(accepted);
   }
 
@@ -4890,6 +4913,7 @@
         if (saveButton.dataset.state==='failed') saveDraft();
         return;
       case 'confirm-generate': return answerGeneration(true);
+      case 'confirm-ok': return answerConfirm(true);
       case 'toggle-fields':
         fieldsOpen = !fieldsOpen;
         renderBar();
@@ -5160,8 +5184,8 @@
           '"><button type="submit" class="button generate-button">保存名称</button></form>');
         return $('#canvas-title').select();
       case 'canvas-new':
-        if (state.nodes.length && !confirm('清空当前画布上的全部节点？可以用 ⌘Z 撤销。')) return;
-        return clearCanvas();
+        if (!state.nodes.length) return clearCanvas();
+        return askConfirm('新建画布','清空当前画布上的全部节点？可以用 ⌘Z 撤销。','清空').then((accepted) => { if (accepted) clearCanvas(); });
       case 'draft-import': return draftInput.click();
       case 'draft-export': return exportDraft();
       case 'export-handoff': {
@@ -5227,6 +5251,15 @@
   let rlCardTimer = 0;
   let rlPresetTimer = 0;
   let rlLowfiTimer = 0;
+  let rlMannequinAsked = false;
+
+  // 用户的体积人偶（outputs/mannequin/relight-mannequin.bin，经本机预览 /relight-mannequin.bin 提供）：
+  // 打光功能第一次用到渲染器时请求一次；成功后视窗由渲染器自动重画，这里补画卡片与预设缩略图；失败静默保留程序化人偶。
+  function loadRelightMannequin() {
+    if (rlMannequinAsked || !/^https?:$/.test(location.protocol) || !hasFn(relightRender(),'loadMannequin')) return;
+    rlMannequinAsked = true;
+    CanvasRelightRender.loadMannequin().then((ok) => { if (ok) { queueRelightThumbs(); if (relightCard()) queuePresetThumbs(); } },() => {});
+  }
 
   // 读参数一律经 normalizeRelight：导入的旧草稿里打光卡片可能缺字段。
   const rlParams = (card) => G.normalizeRelight(card.relight);
@@ -5291,6 +5324,7 @@
       const started = performance.now();
       for (const node of state.nodes) {
         if (node.type!=='relight') continue;
+        loadRelightMannequin();
         if (paintRelightThumb(node) && performance.now()-started>30) { queueRelightThumbs(); return; }
       }
     });
@@ -5425,6 +5459,7 @@
     view.setAttribute('aria-describedby','rl-keys');
     rlStage.prepend(view);
     const id = card.id;
+    loadRelightMannequin();
     const ctl = CanvasRelightRender.mountView(view,{
       params:card.relight,view:relightViews.get(id),guides:rlGuides,
       onChange:(params,info) => onRelightViewChange(id,params,info),
@@ -5533,6 +5568,9 @@
       (number ? '<input type="number" class="rl-num" inputmode="decimal" ' + attrs + ' aria-label="' + label + '（数值）">' : '<output>' + esc(shown ?? value) + '</output>') + '</label>';
   }
 
+  // 体型：同一个动漫素体人偶截到头颈 / 腰 / 全身（全身时 3D 预览拉远，光照描述多一行全身走向）
+  const rlBuilds = [['head','头像','人偶截到头颈'],['bust','半身','人偶截到腰'],['full','全身','整个人偶，3D 预览拉远取全身']];
+
   function rlSeg(key,label,options,current) {
     return '<div class="rl-line"><span class="rl-label">' + label + '</span><div class="seg" role="group" aria-label="' + label + '">' +
       options.map(([value,text,title]) => '<button type="button" data-action="relight-set" data-key="' + key + '" data-value="' + esc(value) + '" aria-pressed="' + (String(value)===String(current)) + '"' +
@@ -5568,6 +5606,7 @@
     const lightHint = lightTypeTitles[L.type] + (L.type==='sun' ? ' · ' + rlClock(L.time) : L.type==='moon' ? ' · ' + moonWord(L.moonPhase) : '');
     const auto = L.temperature===null;
     const facing = facingTitles.find(([value]) => value===r.proxy.facing)?.[1] || '正面';
+    const scaled = r.proxy.build!=='head';
     const resultHint = r.variants + ' 张 · ' + (r.output.compose==='raw' ? '模型原图' : '光影迁移') + (r.output.withReference ? '' : ' · 仅文字');
     return notice +
       rlSection('preset','预设',presetName,presets) +
@@ -5575,7 +5614,7 @@
       rlSection('position','位置',M.place(L.azimuth,L.elevation),
         rlRange('azimuth','方位',Math.round(L.azimuth),-180,180,1,{number:true,valuetext:'方位 ' + Math.round(L.azimuth) + ' 度，' + M.azimuthZone(L.azimuth).label}) +
         rlRange('elevation','仰角',Math.round(L.elevation),-85,85,1,{number:true,valuetext:'仰角 ' + Math.round(L.elevation) + ' 度，' + M.elevationZone(L.elevation).label}) +
-        rlRange('distance','距离',rlFixed(L.distance,2),0.8,4,0.05,{number:true,title:'以头高为单位；只有灯光会按距离衰减',valuetext:'距离 ' + rlFixed(L.distance,2) + ' 个头高'}) +
+        rlRange('distance','距离',rlFixed(L.distance,2),0.8,4,0.05,{number:true,title:scaled ? '半身 / 全身时光球轨道和灯位按人偶高度等比放大；只有灯光会按距离衰减' : '以头高为单位；只有灯光会按距离衰减',valuetext:'距离 ' + rlFixed(L.distance,2) + (scaled ? '（按人偶高度放大）' : ' 个头高')}) +
         '<div class="rl-line rl-xyz" aria-label="光源坐标"><span class="rl-label">坐标</span><span>X ' + rlFixed(xyz.x,2) + ' · Y ' + rlFixed(xyz.y,2) + ' · Z ' + rlFixed(xyz.z,2) + '</span></div>') +
       rlSection('tone','光线',rlPct(L.intensity) + '% · ' + Math.round(kelvin/100)*100 + 'K',
         rlRange('intensity','强度',rlPct(L.intensity),0,200,1,{shown:rlPct(L.intensity) + '%',valuetext:'强度 ' + rlPct(L.intensity) + '%，' + M.intensityWord(L.intensity)}) +
@@ -5587,9 +5626,9 @@
         rlRange('ambient','环境光',rlPct(r.ambient),0,100,1,{shown:rlPct(r.ambient) + '%'}) +
         rlRange('fill','补光',rlPct(r.fill),0,100,1,{shown:rlPct(r.fill) + '%',title:'主光对面的无阴影补光'}) +
         rlRange('rim','轮廓光',rlPct(r.rim),0,100,1,{shown:rlPct(r.rim) + '%',title:'背后勾出头发与肩部亮边'})) +
-      rlSection('proxy','人物',facing + ' · ' + (r.proxy.build==='head' ? '头像' : '半身'),
+      rlSection('proxy','人物',facing + ' · ' + rlBuilds.find(([value]) => value===r.proxy.build)[1],
         rlSeg('facing','朝向',facingTitles,r.proxy.facing) +
-        rlSeg('build','体型',[['head','头像'],['bust','半身']],r.proxy.build) +
+        rlSeg('build','体型',rlBuilds,r.proxy.build) +
         rlSeg('shading','预览',[['study','研究图','亮部 / 半调 / 暗部三档，方向最清楚'],['soft','柔和','柔和写实着色（只影响预览）']],r.shading)) +
       rlSection('result','结果',resultHint,
         rlSeg('variants','张数',[1,2,3,4].map((n) => [n,n + ' 张','每张 1 次调用']),r.variants) +
@@ -5843,13 +5882,15 @@
     } finally {
       const cancelled = controller.signal.aborted;
       // 取消或中断：不留 running，结果节点变为可重试的失败状态。
+      // 按 id 找当前画布上的节点：运行中撤销 / 重做会换成快照副本，它同样不能留在「生成中」。
+      if (relightRuns.get(card.id)===run) relightRuns.delete(card.id);
       for (const result of results) {
-        if (lookup(result.id)===result && result.status==='running') {
-          result.status = 'error';
-          result.error = cancelled && controller.signal.reason===userCancel ? '已取消重新打光，可以重试。' : '重新打光已中断，可以重试。';
+        const live = lookup(result.id);
+        if (live?.status==='running' && !runIsActive(live.id)) {
+          live.status = 'error';
+          live.error = cancelled && controller.signal.reason===userCancel ? '已取消重新打光，可以重试。' : '重新打光已中断，可以重试。';
         }
       }
-      if (relightRuns.get(card.id)===run) relightRuns.delete(card.id);
       renderGraph();
       renderBar();
       if (run.done) persistNow();
@@ -6541,14 +6582,20 @@
     } else if ((event.key==='Delete' || event.key==='Backspace') && selected) {
       // F2: only when focus is on the canvas, the page body or a node card (not a button or menu).
       const focus = event.target;
+      // 没有图片的卡面本身是按钮：点它选中卡片后焦点留在按钮上，也算在卡片上。
       if (!(focus===document.body || focus===document.documentElement || focus===canvas ||
-          (focus instanceof Element && focus.matches(nodeSelector)))) return;
+          (focus instanceof Element && (focus.matches(nodeSelector) || (focus.matches(emptyMediaSelector) && focus.closest(nodeSelector)?.dataset.node===selected.id))))) return;
       event.preventDefault();
       if (selected.kind==='node') {
         const doomed = lookup(selected.id);
-        const running = doomed && (runIsActive(doomed.id) || (jobsInFlight.has(doomed.id) && !jobsInFlight.get(doomed.id).offline));
-        if (running && !confirm('「' + doomed.name + '」正在运行，删除会取消当前任务。确定删除吗？')) return;
-        removeNode(doomed);
+        // 打光结果在打光任务里是逐张请求的：删掉一张已失败 / 已完成的结果不会取消任务，不用确认。
+        const relightMember = doomed && [...relightRuns.values()].some((run) => run.resultIds.includes(doomed.id));
+        const running = doomed && (relightMember ? doomed.status==='running' :
+          runIsActive(doomed.id) || (jobsInFlight.has(doomed.id) && !jobsInFlight.get(doomed.id).offline));
+        if (!running) return removeNode(doomed);
+        // 应用内确认：宿主（如桌面应用的内置浏览器）可能屏蔽 window.confirm 并直接返回 false。
+        askConfirm('删除正在运行的节点','「' + doomed.name + '」正在运行，删除会取消当前任务。确定删除吗？','删除')
+          .then((accepted) => { if (accepted) removeNode(lookup(doomed.id)); });
       } else {
         if (state.edges.some((edge) => edge.id===selected.id)) step(() => G.removeEdge(state,selected.id));
         setSelection(null,null);
@@ -6623,6 +6670,9 @@
     const element = event.target.closest(nodeSelector);
     const node = element && lookup(element.dataset.node);
     const portEl = event.target.closest('[data-port]');
+    // 结果 / 参考节点没有图片时（等待、生成中、生成失败），整块卡面是「载入」按钮（.node-media.is-empty）：
+    // 它也要能选中、拖动（拣选模式除外，保持原来的点击行为）。
+    const emptyMedia = Boolean(node && !refPick && !focusEdit && event.target.closest(emptyMediaSelector));
     const touchPan = event.pointerType==='touch' && !node && !event.target.closest('[data-action],button');
     const canPan = event.button===1 || (event.button===0 && (spaceHeld || panTool || touchPan));
     if (canPan) {
@@ -6635,7 +6685,7 @@
       drag = {kind:'wire',id:node.id,direction,start:point,point:worldPoint(point),fixed:portPoint(node,direction),pointer:event.pointerId};
       portEl.classList.add('is-source');
       drawPendingEdge();
-    } else if (node && !event.target.closest('[data-action],button,textarea')) {
+    } else if (node && (emptyMedia || !event.target.closest('[data-action],button,textarea'))) {
       // Picking modes: the click is consumed and the selection stays on the generator.
       if (refPick && event.button===0) { event.preventDefault(); pickReference(node); return; }
       if (focusEdit && event.button===0) {
@@ -6645,7 +6695,8 @@
         return;
       }
       setSelection('node',node.id);
-      const previewClick = event.button===0 && Boolean(event.target.closest('[data-preview]'));
+      // 按下即选中；原地松开仍是原来的点击（预览 / 载入），拖出 4px 才移动卡片。
+      const previewClick = event.button===0 && (emptyMedia || Boolean(event.target.closest('[data-preview]')));
       drag = {kind:'move',id:node.id,point,initial:{x:node.x,y:node.y},pointer:event.pointerId,previewClick};
       // 触屏在可滚动的文字区上下滑动：滚文字，不拖动卡片或画布。
       const scroller = event.pointerType==='touch' ? event.target.closest('.note-scroll') : null;
@@ -6820,7 +6871,8 @@
   canvas.addEventListener('lostpointercapture',(event) => { if (!pinch) releaseTouch(event); endPointer(event,true); });
   canvas.addEventListener('auxclick',(event) => { if (event.button===1) event.preventDefault(); });
   canvas.addEventListener('contextmenu',(event) => {
-    if (!state || event.target.closest('.edge-label,[data-action]') ) return;
+    // 没有图片的卡面（.node-media.is-empty）虽是按钮，右键仍打开节点菜单（可删除）。
+    if (!state || event.target.closest('.edge-label,[data-action]:not(' + emptyMediaSelector + ')') ) return;
     event.preventDefault();
     const card = event.target.closest(nodeSelector);
     if (!card) return openCanvasMenu({x:event.clientX,y:event.clientY});

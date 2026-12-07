@@ -457,7 +457,7 @@
 | `shading` | `study` / `soft` | `study` | 预览与参考图着色（参考图固定 study） |
 | `proxy.facing` | −90 / −45 / 0 / 45 / 90 | 0 | 代理人物朝向 |
 | `proxy.pitch` | −20～20 | 0 | |
-| `proxy.build` | `head` / `bust` | `bust` | |
+| `proxy.build` | `head` / `bust` / `full` | `bust` | 同一个日系女性素体人偶（无五官、A 字站姿、约 7.5 头身）截到头颈 / 腰 / 全身；取景、光球轨道与灯位以各档中心为心按高度放大（头像 ×1、半身 ×1.6、全身 ×4.2）；`full` 的描述多一行「全身立绘」 |
 | `output.keepAlpha` | 布尔 | true | 源图无透明时忽略 |
 | `output.compose` | `transfer` / `raw` | `transfer` | 合成方式 |
 | `output.withReference` | 布尔 | true | false = 仅文字 |

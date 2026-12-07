@@ -350,3 +350,29 @@ test('渲染用光照模型：方向、点光 / 平行光、月光更暗更冷�
   assert.ok(M.luminance(M.lightingModel({ light: { type: 'sun', elevation: -8 } }).color) < 1e-6, '太阳落山后主光为 0');
   assert.ok(M.lightingModel({ light: { softness: 0 } }).shadowK > M.lightingModel({ light: { softness: 1 } }).shadowK, '硬光阴影更锐');
 });
+
+test('体型：头像 / 半身 / 全身；全身描述只多一行「全身立绘」，其余逐字不变', () => {
+  for (const build of ['head', 'bust', 'full']) assert.equal(M.withDefaults({ proxy: { build } }).proxy.build, build);
+  for (const bad of ['Full', 'body', '', 3, null, undefined, {}]) assert.equal(M.withDefaults({ proxy: { build: bad } }).proxy.build, 'bust', String(bad));
+  const expected = {
+    top: '头顶、肩和手臂上侧最亮，越往下越暗。', under: '脚面、小腿前侧和下巴底部被照亮，越往上越暗。', back: '从头到脚沿外轮廓形成亮边，身体正面在阴影里。',
+    left: '画面左侧的手臂、躯干与腿外侧受光，另一侧转入阴影。', right: '画面右侧的手臂、躯干与腿外侧受光，另一侧转入阴影。',
+    butterfly: '从头到脚正面受光，阴影落在手臂内侧与两腿之间。', rembrandt: '画面右侧的身体与四肢较亮，明暗交界沿身体一直延伸到脚。',
+  };
+  for (const key of M.PRESET_KEYS) {
+    for (const facing of [0, 45, -90]) {
+      const bust = M.describe(M.applyPreset({ proxy: { facing } }, key)), head = M.describe(M.applyPreset({ proxy: { facing, build: 'head' } }, key));
+      const full = M.describe(M.applyPreset({ proxy: { facing, build: 'full' } }, key));
+      assert.equal(head, bust, '头像与半身描述相同');
+      assert.doesNotMatch(bust, /全身/);
+      const lines = full.split('\n'), extra = lines.findIndex((line) => line.startsWith('- 全身立绘：'));
+      assert.equal(lines.filter((line) => line.startsWith('- 全身立绘：')).length, 1, `${key} ${facing}`);
+      assert.ok(lines[extra - 1].startsWith('- 预期效果：') && lines[extra + 1].startsWith('- 整体氛围：'), '紧跟在「预期效果」之后');
+      assert.deepEqual(lines.toSpliced(extra, 1), bust.split('\n'), '删去全身行后与半身逐字一致');
+      if (facing === 0 && expected[key]) assert.equal(lines[extra], '- 全身立绘：' + expected[key], key);
+    }
+  }
+  // 侧光随朝向变成背光：角色朝右 90° 时画面左侧光落在角色背后
+  assert.equal(M.bodyText(M.applyPreset({ proxy: { build: 'full', facing: 90 } }, 'left')), '从头到脚沿外轮廓形成亮边，身体正面在阴影里。');
+  assert.equal(M.summary(M.applyPreset({ proxy: { build: 'full' } }, 'top')), M.summary(M.applyPreset({}, 'top')), '摘要与体型无关');
+});

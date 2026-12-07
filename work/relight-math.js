@@ -63,7 +63,7 @@ function withDefaults(value) {
       time: num(l.time, 12.5, 5, 19), moonPhase: num(l.moonPhase, 1, 0, 1),
     },
     ambient: num(v.ambient, 0.25, 0, 1), fill: num(v.fill, 0.2, 0, 1), rim: num(v.rim, 0, 0, 1), shading: v.shading === 'soft' ? 'soft' : 'study',
-    proxy: { facing: FACINGS.reduce((a, b) => (Math.abs(b - num(p.facing, 0, -90, 90)) < Math.abs(a - num(p.facing, 0, -90, 90)) ? b : a)), pitch: num(p.pitch, 0, -20, 20), build: p.build === 'head' ? 'head' : 'bust' },
+    proxy: { facing: FACINGS.reduce((a, b) => (Math.abs(b - num(p.facing, 0, -90, 90)) < Math.abs(a - num(p.facing, 0, -90, 90)) ? b : a)), pitch: num(p.pitch, 0, -20, 20), build: ['head', 'full'].includes(p.build) ? p.build : 'bust' },
     output: { keepAlpha: o.keepAlpha !== false, compose: o.compose === 'raw' ? 'raw' : 'transfer', withReference: o.withReference !== false, note: typeof o.note === 'string' ? o.note.slice(0, 500) : '' },
     variants: Math.round(num(v.variants, 1, 1, 4)),
   };
@@ -122,6 +122,13 @@ function effectText(r) {
     : az === 'front' ? '正面受光均匀，阴影较少，主要落在下巴下方与颈部。' : `画面${side}侧受光较亮，画面${other}侧逐渐转入阴影。`;
   return el === 'low' ? text + '光从低处来，下巴和鼻底偏亮。' : text;
 }
+// 全身立绘才有这一行
+function bodyText(r) {
+  const { azimuth: a, elevation } = r.light, el = elevationZone(elevation).key, az = azimuthZone(a).key, rel = characterZone(a, r.proxy.facing).key, side = `画面${a > 0 ? '右' : '左'}侧`;
+  return el === 'top' ? '头顶、肩和手臂上侧最亮，越往下越暗。' : el === 'below' ? '脚面、小腿前侧和下巴底部被照亮，越往上越暗。'
+    : /back/.test(rel + az) ? '从头到脚沿外轮廓形成亮边，身体正面在阴影里。' : az === 'front' ? '从头到脚正面受光，阴影落在手臂内侧与两腿之间。'
+    : /^(left|right)$/.test(rel) ? side + '的手臂、躯干与腿外侧受光，另一侧转入阴影。' : side + '的身体与四肢较亮，明暗交界沿身体一直延伸到脚。';
+}
 const moodText = (l) => ({ moon: '夜晚，冷色调，角色仍清晰可辨，整体曝光不低于原图的约 60%。', lamp: '室内人工光。' })[l.type]
   || `${period(sunTimeFromElevation(l.elevation, sunHalf(l.time)))}的户外日光。`;
 const deg = (v) => String(Math.round(v) || 0);
@@ -133,7 +140,7 @@ function describe(relight) {
     `- 主光：${sourceWord(l)}，从${place(l.azimuth, l.elevation)}照射（相对角色：${characterZone(l.azimuth, r.proxy.facing).character}），方位约 ${deg(l.azimuth)}°、仰角约 ${deg(l.elevation)}°。`,
     `- 光质：${softnessWord(l.softness)}；强度${intensityWord(l.intensity)}；色温约 ${kText(l)}K（${colorWord(k)}）。`,
     `- 补光：${levelWord(r.fill)}；环境光：${levelWord(r.ambient)}${r.ambient > 0 ? `（${ambientWord(l)}）` : ''}；轮廓光：${levelWord(r.rim)}。`,
-    `- 预期效果：${effectText(r)}`, `- 整体氛围：${moodText(l)}`, ...(note ? [`补充说明：${note}`] : [])].join('\n');
+    `- 预期效果：${effectText(r)}`, ...(r.proxy.build === 'full' ? [`- 全身立绘：${bodyText(r)}`] : []), `- 整体氛围：${moodText(l)}`, ...(note ? [`补充说明：${note}`] : [])].join('\n');
 }
 // 摘要行 / 卡片脚注
 const summary = (relight) => { const l = withDefaults(relight).light; return `${place(l.azimuth, l.elevation)} · 方位 ${deg(l.azimuth)}° · 仰角 ${deg(l.elevation)}°`; };
@@ -159,7 +166,7 @@ function lightingModel(relight) {
 const api = Object.freeze({
   wrap, clamp, smoothstep, toXYZ, fromXYZ, azimuthZone, elevationZone, characterZone, place, kelvinRGB, kelvinHex, hexLinear, toHex, luminance,
   sunElevation, sunTimeFromElevation, sunHalf, sunTemperature, sunIntensity, moonBrightness, SOFTNESS_DEFAULTS: SOFT, FACINGS, PRESETS, PRESET_KEYS,
-  withDefaults, applyPreset, setFacing, effectiveTemperature, intensityWord, colorWord, softnessWord, levelWord, describe, summary, caption, lightingModel,
+  withDefaults, applyPreset, setFacing, effectiveTemperature, intensityWord, colorWord, softnessWord, levelWord, bodyText, describe, summary, caption, lightingModel,
 });
 if (typeof module === 'object' && module?.exports) module.exports = api;
 globalThis.CanvasRelightMath = api;

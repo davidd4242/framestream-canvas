@@ -659,12 +659,19 @@ test('F2/F3/F4 delete, IME and Esc handling', { skip, timeout: 40_000 }, async (
   await selectNode('gen');
   await cdp.eval("document.querySelector('#prompt-bar [data-action=\"generate\"]').click()");
   await cdp.until("document.querySelector('.node.output [data-action=\"cancel-run\"]')", 'running result');
+  // 应用内确认（不用 window.confirm：桌面应用的内置浏览器会屏蔽它并直接返回 false）。
   await cdp.eval("window.__asked = 0; window.confirm = () => { window.__asked++; return false; }; document.getElementById('canvas').focus()");
   await cdp.key('Delete', 'Delete', 46);
-  assert.equal(await cdp.eval('window.__asked'), 1);
+  await cdp.until("document.getElementById('dialog').open && document.querySelector('#dialog [data-action=\"confirm-ok\"]')", 'in-app delete confirm');
+  assert.equal(await cdp.eval('window.__asked'), 0, 'window.confirm is not used');
+  await cdp.eval("document.querySelector('#dialog [data-action=\"close-dialog\"]').click()");
+  await sleep(60);
   assert.equal((await cdp.nodes()).length, 3, 'declined: the running result stays');
-  await cdp.eval("window.confirm = () => true");
+  await cdp.eval("document.getElementById('canvas').focus()");
   await cdp.key('Delete', 'Delete', 46);
+  await cdp.until("document.getElementById('dialog').open && document.querySelector('#dialog [data-action=\"confirm-ok\"]')", 'in-app delete confirm again');
+  await cdp.eval("document.querySelector('#dialog [data-action=\"confirm-ok\"]').click()");
+  await sleep(60);
   assert.equal((await cdp.nodes()).length, 2);
   await sleep(60);
   assert.equal(mock.open.size, 0, 'deleting the running node aborted its request');

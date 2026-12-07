@@ -169,6 +169,18 @@ before(async () => {
       mock.requests.push(body);
       const json = (code, value) => response.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
       if (mock.mode === 'fail') return json(422, { error: '打光模型未接受这次请求（测试）。' });
+      // missing：旧版预览服务没有 /relight，返回 404。
+      if (mock.mode === 'missing') return json(404, { error: '接口不存在。' });
+      // partial：本轮第 1 张 404，第 2 张挂起（打光任务仍在运行），之后成功。
+      if (mock.mode === 'partial') {
+        mock.partial = (mock.partial || 0) + 1;
+        if (mock.partial === 1) return json(404, { error: '接口不存在。' });
+        if (mock.partial === 2) {
+          mock.open.add(response);
+          response.on('close', () => mock.open.delete(response));
+          return;
+        }
+      }
       if (mock.mode === 'hang') {
         mock.open.add(response);
         response.on('close', () => mock.open.delete(response));
@@ -342,8 +354,10 @@ test('a light-ball drag is one undo step, Esc cancels a drag, and keys move the 
   const ball = async () => cdp.eval(`(() => {
     const view = document.querySelector('#relight-panel canvas.rl-view'), r = view.getBoundingClientRect();
     const read = (f) => Number(document.querySelector('#relight-panel input[type="number"][data-rl="' + f + '"]').value);
-    const p = CanvasRelightMath.toXYZ(read('azimuth'), read('elevation'), CanvasRelightRender.gizmoRadius(read('distance')));
-    const [x, y] = CanvasRelightRender.camera({}, 'gizmo', r.width, r.height).project([p.x, p.y, p.z]);
+    // 光球轨道以体型中心为心、按体型放大（默认半身）
+    const [c, k] = CanvasRelightRender.orbit(CanvasRelightMath.withDefaults({}));
+    const p = CanvasRelightMath.toXYZ(read('azimuth'), read('elevation'), CanvasRelightRender.gizmoRadius(read('distance')) * k);
+    const [x, y] = CanvasRelightRender.camera({}, 'gizmo', r.width, r.height).project([c[0] + p.x, c[1] + p.y, c[2] + p.z]);
     return {x: r.left + x, y: r.top + y};
   })()`);
   const az0 = await value('azimuth'), el0 = await value('elevation');
@@ -438,6 +452,76 @@ test('presets, merged slider steps, number inputs and light types write the ligh
   await cdp.until("!document.getElementById('relight-panel').hidden", 'inspector after reload');
   assert.equal(await pressed('#relight-panel [data-key="type"][data-value="moon"]'), 'true', 'the light survives a reload');
   assert.equal(await pressed('#relight-panel [data-key="variants"][data-value="2"]'), 'true');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('body build: 头像 / 半身 / 全身 segment writes proxy.build, is one undo step, survives a reload and fits at 375', { skip, timeout: 60_000 }, async () => {
+  await openCard('build');
+  const buildSeg = '#relight-panel [data-action="relight-set"][data-key="build"]';
+  // 体型分段在「人物」分区里：点开分区。
+  await cdp.eval(`(() => { const d = document.querySelector('#relight-panel details[data-rl-sec="proxy"]'); if (!d.open) d.querySelector('summary').click(); })()`);
+  await cdp.until(`document.querySelector('${buildSeg}[data-value="full"]')?.checkVisibility()`, 'build segment visible');
+  assert.deepEqual(await cdp.eval(`[...document.querySelectorAll('${buildSeg}')].map((b) => b.dataset.value + ':' + b.textContent)`), ['head:头像', 'bust:半身', 'full:全身']);
+  assert.equal(await pressed(`${buildSeg}[data-value="bust"]`), 'true', 'default build is bust');
+  const describe = () => cdp.eval("document.querySelector('#relight-panel .rl-describe pre').textContent");
+  const thumbBuild = () => cdp.eval("(document.querySelector('.node.relight canvas[data-relight-thumb]').__relightKey || '').match(/\"build\":\"(\\w+)\"/)?.[1] || ''");
+  const hint = () => cdp.eval("document.querySelector('#relight-panel details[data-rl-sec=\"proxy\"] summary small').textContent");
+  assert.doesNotMatch(await describe(), /全身立绘/);
+  await cdp.until("((document.querySelector('.node.relight canvas[data-relight-thumb]').__relightKey || '').includes('\"build\":\"bust\"'))", 'bust thumbnail');
+
+  await cdp.click(`${buildSeg}[data-value="full"]`);
+  await sleep(80);
+  assert.equal(await pressed(`${buildSeg}[data-value="full"]`), 'true');
+  assert.equal(await pressed(`${buildSeg}[data-value="bust"]`), 'false');
+  assert.match(await hint(), /全身/, 'the section hint names the build');
+  assert.match(await describe(), /- 全身立绘：/, 'the prompt gets the full-body line');
+  await cdp.until("((document.querySelector('.node.relight canvas[data-relight-thumb]').__relightKey || '').includes('\"build\":\"full\"'))", 'the card thumbnail is redrawn for proxy.build=full');
+  assert.equal(await thumbBuild(), 'full');
+
+  // 一步撤销 / 重做。
+  await cdp.eval('document.activeElement?.blur()');
+  await cdp.undo();
+  await cdp.until(`document.querySelector('${buildSeg}[data-value="bust"]')?.getAttribute('aria-pressed')==='true'`, 'undo restores bust');
+  assert.doesNotMatch(await describe(), /全身立绘/);
+  await cdp.redo();
+  await cdp.until(`document.querySelector('${buildSeg}[data-value="full"]')?.getAttribute('aria-pressed')==='true'`, 'redo restores full');
+
+  // 刷新后保留。
+  await cdp.until("document.getElementById('save-status').textContent==='已保存到本机'", 'debounced save', 4000);
+  await cdp.reload();
+  await selectNode('relight');
+  await cdp.until("!document.getElementById('relight-panel').hidden", 'inspector after reload');
+  await cdp.eval(`(() => { const d = document.querySelector('#relight-panel details[data-rl-sec="proxy"]'); if (!d.open) d.querySelector('summary').click(); })()`);
+  await cdp.until(`document.querySelector('${buildSeg}[data-value="full"]')?.getAttribute('aria-pressed')==='true'`, 'proxy.build=full survives a reload');
+  assert.match(await describe(), /- 全身立绘：/);
+  await cdp.until("((document.querySelector('.node.relight canvas[data-relight-thumb]').__relightKey || '').includes('\"build\":\"full\"'))", 'full thumbnail after reload');
+
+  // 375 宽：三段分段在一行内、不溢出面板。
+  for (const [width, height] of [[1440, 900], [375, 812]]) {
+    await cdp.viewport(width, height);
+    await sleep(350);
+    if (!(await panelOpen())) { await selectNode('relight'); await sleep(200); }
+    await cdp.eval(`(() => { const d = document.querySelector('#relight-panel details[data-rl-sec="proxy"]'); if (!d.open) d.querySelector('summary').click(); d.scrollIntoView({ block: 'center' }); })()`);
+    await sleep(150);
+    const fit = await cdp.eval(`(() => {
+      const p = document.getElementById('relight-panel').getBoundingClientRect(), seg = document.querySelector('${buildSeg}').parentElement.getBoundingClientRect();
+      const buttons = [...document.querySelectorAll('${buildSeg}')].map((b) => b.getBoundingClientRect());
+      return { left: p.left, right: p.right, segLeft: seg.left, segRight: seg.right, tops: buttons.map((b) => Math.round(b.top)), rights: buttons.map((b) => b.right), scroll: document.documentElement.scrollWidth, inner: innerWidth,
+        clipped: buttons.some((b) => b.width < 30) };
+    })()`);
+    assert.ok(fit.scroll <= fit.inner, `no page overflow at ${width}: ${JSON.stringify(fit)}`);
+    assert.ok(fit.segLeft >= fit.left - 0.5 && fit.segRight <= fit.right + 0.5 && Math.max(...fit.rights) <= fit.right + 0.5, `the build segment stays inside the panel at ${width}: ${JSON.stringify(fit)}`);
+    assert.equal(new Set(fit.tops).size, 1, `头像 / 半身 / 全身 on one row at ${width}: ${JSON.stringify(fit)}`);
+    assert.equal(fit.clipped, false);
+    await cdp.shot(`ui-build-full-${width}.png`);
+  }
+  await cdp.viewport(1440, 900);
+  await sleep(300);
+  // 检查器 3D 视窗：全身取景（光球与轨道在视窗内）
+  await cdp.eval("document.getElementById('rl-body').scrollTop = 0");
+  await sleep(400);
+  await cdp.shot('ui-build-full-viewport-1440.png');
+  await sleep(200);
   assert.deepEqual(cdp.errors, []);
 });
 
@@ -659,5 +743,188 @@ test('an old draft (no relight fields, partial relight card, junk check) loads w
   const az = await value('azimuth');
   assert.ok(az >= -180 && az <= 180, 'the azimuth is normalised');
   assert.ok(await cdp.eval("document.querySelectorAll('#relight-panel [data-key=\"variants\"][aria-pressed=\"true\"]').length") === 1);
+  assert.deepEqual(cdp.errors, []);
+});
+
+// ---- 失败态结果节点：卡面是「载入」按钮（.node-media.is-empty），也要能拖动、删除 ----
+const failedText = (text) => `[...document.querySelectorAll('.node.output')].filter((card) => card.textContent.includes(${JSON.stringify(text)})).map((card) => card.dataset.node)`;
+const nodePos = (id) => cdp.eval(`(() => { const n = document.querySelector('.node[data-node="${id}"]'); return n ? n.style.left + ',' + n.style.top : null; })()`);
+const exists = (id) => cdp.eval(`!!document.querySelector('.node[data-node="${id}"]')`);
+const face = (id) => cdp.eval(`(() => { const r = document.querySelector('.node[data-node="${id}"] .node-card').getBoundingClientRect();
+  return {x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)}; })()`);
+// 统计文件选择器被打开的次数（卡面原地点击 = 载入；拖动不应打开）。
+const armPicks = () => cdp.eval(`(() => { window.__picks = 0; if (window.__picksArmed) return; window.__picksArmed = true;
+  const original = HTMLInputElement.prototype.click;
+  HTMLInputElement.prototype.click = function () { if (this.type === 'file') { window.__picks++; return; } return original.call(this); }; })()`);
+const picks = () => cdp.eval('window.__picks');
+
+async function showAll() {
+  await cdp.key('Escape', 'Escape', 27);
+  await cdp.click('[data-action="fit"]');
+  await sleep(300);
+  await cdp.mouse('mousePressed', 6, 620);
+  await cdp.mouse('mouseReleased', 6, 620);
+  await sleep(60);
+}
+
+async function dragFace(id) {
+  const before = await nodePos(id), p = await face(id);
+  assert.match(await cdp.eval(`document.elementFromPoint(${p.x}, ${p.y})?.closest('.node')?.dataset.node ?? ''`), new RegExp(id), 'the card face is on top');
+  await cdp.mouse('mousePressed', p.x, p.y);
+  for (let i = 1; i <= 6; i++) { await cdp.mouse('mouseMoved', p.x + i * 9, p.y + i * 6); await sleep(30); }
+  await cdp.mouse('mouseReleased', p.x + 54, p.y + 36);
+  await sleep(120);
+  const after = await nodePos(id);
+  assert.notEqual(after, before, `dragging the card face moves ${id}`);
+  assert.equal(await cdp.eval(`document.querySelector('.node[data-node="${id}"]').classList.contains('selected')`), true, 'and selects it');
+}
+
+async function clickFace(id) {
+  const p = await face(id);
+  await cdp.mouse('mousePressed', p.x, p.y);
+  await cdp.mouse('mouseReleased', p.x, p.y);
+  await sleep(80);
+  assert.equal(await cdp.eval(`document.querySelector('.node[data-node="${id}"]').classList.contains('selected')`), true, 'a click on the card face selects it');
+}
+
+async function deleteByKey(id, key = 'Delete') {
+  await clickFace(id);
+  await cdp.key(key, key, key === 'Delete' ? 46 : 8);
+  await sleep(100);
+  assert.equal(await cdp.eval("document.getElementById('dialog').open"), false, 'a finished result is deleted without asking');
+  assert.equal(await exists(id), false, `${key} deletes ${id}`);
+}
+
+async function deleteByMenu(id) {
+  const p = await face(id);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'right', buttons: 2, clickCount: 1 });
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'right', buttons: 0, clickCount: 1 });
+  await cdp.until("document.querySelector('#popover [data-action=\"delete\"]')", 'node menu on the card face');
+  await cdp.click('#popover [data-action="delete"]');
+  await sleep(100);
+  assert.equal(await exists(id), false, `the context menu deletes ${id}`);
+}
+
+async function undoBack(id) {
+  await cdp.eval("document.getElementById('canvas').focus()");
+  await cdp.undo();
+  await cdp.until(`!!document.querySelector('.node[data-node="${id}"]')`, 'undo restores ' + id);
+}
+
+test('a failed relight result (404) can be dragged by its card face and deleted (Delete, Backspace, context menu), each undoable', { skip, timeout: 60_000 }, async () => {
+  mock.mode = 'missing';
+  await openCard('failed-node');
+  await generate();
+  const [id] = await cdp.until(`${failedText('接口不存在')}.length && ${failedText('接口不存在')}`, 'failed result', 10_000);
+  assert.equal(await cdp.eval("document.querySelectorAll('.node.relight.is-running').length"), 0, 'the card is not left running');
+  assert.match(await cdp.eval(`document.querySelector('.node[data-node="${id}"] .node-foot').textContent`), /失败：接口不存在/);
+  await showAll();
+  await armPicks();
+  await dragFace(id);
+  assert.equal(await picks(), 0, 'dragging the face does not open the file picker');
+  await clickFace(id);
+  assert.equal(await picks(), 1, 'a click on the face still loads a picture');
+  await deleteByKey(id, 'Delete');
+  await undoBack(id);
+  await deleteByKey(id, 'Backspace');
+  await undoBack(id);
+  await deleteByMenu(id);
+  await undoBack(id);
+  // 失败后刷新：仍可拖动、删除。
+  await cdp.until("document.getElementById('save-status').textContent==='已保存到本机'", 'save', 4000);
+  await cdp.reload();
+  await showAll();
+  assert.ok(await exists(id), 'the failed result survives a reload');
+  await dragFace(id);
+  await deleteByKey(id);
+  mock.mode = 'ok';
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('partial failure: a failed result can be dragged and deleted while the run continues; cancel leaves nothing running', { skip, timeout: 60_000 }, async () => {
+  mock.mode = 'partial';
+  mock.partial = 0;
+  await openCard('partial');
+  await cdp.click('#relight-panel [data-action="relight-set"][data-key="variants"][data-value="2"]');
+  await sleep(40);
+  await generate();
+  const [failed] = await cdp.until(`${failedText('接口不存在')}.length && ${failedText('接口不存在')}`, 'first result fails', 10_000);
+  await cdp.until('document.querySelector(".node.relight.is-running")', 'the run continues with the second image');
+  await showAll();
+  await dragFace(failed);
+  await deleteByKey(failed);
+  await cdp.until('document.querySelector(".node.relight.is-running")', 'deleting a failed result does not stop the run');
+  // 取消运行中的第 2 张：它变为「已取消」，同样可拖动、删除，撤销后也不残留「生成中」。
+  await selectNode('relight');
+  await cdp.until(`document.querySelector('#rl-foot [data-action="relight-cancel"]')`, 'cancel button');
+  await cdp.click('#rl-foot [data-action="relight-cancel"]');
+  await cdp.until("!document.querySelector('.node.relight.is-running')", 'cancelled');
+  for (const response of mock.open) response.destroy();
+  const [cancelled] = await cdp.until(`${failedText('已取消')}.length && ${failedText('已取消')}`, 'cancelled result');
+  await showAll();
+  await dragFace(cancelled);
+  await deleteByMenu(cancelled);
+  await undoBack(cancelled);
+  // 再撤销两步（取消那张的拖动、删除失败那张）：失败的结果回来，且没有「生成中」残留。
+  await cdp.undo();
+  await undoBack(failed);
+  assert.equal(await cdp.eval("[...document.querySelectorAll('.node.output')].some((card) => card.textContent.includes('生成中'))"), false, 'nothing is left running');
+  await deleteByKey(failed, 'Backspace');
+  mock.mode = 'ok';
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('retry after a 404 failure: the retried result (failed again, then ready) stays draggable and deletable', { skip, timeout: 60_000 }, async () => {
+  mock.mode = 'missing';
+  await openCard('retry-node');
+  await generate();
+  const [id] = await cdp.until(`${failedText('接口不存在')}.length && ${failedText('接口不存在')}`, 'failed result', 10_000);
+  const retry = () => cdp.eval(`document.querySelector('.node[data-node="${id}"] [data-action="retry"]').click()`);
+  await retry();
+  await confirmDialog();
+  await cdp.until(`!document.querySelector('.node.relight.is-running') && document.querySelector('.node[data-node="${id}"]').textContent.includes('接口不存在')`, 'retry fails again', 10_000);
+  await showAll();
+  await dragFace(id);
+  mock.mode = 'ok';
+  await retry();
+  await confirmDialog();
+  await cdp.until(`document.querySelector('.node[data-node="${id}"] .node-card img')?.complete && !document.querySelector('.node.relight.is-running')`, 'retry succeeds', 15_000);
+  await showAll();
+  await dragFace(id);
+  await deleteByKey(id);
+  await undoBack(id);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('an old draft with relight results left as error / running loads draggable and deletable (no confirm)', { skip, timeout: 40_000 }, async () => {
+  await cdp.open(`${origin}/stale/${seed('残留')}`);
+  const job = { type: 'relight', prompt: '测试', source: { dataUrl: `data:image/png;base64,${sourcePng.toString('base64')}` }, output: { width: W, height: H } };
+  const draft = {
+    title: '残留',
+    graph: {
+      version: 1,
+      view: { x: 0, y: 0, scale: 1 },
+      nodes: [
+        { id: 'n-ref', type: 'reference', name: '立绘', x: 80, y: 120, dataUrl: `data:image/png;base64,${sourcePng.toString('base64')}`, width: W, height: H },
+        { id: 'n-light', type: 'relight', name: '打光', x: 420, y: 120 },
+        { id: 'n-err', type: 'result', name: '打光结果', x: 760, y: 40, status: 'error', error: '接口不存在。', job },
+        { id: 'n-run', type: 'result', name: '打光结果 2', x: 760, y: 380, status: 'running', job },
+      ],
+      edges: [{ id: 'e1', source: 'n-ref', target: 'n-light', role: '打光源图' },
+        { id: 'e2', source: 'n-light', target: 'n-err', role: '生成结果' }, { id: 'e3', source: 'n-light', target: 'n-run', role: '生成结果' }],
+    },
+  };
+  await cdp.eval(`(() => { const input = document.getElementById('draft-input'); const dt = new DataTransfer();
+    dt.items.add(new File([${JSON.stringify(JSON.stringify(draft))}], 'stale.json', {type:'application/json'}));
+    input.files = dt.files; input.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+  await cdp.until("document.querySelector('.node[data-node=\"n-run\"]')", 'imported results');
+  assert.equal(await cdp.eval("document.querySelector('.node[data-node=\"n-run\"]').textContent.includes('生成中')"), false, 'a stale running result is settled');
+  await showAll();
+  for (const id of ['n-err', 'n-run']) {
+    await dragFace(id);
+    await deleteByKey(id);
+    await undoBack(id);
+  }
+  await deleteByMenu('n-run');
   assert.deepEqual(cdp.errors, []);
 });

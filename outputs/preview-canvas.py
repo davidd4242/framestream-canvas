@@ -20,6 +20,7 @@ import shutil
 import signal
 import socket
 import ssl
+import stat
 import struct
 import subprocess
 import sys
@@ -3384,15 +3385,15 @@ class Preview(BaseHTTPRequestHandler):
     def local_host(self):
         return f"127.0.0.1:{self.server.server_port}"
 
-    def payload_headers(self, length, kind, status):
+    def payload_headers(self, length, kind, status, *, cache_control="no-store"):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(length))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
 
-    def send_payload(self, payload, kind, status=200):
-        self.payload_headers(len(payload), kind, status)
+    def send_payload(self, payload, kind, status=200, *, cache_control="no-store"):
+        self.payload_headers(len(payload), kind, status, cache_control=cache_control)
         try:
             self.end_headers()
             self.wfile.write(payload)
@@ -3695,6 +3696,12 @@ class Preview(BaseHTTPRequestHandler):
         if path == "/health":
             self.send_payload(FINGERPRINT, "text/plain")
             return
+        if path == "/relight-mannequin.bin":
+            if self.headers.get_all("Origin") not in (None, [f"http://{self.local_host()}"]):
+                self.send_error(403)
+                return
+            self.get_mannequin()
+            return
         if path == "/agent-models":
             try:
                 self.send_json(agent_model_catalog())
@@ -3711,6 +3718,23 @@ class Preview(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_error(404)
+
+    def get_mannequin(self):
+        try:
+            directory = os.open(HERE / "mannequin", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                with os.fdopen(os.open("relight-mannequin.bin", flags, dir_fd=directory), "rb") as file:
+                    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                        self.send_error(404)
+                        return
+                    payload = file.read()
+            finally:
+                os.close(directory)
+        except OSError:
+            self.send_error(404)
+            return
+        self.send_payload(payload, "application/octet-stream", cache_control="no-cache")
 
 
 def running_fingerprint(origin):
