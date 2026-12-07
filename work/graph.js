@@ -14,6 +14,7 @@
   const resultRole = '生成结果';
   const repaintRole = '局部重绘';
   const layerRole = '图层拆分';
+  const relightSourceRole = '打光源图';
   const ocrRole = '图片转文字';
   const visionImageRole = '识别参考图';
   const visionTextRole = '识别文本';
@@ -26,9 +27,10 @@
   const maxOutputSide = 8192;
   const maxOutputPixels = 32_000_000;
   const historyLimit = 50;
-  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组' };
+  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组', relight: '打光' };
   const nodePins = {
     reference: '#67dfd0', generate: '#5faef2', result: '#efa270', text: '#c7a5e8', vision: '#c7a5e8', agent: '#9fa9f0', layers: '#e6bd72',
+    relight: '#f3d67a',
   };
   const outgoingRoles = {
     reference: { generate: roles[0], text: ocrRole, vision: visionImageRole, agent: agentImageRole },
@@ -37,6 +39,9 @@
     vision: { text: visionTextRole, agent: agentContextRole },
     agent: { text: agentTextRole, generate: documentRole, agent: agentContextRole },
   };
+  // The relight card only ever outputs to result nodes. Like the layer group, its input and output are
+  // kept out of `outgoingRoles` so the generic wire picker (wireChoices) of existing node types is unchanged.
+  const relightOutgoing = { result: resultRole };
   const statuses = ['waiting', 'running', 'ready', 'error'];
   const maxLayers = 12;
   const layerStages = ['mask', 'fill', 'split', 'done'];
@@ -236,6 +241,7 @@
   function mediaCardSize(node) {
     if (node.type === 'generate') return { width: 296, height: 192 };
     if (node.type === 'vision') return { width: 312, height: 300 };
+    if (node.type === 'relight') return { width: 280, height: 260 };
     if (['text', 'agent'].includes(node.type)) return { width: 284, height: 176 };
     const maxWidth = node.type === 'result' ? 258 : 232;
     const placeholderHeight = node.type === 'result' ? 168 : 152;
@@ -307,19 +313,148 @@
     if (width * height > maxOutputPixels) throw new Error('输出最多支持 3200 万像素，请调小宽度或高度');
   }
 
+  // Relight card parameters (docs: work/design-relight.md §4.3). Every field is validated, clamped or
+  // replaced by its default, so a damaged or hand-edited value can never reach the renderer or the prompt.
+  const relightLightTypes = Object.freeze(['sun', 'moon', 'lamp']);
+  const relightPresetKeys = Object.freeze(['top', 'left', 'right', 'back', 'under', 'rembrandt', 'butterfly', 'noon', 'dusk', 'moonlit']);
+  const relightShadings = Object.freeze(['study', 'soft']);
+  const relightBuilds = Object.freeze(['head', 'bust']);
+  const relightComposes = Object.freeze(['transfer', 'raw']);
+  const relightFacings = Object.freeze([-90, -45, 0, 45, 90]);
+  const relightDefaultSoftness = Object.freeze({ sun: 0.1, moon: 0.3, lamp: 0.4 });
+  const relightNoteLimit = 500;
+  const relightPromptLimit = 12000;
+  const relightLimits = Object.freeze({
+    azimuth: Object.freeze([-180, 180]), elevation: Object.freeze([-85, 85]), distance: Object.freeze([0.8, 4]),
+    intensity: Object.freeze([0, 2]), temperature: Object.freeze([1800, 12000]), softness: Object.freeze([0, 1]),
+    time: Object.freeze([5, 19]), moonPhase: Object.freeze([0, 1]), ambient: Object.freeze([0, 1]), fill: Object.freeze([0, 1]),
+    rim: Object.freeze([0, 1]), pitch: Object.freeze([-20, 20]), variants: Object.freeze([1, 4]),
+  });
+
+  // Finite numbers and numeric strings only; booleans, null, '' and NaN are not numbers here.
+  function finiteNumber(value) {
+    if (typeof value === 'string' && value.trim()) value = Number(value);
+    return typeof value === 'number' && Number.isFinite(value) ? value + 0 : null; // + 0 turns -0 into 0
+  }
+
+  function clampedNumber(value, [min, max], fallback) {
+    const number = finiteNumber(value);
+    return number === null ? fallback : Math.min(max, Math.max(min, number));
+  }
+
+  // Azimuth is an angle: 190 means 170 degrees the other way round, not "the limit".
+  function wrappedAzimuth(value, fallback) {
+    const number = finiteNumber(value);
+    if (number === null) return fallback;
+    const wrapped = ((((number + 180) % 360) + 360) % 360) - 180;
+    return wrapped === -180 && number > 0 ? 180 : wrapped;
+  }
+
+  function choice(value, allowed, fallback) {
+    return allowed.includes(value) ? value : fallback;
+  }
+
+  function relightNote(value) {
+    return Array.from(string(value).replaceAll('\0', '')).slice(0, relightNoteLimit).join('');
+  }
+
+  function normalizeRelight(value) {
+    const source = isRecord(value) ? value : {};
+    const light = isRecord(source.light) ? source.light : {};
+    const proxy = isRecord(source.proxy) ? source.proxy : {};
+    const output = isRecord(source.output) ? source.output : {};
+    const type = choice(light.type, relightLightTypes, 'sun');
+    const temperature = finiteNumber(light.temperature);
+    const facing = finiteNumber(proxy.facing);
+    return {
+      v: 1,
+      preset: choice(source.preset, relightPresetKeys, ''),
+      light: {
+        type,
+        azimuth: wrappedAzimuth(light.azimuth, 35),
+        elevation: clampedNumber(light.elevation, relightLimits.elevation, 35),
+        distance: clampedNumber(light.distance, relightLimits.distance, 2),
+        intensity: clampedNumber(light.intensity, relightLimits.intensity, 1),
+        temperature: temperature === null ? null : clampedNumber(temperature, relightLimits.temperature, null),
+        softness: clampedNumber(light.softness, relightLimits.softness, relightDefaultSoftness[type]),
+        time: clampedNumber(light.time, relightLimits.time, 12.5),
+        moonPhase: clampedNumber(light.moonPhase, relightLimits.moonPhase, 1),
+      },
+      ambient: clampedNumber(source.ambient, relightLimits.ambient, 0.25),
+      fill: clampedNumber(source.fill, relightLimits.fill, 0.2),
+      rim: clampedNumber(source.rim, relightLimits.rim, 0),
+      shading: choice(source.shading, relightShadings, 'study'),
+      proxy: {
+        facing: facing !== null && relightFacings.includes(Math.round(facing)) ? Math.round(facing) + 0 : 0,
+        pitch: clampedNumber(proxy.pitch, relightLimits.pitch, 0),
+        build: choice(proxy.build, relightBuilds, 'bust'),
+      },
+      output: {
+        keepAlpha: output.keepAlpha !== false,
+        compose: choice(output.compose, relightComposes, 'transfer'),
+        withReference: output.withReference !== false,
+        note: relightNote(output.note),
+      },
+      variants: Math.round(clampedNumber(source.variants, relightLimits.variants, 1)),
+    };
+  }
+
+  // Alignment check written next to a relight result: how far the model drifted from the source, and how it was composed.
+  function normalizeRelightCheck(value) {
+    const drift = isRecord(value) ? finiteNumber(value.drift) : null;
+    if (drift === null) return null;
+    return { drift: Math.max(0, drift), mode: string(value.mode).trim().slice(0, 32) };
+  }
+
+  const relightImage = (value) => isRecord(value) && hasImage(value) ? { ...value, dataUrl: value.dataUrl } : null;
+
+  // Keeps only finite numbers of a free-form record (the crop box recorded while preparing the source image).
+  function finiteRecord(value) {
+    if (!isRecord(value)) return null;
+    const entries = Object.entries(value).filter(([, item]) => typeof item === 'number' && Number.isFinite(item));
+    return entries.length ? Object.fromEntries(entries) : null;
+  }
+
+  // A relight job is frozen at submit time: the flattened source, the optional lighting reference and the
+  // prompt are exactly what is sent again on retry. Anything that cannot be resent safely drops the job.
+  function normalizeRelightJob(job, normalized) {
+    const source = relightImage(job.source);
+    const lighting = job.lighting === undefined || job.lighting === null ? null : relightImage(job.lighting);
+    const { output, prompt } = normalized;
+    if (!source || (job.lighting != null && !lighting) || !isRecord(job.relight)) return null;
+    if (!prompt.trim() || prompt.length > relightPromptLimit || prompt.includes('\0')) return null;
+    if (output.format !== 'png' || !['transparent', 'opaque'].includes(output.background)) return null;
+    const prep = isRecord(job.prep) ? job.prep : {};
+    const scale = finiteNumber(prep.scale);
+    delete normalized.textReferences;
+    return Object.assign(normalized, {
+      type: 'relight',
+      variants: 1,
+      references: [],
+      nodeId: identifier(job.nodeId),
+      sourceId: identifier(job.sourceId),
+      source,
+      lighting,
+      prep: { ...prep, crop: finiteRecord(prep.crop), scale: scale !== null && scale > 0 ? scale : 1, alphaFrom: prep.alphaFrom === 'source' ? 'source' : null },
+      relight: normalizeRelight(job.relight),
+    });
+  }
+
   // Saved drafts may carry a job written by older versions or damaged on disk.
   // A job that cannot be resent safely is dropped instead of breaking retry or hand-off.
   function normalizeJob(job) {
     if (!isRecord(job)) return null;
     const { output } = job;
-    if (!isRecord(output) || !Array.isArray(job.references) || typeof job.prompt !== 'string') return null;
+    const relightJob = job.type === 'relight';
+    if (!isRecord(output) || typeof job.prompt !== 'string' || (!relightJob && !Array.isArray(job.references))) return null;
     const width = positiveInteger(output.width);
     const height = positiveInteger(output.height);
     if (!width || !height || width > maxOutputSide || height > maxOutputSide || width * height > maxOutputPixels) return null;
-    const references = job.references.filter((ref) => isRecord(ref) && typeof ref.dataUrl === 'string');
+    const references = relightJob ? [] : job.references.filter((ref) => isRecord(ref) && typeof ref.dataUrl === 'string');
     const textReferences = Array.isArray(job.textReferences)
       ? job.textReferences.filter((ref) => isRecord(ref) && typeof ref.text === 'string') : [];
     const normalized = { ...job, variants: variantCount(job.variants), fields: fieldsFrom(job.fields), output: { ...output, width, height }, references };
+    if (relightJob) return normalizeRelightJob(job, normalized);
     if (job.type === 'layers') {
       const layerId = identifier(job.layerId).trim();
       if (!layerId || output.format !== 'png' || output.background !== 'transparent'
@@ -345,7 +480,7 @@
   }
 
   // Fields written by background work (generation, repaint, recognition, Agent).
-  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'text'];
+  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'text', 'rawDataUrl', 'relightCheck'];
 
   // Restores a snapshot into the live state while keeping the view. Nodes that
   // still exist keep their object identity (async work holds references to them).
@@ -464,9 +599,9 @@
       resolution: resolutions.includes(overrides.resolution) ? overrides.resolution : '1K',
       customWidth: overrides.customWidth ?? 1024,
       customHeight: overrides.customHeight ?? 1024,
-      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) ? 'ready' : 'waiting'),
+      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) || type === 'relight' ? 'ready' : 'waiting'),
       error: string(overrides.error),
-      job: normalizeJob(overrides.job),
+      job: type === 'relight' ? null : normalizeJob(overrides.job),
       example: overrides.example === true,
       ...nodeAnnotations(type, overrides),
     };
@@ -478,6 +613,10 @@
       node.svgSource = normalizeSvgSource(overrides.svgSource);
       node.repaint = normalizeRepaint(overrides.repaint);
       node.transparency = ['native','matte'].includes(overrides.transparency) ? overrides.transparency : '';
+      // Relight results keep the model's raw image and the drift check; other results never carry these keys.
+      if (hasImage({ dataUrl: overrides.rawDataUrl })) node.rawDataUrl = overrides.rawDataUrl;
+      const relightCheck = normalizeRelightCheck(overrides.relightCheck);
+      if (relightCheck) node.relightCheck = relightCheck;
     }
     if (['text', 'vision', 'agent'].includes(type)) node.text = string(overrides.text);
     if (type === 'text') node.document = normalizeDocument(overrides.document);
@@ -494,6 +633,10 @@
       const limit = Array.isArray(overrides.parts) ? maxLayers + 1 : maxLayers;
       Object.assign(node, layerMaskFields(overrides, normalizeLayers(overrides.layers, interruptLayers, limit), interruptLayers));
       bindPartDimensions(node);
+    }
+    if (type === 'relight') {
+      // The card shows a live render, never an image of its own; its source is whatever feeds it.
+      Object.assign(node, { dataUrl: '', width: 0, height: 0, sourceId: identifier(overrides.sourceId), relight: normalizeRelight(overrides.relight) });
     }
     state.nodes.push(node);
     return node;
@@ -514,6 +657,7 @@
   }
 
   function rolesFrom(source, restoring = false) {
+    if (source.type === 'relight') return relightOutgoing;
     if (source.type === 'result') return canReference(source) || restoring ? outgoingRoles.reference : undefined;
     return outgoingRoles[source.type];
   }
@@ -534,6 +678,9 @@
     if (target.type === 'layers' && (canReference(source) || (restoring && source.type === 'result'))) {
       purpose = layerRole;
     }
+    if (target.type === 'relight' && (canReference(source) || (restoring && source.type === 'result'))) {
+      purpose = relightSourceRole;
+    }
     if (purpose === roles[0]) {
       purpose = role ?? purpose;
       if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
@@ -541,8 +688,12 @@
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('结果只能连接一个来源');
     } else if (purpose === layerRole) {
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('图层组只能连接一个来源');
+    } else if (purpose === relightSourceRole) {
+      if (state.edges.some((edge) => edge.target === targetId)) throw new Error('打光只能连接一个图片来源');
     } else if (!purpose) {
-      throw new Error('参考图或已完成结果可以连到生图、文本、图像识别、Agent 或图层组，图像识别可以连到文本节点或 Agent，文本可以连到生图或 Agent，Agent 可以连到文本、生图或 Agent，生图节点可以连到结果节点');
+      if (target.type === 'relight') throw new Error('打光只接受一张参考图或已完成的结果作为图片来源');
+      if (source.type === 'relight') throw new Error('打光只能输出到结果节点');
+      throw new Error('参考图或已完成结果可以连到生图、文本、图像识别、Agent、图层组或打光，图像识别可以连到文本节点或 Agent，文本可以连到生图或 Agent，Agent 可以连到文本、生图或 Agent，生图节点可以连到结果节点');
     }
 
     assertAcyclic(state, sourceId, targetId);
@@ -564,7 +715,7 @@
     const id = savedId && !state.edges.some((edge) => edge.id === savedId) ? savedId : uid('edge');
     const edge = { id, source: sourceId, target: targetId, role: purpose };
     state.edges.push(edge);
-    if (purpose === layerRole) nodeById(state, targetId).sourceId = sourceId;
+    if (purpose === layerRole || purpose === relightSourceRole) nodeById(state, targetId).sourceId = sourceId;
     return edge;
   }
 
@@ -577,13 +728,19 @@
     if (index < 0) return null;
     const [removed] = state.nodes.splice(index, 1);
     state.edges = state.edges.filter((edge) => edge.source !== id && edge.target !== id);
+    for (const node of state.nodes) if (node.type === 'relight' && node.sourceId === id) node.sourceId = '';
     return removed;
   }
 
   function removeEdge(state, id) {
     const index = state.edges.findIndex((edge) => edge.id === id);
     if (index < 0) return null;
-    return state.edges.splice(index, 1)[0];
+    const [removed] = state.edges.splice(index, 1);
+    if (removed.role === relightSourceRole) {
+      const target = nodeById(state, removed.target);
+      if (target?.type === 'relight') target.sourceId = '';
+    }
+    return removed;
   }
 
   function setRole(state, id, role) {
@@ -770,6 +927,8 @@
       error: '',
       job: null,
       repaint: null,
+      // A copy starts unconnected; the caller decides whether to wire it to the same image.
+      ...(original.type === 'relight' ? { sourceId: '' } : {}),
     }, true);
   }
 
@@ -824,13 +983,14 @@
       const { existing, purpose } = checkConnection(staged, source, target, edge.role, true);
       if (existing || purpose !== edge.role) throw invalidClip();
       staged.edges.push({ id: uid('edge'), source, target, role: purpose });
-      if (purpose === layerRole) nodeById(staged, target).sourceId = source;
+      if (purpose === layerRole || purpose === relightSourceRole) nodeById(staged, target).sourceId = source;
     }
 
     for (const target of staged.nodes.slice(state.nodes.length)) {
       if (target.type === 'layers' && !staged.edges.some((edge) => edge.target === target.id)) {
         target.sourceId = ids.get(target.sourceId) ?? target.sourceId;
       }
+      if (target.type === 'relight' && !staged.edges.some((edge) => edge.target === target.id)) target.sourceId = '';
       if (target.type !== 'generate') continue;
       const bindings = linkedSources(staged, target.id, 'generate')
         .map(({ node }) => ({ id: node.id, name: names.get(node.id) }));
@@ -873,6 +1033,9 @@
         // Invalid saved links cannot prevent the rest of the board from opening.
       }
     }
+
+    // A relight card is fed only through its connection; a stale saved sourceId must not outlive a dropped edge.
+    for (const node of state.nodes) if (node.type === 'relight') node.sourceId = relightSource(state, node.id)?.id ?? '';
 
     const replacements = new Map(state.nodes.map((node) => [node.id, node.name]));
     for (const target of state.nodes) {
@@ -1002,6 +1165,89 @@
       repaint,
     });
     connect(state, sourceId, result.id, repaintRole);
+    return result;
+  }
+
+  // The image node feeding a relight card (null when it is not connected). The connection is authoritative;
+  // `node.sourceId` mirrors it for convenience.
+  function relightSource(state, relightId) {
+    if (nodeById(state, relightId)?.type !== 'relight') return null;
+    const edge = state.edges.find((item) => item.target === relightId && item.role === relightSourceRole);
+    return (edge && nodeById(state, edge.source)) || null;
+  }
+
+  // Relight cards fed by an image node, in canvas order (the toolbar reuses the card when there is exactly one).
+  function relightOf(state, sourceId) {
+    return state.edges
+      .filter((edge) => edge.source === sourceId && edge.role === relightSourceRole)
+      .map((edge) => nodeById(state, edge.target))
+      .filter((node) => node?.type === 'relight')
+      .sort((left, right) => state.nodes.indexOf(left) - state.nodes.indexOf(right));
+  }
+
+  // Adds a relight card to the right of an image and connects it. `overrides` may carry relight (parameters), name, x, y.
+  function addRelight(state, sourceId, overrides = {}) {
+    const source = nodeById(state, sourceId);
+    if (!source || !canReference(source) || !hasImage(source)) throw new Error('请选择要重新打光的图片。');
+    const position = downstreamPosition(state, source);
+    const node = addNode(state, 'relight', {
+      name: overrides?.name,
+      relight: overrides?.relight,
+      x: Number.isFinite(overrides?.x) ? overrides.x : position.x,
+      y: Number.isFinite(overrides?.y) ? overrides.y : position.y,
+    });
+    try {
+      connect(state, source.id, node.id);
+    } catch (error) {
+      removeNode(state, node.id);
+      throw error;
+    }
+    return node;
+  }
+
+  // Undo key shared by every write of one gesture: call `history.record(state, relightCheckpointKey(id, 'drag'))`
+  // before each write and `history.seal()` when the gesture ends, so a whole drag (or one slider pull) is one step.
+  function relightCheckpointKey(relightId, field) {
+    return `relight:${string(relightId)}:${string(field)}`;
+  }
+
+  const relightTuning = (relight) => JSON.stringify([relight.light, relight.ambient, relight.fill, relight.rim]);
+
+  // Applies a partial parameter patch (nested light / proxy / output objects are merged, not replaced) through
+  // normalizeRelight. Changing the light itself clears the preset name unless the patch names one. Returns whether
+  // anything changed, so a no-op edit can be discarded from the undo history.
+  function updateRelight(state, relightId, patch) {
+    const node = nodeById(state, relightId);
+    if (node?.type !== 'relight') throw new Error('请选择打光卡片。');
+    if (!isRecord(patch)) return false;
+    const before = normalizeRelight(node.relight);
+    const part = (key) => isRecord(patch[key]) ? patch[key] : {};
+    const next = normalizeRelight({
+      ...before, ...patch,
+      light: { ...before.light, ...part('light') },
+      proxy: { ...before.proxy, ...part('proxy') },
+      output: { ...before.output, ...part('output') },
+    });
+    if (!Object.hasOwn(patch, 'preset') && relightTuning(next) !== relightTuning(before)) next.preset = '';
+    if (JSON.stringify(next) === JSON.stringify(node.relight)) return false;
+    node.relight = next;
+    return true;
+  }
+
+  // Creates the result node below a relight card (one per requested variant). `job` is the frozen relight job.
+  function makeRelightResult(state, relightId, job = null) {
+    const card = nodeById(state, relightId);
+    if (card?.type !== 'relight') throw new Error('请选择要生成结果的打光卡片');
+    const source = relightSource(state, relightId);
+    const output = normalizeJob(job)?.output;
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, card),
+      name: `${card.name}结果`,
+      width: output?.width ?? source?.width,
+      height: output?.height ?? source?.height,
+      job,
+    });
+    connect(state, card.id, result.id);
     return result;
   }
 
@@ -1166,6 +1412,7 @@
     if (origin.type === 'generate') return makeResult(state, id);
     if (origin.type === 'vision') return ensureVisionText(state, id);
     if (origin.type === 'agent') return ensureAgentText(state, id);
+    if (origin.type === 'relight') return makeRelightResult(state, id);
     if (origin.type !== 'text' && (!canReference(origin) || !hasImage(origin))) throw new Error('请先为此节点载入图片');
 
     const generator = addNode(state, 'generate', downstreamPosition(state, origin));
@@ -1178,6 +1425,7 @@
     if (!origin) return [];
     if (direction === 'out') return Object.keys(rolesFrom(origin) ?? {});
     if (direction !== 'in') return [];
+    if (origin.type === 'relight') return ['reference'];
     if (origin.type === 'result' && state.edges.some((edge) => edge.target === id)) return [];
     return Object.keys(outgoingRoles).filter((type) => outgoingRoles[type][origin.type]);
   }
@@ -1217,10 +1465,12 @@
   globalThis.CanvasGraph = Object.freeze({
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
-    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
+    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, normalizeRelight, addRelight, relightOf, relightSource,
+    updateRelight, relightCheckpointKey, makeRelightResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
     setPartLabel, addPart, renamePart, mergeParts, removePart,
+    relightSourceRole, relightLimits, relightPresetKeys, relightDefaultSoftness,
     ratios, maxOutputSide, maxOutputPixels, historyLimit, resolutions, roles, outputFormats, maxSvgSourceBytes,
   });
 })();

@@ -6,6 +6,10 @@ import subprocess
 import sys
 
 
+WORK = Path(__file__).resolve().parent
+RELIGHT_ACTIONS = {'relight-open', 'relight-generate'}
+
+
 class ShellParser(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -59,6 +63,14 @@ def verify(directory):
     assert not used_ids - dom_ids, f'JS refers to missing IDs: {used_ids - dom_ids}'
     handlers = set(re.findall(r"\bcase '([\w-]+)'\s*:", script))
     assert not shell.actions - handlers, f'shell actions without handler cases: {shell.actions - handlers}'
+    template_actions = set(re.findall(r'''\bdata-action=["']([\w-]+)["']''', script))
+    relight_actions = RELIGHT_ACTIONS & (shell.actions | template_actions)
+    assert relight_actions <= handlers, f'relight actions without handler cases: {relight_actions - handlers}'
+
+    runtime = (WORK / 'runtime.js').read_text(encoding='utf-8')
+    preview = (WORK.parent / 'outputs' / 'preview-canvas.py').read_text(encoding='utf-8')
+    assert re.search(r"\blocalCanvasUrl\('/relight',", runtime), 'runtime must use the local /relight endpoint'
+    assert re.search(r'if endpoint == "/relight":\s+post_relight\(self, query_string\)', preview), 'missing POST /relight handler'
 
     expected_tags = {'app': 'div', 'nodes': 'div', 'edges': 'svg', 'dialog': 'dialog', 'file-input': 'input', 'canvas-demo': 'script'}
     for name, tag in expected_tags.items():

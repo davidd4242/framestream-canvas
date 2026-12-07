@@ -743,6 +743,94 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   .editor-panel[data-mode="edit"] .ep-body > .ep-sec:nth-of-type(2) { order: 1; }
   body.editor-open #toast { top: 112px; left: 50%; }
 }
+
+/* ---- 重新打光：画布上的打光卡片（缩略 3D 预览 + 摘要 + 生成）与结果徽标 ---- */
+:root { --rl-h: 58dvh; }
+.node.relight { width: 280px; height: 260px; }
+.rl-card { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.rl-thumb { position: relative; flex: 1; min-height: 0; margin: var(--s2) var(--s2) 0; border-radius: var(--r-ctl); overflow: hidden; background: #0c0c0c; border: 1px solid var(--line); }
+.rl-thumb canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.rl-chip { position: absolute; left: var(--s2); bottom: var(--s2); max-width: calc(100% - 16px); padding: 3px 9px; border-radius: var(--r-pill); background: rgba(0, 0, 0, 0.72); border: 1px solid var(--line-strong); font-size: var(--fs-sm); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.rl-chip.running { background: var(--text); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+.rl-chip.empty { color: var(--warn); border-color: var(--warn-line); }
+.rl-cardfoot { display: flex; align-items: center; gap: var(--s2); min-height: 42px; padding: 0 var(--s2) 0 var(--s3); font-size: var(--fs-sm); color: var(--muted); }
+.rl-cardfoot > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rl-cardfoot button { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; border-radius: var(--r-pill); font-size: var(--fs-sm); font-weight: 600; background: var(--accent); color: var(--accent-ink); }
+.rl-cardfoot button:hover { background: var(--accent-strong); }
+.rl-cardfoot button.stop { background: rgba(255, 255, 255, 0.14); color: var(--text); font-weight: 560; }
+.rl-cardfoot button .icon { width: 12px; height: 12px; }
+@media (prefers-reduced-motion: no-preference) { .node.relight.is-running .node-icon { animation: rl-breathe 1.4s ease-in-out infinite; } }
+.node.relight.is-running .node-icon { color: var(--pin); }
+@keyframes rl-breathe { 50% { opacity: 0.35; } }
+.rl-badge { position: absolute; top: var(--s2); left: var(--s2); z-index: 3; max-width: calc(100% - 16px); padding: 3px 9px; border-radius: var(--r-pill); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: help; }
+.rl-badge.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-line); }
+.rl-badge.info { background: rgba(0, 0, 0, 0.7); color: var(--muted); border: 1px solid var(--line-strong); font-weight: 500; }
+
+/* ---- 重新打光检查器：与编辑侧栏同一套占位（≥1100 停靠右侧、721–1099 右侧抽屉、≤720 底部抽屉） ---- */
+.rl-panel { z-index: 13; }
+#app.relight-open .agent-panel { display: none; }
+@media (min-width: 1100px) {
+  #app.relight-open .canvas { right: var(--ep-w); }
+  #app.relight-open .topbar { right: calc(var(--ep-w) + 12px); }
+}
+@media (max-width: 1099px) { .rl-panel { box-shadow: -16px 0 40px rgba(0, 0, 0, 0.5); } }
+.ep-title .rl-spacer { flex: 1; }
+.ep-title .icon-button { flex: none; }
+.rl-stage { position: relative; min-height: 0; border-radius: var(--r-panel); overflow: hidden; background: #0c0c0c; border: 1px solid var(--line); }
+/* 16:11 视窗：高度用容器宽度单位写死（网格行里 aspect-ratio / 百分比内边距会被当成循环依赖算成 0 高） */
+#rl-body { container-type: inline-size; }
+.rl-stage { flex: none; height: calc(100cqw * 11 / 16); }
+.rl-view { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none; }
+.rl-view:active { cursor: grabbing; }
+.rl-view:focus-visible { box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.7); }
+.rl-stage-tools { position: absolute; right: var(--s1); bottom: var(--s1); display: flex; gap: 2px; padding: 2px; border-radius: var(--r-ctl); background: rgba(0, 0, 0, 0.55); }
+.rl-stage-tools .icon-button { width: 30px; height: 30px; }
+.rl-stage-tools .icon-button[aria-pressed="true"] { color: var(--text); background: rgba(255, 255, 255, 0.14); }
+.rl-lowfi { position: absolute; top: var(--s2); right: var(--s2); padding: 2px 8px; border-radius: var(--r-pill); background: rgba(0, 0, 0, 0.6); border: 1px solid var(--line-strong); font-size: 11px; color: var(--muted); cursor: help; }
+.rl-summary { margin: 0; font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rl-controls { display: grid; gap: var(--s3); min-width: 0; }
+.rl-notice { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r-ctl); background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn); font-size: var(--fs-sm); line-height: 1.45; }
+.rl-sec { display: grid; gap: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); min-width: 0; }
+.rl-sec > summary { list-style: none; display: flex; align-items: center; gap: var(--s2); min-height: 28px; cursor: pointer; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); border-radius: var(--r-ctl); }
+.rl-sec > summary::-webkit-details-marker { display: none; }
+.rl-sec > summary:hover { color: var(--text); }
+.rl-sec > summary .icon { width: 14px; height: 14px; flex: none; transform: rotate(-90deg); transition: transform var(--ease); }
+.rl-sec[open] > summary .icon { transform: none; }
+.rl-sec > summary small { margin-left: auto; min-width: 0; font-weight: 400; color: var(--quiet); font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rl-sec-body { display: grid; gap: var(--s2); min-width: 0; }
+.rl-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s1); }
+.rl-preset { display: grid; gap: 2px; padding: 3px; border-radius: var(--r-ctl); border: 1px solid transparent; background: var(--card); font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; overflow: hidden; transition: border-color var(--ease), color var(--ease); }
+.rl-preset canvas { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 6px; background: #0c0c0c; }
+.rl-preset:hover { border-color: var(--line-hover); color: var(--text); }
+.rl-preset[aria-pressed="true"] { border-color: var(--accent); color: var(--text); }
+.rl-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) 62px; align-items: center; gap: var(--s2); font-size: var(--fs-sm); color: var(--muted); min-height: 28px; }
+.rl-row > output { text-align: right; font-variant-numeric: tabular-nums; color: var(--text); }
+.rl-row input[type="range"] { width: 100%; }
+.rl-num { width: 100%; min-width: 0; height: 26px; padding: 0 6px; background: var(--base); border: 1px solid var(--line-strong); border-radius: 6px; color: var(--text); font-size: var(--fs-sm); text-align: right; font-variant-numeric: tabular-nums; -moz-appearance: textfield; appearance: textfield; }
+.rl-num::-webkit-inner-spin-button, .rl-num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.rl-num:focus { border-color: rgba(255, 255, 255, 0.45); outline: none; }
+.rl-line { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; min-width: 0; font-size: var(--fs-sm); color: var(--muted); }
+.rl-line > .rl-label { flex: 0 0 56px; }
+.rl-line .seg { flex-wrap: wrap; border-radius: var(--r-panel); }
+.rl-xyz { font-variant-numeric: tabular-nums; color: var(--quiet); }
+.rl-swatch { width: 14px; height: 14px; flex: none; border-radius: 4px; border: 1px solid var(--line-strong); }
+.rl-describe summary { cursor: pointer; font-size: var(--fs-sm); color: var(--muted); }
+.rl-describe summary:hover { color: var(--text); }
+.rl-describe pre { margin: var(--s2) 0 0; padding: var(--s2) var(--s3); max-height: 30dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; color: #cfcfcf; background: #0e0e0e; border: 1px solid var(--line); border-radius: var(--r-ctl); user-select: text; }
+.rl-panel .field textarea { min-height: 54px; height: 60px; font-size: var(--fs-sm); }
+.ep-foot.rl-foot { display: grid; gap: var(--s1); }
+.rl-run { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-width: 0; }
+.rl-calls { flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-calls.offline { color: var(--warn); white-space: normal; line-height: 1.4; }
+.ep-foot .rl-run .button { flex: none; min-height: 34px; padding: 0 var(--s4); }
+.rl-error { margin: 0; font-size: var(--fs-sm); color: var(--bad); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) {
+  .rl-panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: var(--rl-h); border-left: 0; border-radius: var(--r-panel) var(--r-panel) 0 0; box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.5); }
+  #app.relight-open .navigation, #app.relight-open .dock { display: none; }
+  .rl-stage { height: 200px; }
+  .rl-presets { display: flex; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; }
+  .rl-preset { flex: 0 0 64px; scroll-snap-align: start; }
+}
 </style>
 </head>
 <body>
@@ -860,6 +948,18 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     <div class="ep-body" id="le-side"></div>
     <footer class="ep-foot" id="le-foot"></footer>
   </aside>
+
+  <aside class="editor-panel rl-panel" id="relight-panel" aria-label="重新打光检查器" hidden>
+    <header class="ep-head" id="rl-head"></header>
+    <div class="ep-body" id="rl-body">
+      <div class="rl-stage" id="rl-stage"><div class="rl-stage-tools" id="rl-stage-tools"></div></div>
+      <p class="rl-summary" id="rl-summary"></p>
+      <p class="sr-only" id="rl-live" aria-live="polite"></p>
+      <p class="sr-only" id="rl-keys">拖动光球移动光源，拖动空白处旋转视角，滚轮缩放视角，双击空白处复位；聚焦后方向键移动光源（按住 Shift 步长加大），PageUp / PageDown 调距离，[ 与 ] 调强度，F 前后翻面，0 复位视角，拖动中按 Esc 取消本次拖动。</p>
+      <div class="rl-controls" id="rl-controls"></div>
+    </div>
+    <footer class="ep-foot rl-foot" id="rl-foot"></footer>
+  </aside>
 </div>
 
 <div id="popover" class="glass" hidden></div>
@@ -885,6 +985,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const resultRole = '生成结果';
   const repaintRole = '局部重绘';
   const layerRole = '图层拆分';
+  const relightSourceRole = '打光源图';
   const ocrRole = '图片转文字';
   const visionImageRole = '识别参考图';
   const visionTextRole = '识别文本';
@@ -897,9 +998,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const maxOutputSide = 8192;
   const maxOutputPixels = 32_000_000;
   const historyLimit = 50;
-  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组' };
+  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组', relight: '打光' };
   const nodePins = {
     reference: '#67dfd0', generate: '#5faef2', result: '#efa270', text: '#c7a5e8', vision: '#c7a5e8', agent: '#9fa9f0', layers: '#e6bd72',
+    relight: '#f3d67a',
   };
   const outgoingRoles = {
     reference: { generate: roles[0], text: ocrRole, vision: visionImageRole, agent: agentImageRole },
@@ -908,6 +1010,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     vision: { text: visionTextRole, agent: agentContextRole },
     agent: { text: agentTextRole, generate: documentRole, agent: agentContextRole },
   };
+  // The relight card only ever outputs to result nodes. Like the layer group, its input and output are
+  // kept out of `outgoingRoles` so the generic wire picker (wireChoices) of existing node types is unchanged.
+  const relightOutgoing = { result: resultRole };
   const statuses = ['waiting', 'running', 'ready', 'error'];
   const maxLayers = 12;
   const layerStages = ['mask', 'fill', 'split', 'done'];
@@ -1107,6 +1212,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   function mediaCardSize(node) {
     if (node.type === 'generate') return { width: 296, height: 192 };
     if (node.type === 'vision') return { width: 312, height: 300 };
+    if (node.type === 'relight') return { width: 280, height: 260 };
     if (['text', 'agent'].includes(node.type)) return { width: 284, height: 176 };
     const maxWidth = node.type === 'result' ? 258 : 232;
     const placeholderHeight = node.type === 'result' ? 168 : 152;
@@ -1178,19 +1284,148 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (width * height > maxOutputPixels) throw new Error('输出最多支持 3200 万像素，请调小宽度或高度');
   }
 
+  // Relight card parameters (docs: work/design-relight.md §4.3). Every field is validated, clamped or
+  // replaced by its default, so a damaged or hand-edited value can never reach the renderer or the prompt.
+  const relightLightTypes = Object.freeze(['sun', 'moon', 'lamp']);
+  const relightPresetKeys = Object.freeze(['top', 'left', 'right', 'back', 'under', 'rembrandt', 'butterfly', 'noon', 'dusk', 'moonlit']);
+  const relightShadings = Object.freeze(['study', 'soft']);
+  const relightBuilds = Object.freeze(['head', 'bust']);
+  const relightComposes = Object.freeze(['transfer', 'raw']);
+  const relightFacings = Object.freeze([-90, -45, 0, 45, 90]);
+  const relightDefaultSoftness = Object.freeze({ sun: 0.1, moon: 0.3, lamp: 0.4 });
+  const relightNoteLimit = 500;
+  const relightPromptLimit = 12000;
+  const relightLimits = Object.freeze({
+    azimuth: Object.freeze([-180, 180]), elevation: Object.freeze([-85, 85]), distance: Object.freeze([0.8, 4]),
+    intensity: Object.freeze([0, 2]), temperature: Object.freeze([1800, 12000]), softness: Object.freeze([0, 1]),
+    time: Object.freeze([5, 19]), moonPhase: Object.freeze([0, 1]), ambient: Object.freeze([0, 1]), fill: Object.freeze([0, 1]),
+    rim: Object.freeze([0, 1]), pitch: Object.freeze([-20, 20]), variants: Object.freeze([1, 4]),
+  });
+
+  // Finite numbers and numeric strings only; booleans, null, '' and NaN are not numbers here.
+  function finiteNumber(value) {
+    if (typeof value === 'string' && value.trim()) value = Number(value);
+    return typeof value === 'number' && Number.isFinite(value) ? value + 0 : null; // + 0 turns -0 into 0
+  }
+
+  function clampedNumber(value, [min, max], fallback) {
+    const number = finiteNumber(value);
+    return number === null ? fallback : Math.min(max, Math.max(min, number));
+  }
+
+  // Azimuth is an angle: 190 means 170 degrees the other way round, not "the limit".
+  function wrappedAzimuth(value, fallback) {
+    const number = finiteNumber(value);
+    if (number === null) return fallback;
+    const wrapped = ((((number + 180) % 360) + 360) % 360) - 180;
+    return wrapped === -180 && number > 0 ? 180 : wrapped;
+  }
+
+  function choice(value, allowed, fallback) {
+    return allowed.includes(value) ? value : fallback;
+  }
+
+  function relightNote(value) {
+    return Array.from(string(value).replaceAll('\0', '')).slice(0, relightNoteLimit).join('');
+  }
+
+  function normalizeRelight(value) {
+    const source = isRecord(value) ? value : {};
+    const light = isRecord(source.light) ? source.light : {};
+    const proxy = isRecord(source.proxy) ? source.proxy : {};
+    const output = isRecord(source.output) ? source.output : {};
+    const type = choice(light.type, relightLightTypes, 'sun');
+    const temperature = finiteNumber(light.temperature);
+    const facing = finiteNumber(proxy.facing);
+    return {
+      v: 1,
+      preset: choice(source.preset, relightPresetKeys, ''),
+      light: {
+        type,
+        azimuth: wrappedAzimuth(light.azimuth, 35),
+        elevation: clampedNumber(light.elevation, relightLimits.elevation, 35),
+        distance: clampedNumber(light.distance, relightLimits.distance, 2),
+        intensity: clampedNumber(light.intensity, relightLimits.intensity, 1),
+        temperature: temperature === null ? null : clampedNumber(temperature, relightLimits.temperature, null),
+        softness: clampedNumber(light.softness, relightLimits.softness, relightDefaultSoftness[type]),
+        time: clampedNumber(light.time, relightLimits.time, 12.5),
+        moonPhase: clampedNumber(light.moonPhase, relightLimits.moonPhase, 1),
+      },
+      ambient: clampedNumber(source.ambient, relightLimits.ambient, 0.25),
+      fill: clampedNumber(source.fill, relightLimits.fill, 0.2),
+      rim: clampedNumber(source.rim, relightLimits.rim, 0),
+      shading: choice(source.shading, relightShadings, 'study'),
+      proxy: {
+        facing: facing !== null && relightFacings.includes(Math.round(facing)) ? Math.round(facing) + 0 : 0,
+        pitch: clampedNumber(proxy.pitch, relightLimits.pitch, 0),
+        build: choice(proxy.build, relightBuilds, 'bust'),
+      },
+      output: {
+        keepAlpha: output.keepAlpha !== false,
+        compose: choice(output.compose, relightComposes, 'transfer'),
+        withReference: output.withReference !== false,
+        note: relightNote(output.note),
+      },
+      variants: Math.round(clampedNumber(source.variants, relightLimits.variants, 1)),
+    };
+  }
+
+  // Alignment check written next to a relight result: how far the model drifted from the source, and how it was composed.
+  function normalizeRelightCheck(value) {
+    const drift = isRecord(value) ? finiteNumber(value.drift) : null;
+    if (drift === null) return null;
+    return { drift: Math.max(0, drift), mode: string(value.mode).trim().slice(0, 32) };
+  }
+
+  const relightImage = (value) => isRecord(value) && hasImage(value) ? { ...value, dataUrl: value.dataUrl } : null;
+
+  // Keeps only finite numbers of a free-form record (the crop box recorded while preparing the source image).
+  function finiteRecord(value) {
+    if (!isRecord(value)) return null;
+    const entries = Object.entries(value).filter(([, item]) => typeof item === 'number' && Number.isFinite(item));
+    return entries.length ? Object.fromEntries(entries) : null;
+  }
+
+  // A relight job is frozen at submit time: the flattened source, the optional lighting reference and the
+  // prompt are exactly what is sent again on retry. Anything that cannot be resent safely drops the job.
+  function normalizeRelightJob(job, normalized) {
+    const source = relightImage(job.source);
+    const lighting = job.lighting === undefined || job.lighting === null ? null : relightImage(job.lighting);
+    const { output, prompt } = normalized;
+    if (!source || (job.lighting != null && !lighting) || !isRecord(job.relight)) return null;
+    if (!prompt.trim() || prompt.length > relightPromptLimit || prompt.includes('\0')) return null;
+    if (output.format !== 'png' || !['transparent', 'opaque'].includes(output.background)) return null;
+    const prep = isRecord(job.prep) ? job.prep : {};
+    const scale = finiteNumber(prep.scale);
+    delete normalized.textReferences;
+    return Object.assign(normalized, {
+      type: 'relight',
+      variants: 1,
+      references: [],
+      nodeId: identifier(job.nodeId),
+      sourceId: identifier(job.sourceId),
+      source,
+      lighting,
+      prep: { ...prep, crop: finiteRecord(prep.crop), scale: scale !== null && scale > 0 ? scale : 1, alphaFrom: prep.alphaFrom === 'source' ? 'source' : null },
+      relight: normalizeRelight(job.relight),
+    });
+  }
+
   // Saved drafts may carry a job written by older versions or damaged on disk.
   // A job that cannot be resent safely is dropped instead of breaking retry or hand-off.
   function normalizeJob(job) {
     if (!isRecord(job)) return null;
     const { output } = job;
-    if (!isRecord(output) || !Array.isArray(job.references) || typeof job.prompt !== 'string') return null;
+    const relightJob = job.type === 'relight';
+    if (!isRecord(output) || typeof job.prompt !== 'string' || (!relightJob && !Array.isArray(job.references))) return null;
     const width = positiveInteger(output.width);
     const height = positiveInteger(output.height);
     if (!width || !height || width > maxOutputSide || height > maxOutputSide || width * height > maxOutputPixels) return null;
-    const references = job.references.filter((ref) => isRecord(ref) && typeof ref.dataUrl === 'string');
+    const references = relightJob ? [] : job.references.filter((ref) => isRecord(ref) && typeof ref.dataUrl === 'string');
     const textReferences = Array.isArray(job.textReferences)
       ? job.textReferences.filter((ref) => isRecord(ref) && typeof ref.text === 'string') : [];
     const normalized = { ...job, variants: variantCount(job.variants), fields: fieldsFrom(job.fields), output: { ...output, width, height }, references };
+    if (relightJob) return normalizeRelightJob(job, normalized);
     if (job.type === 'layers') {
       const layerId = identifier(job.layerId).trim();
       if (!layerId || output.format !== 'png' || output.background !== 'transparent'
@@ -1216,7 +1451,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   }
 
   // Fields written by background work (generation, repaint, recognition, Agent).
-  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'text'];
+  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'text', 'rawDataUrl', 'relightCheck'];
 
   // Restores a snapshot into the live state while keeping the view. Nodes that
   // still exist keep their object identity (async work holds references to them).
@@ -1335,9 +1570,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       resolution: resolutions.includes(overrides.resolution) ? overrides.resolution : '1K',
       customWidth: overrides.customWidth ?? 1024,
       customHeight: overrides.customHeight ?? 1024,
-      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) ? 'ready' : 'waiting'),
+      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) || type === 'relight' ? 'ready' : 'waiting'),
       error: string(overrides.error),
-      job: normalizeJob(overrides.job),
+      job: type === 'relight' ? null : normalizeJob(overrides.job),
       example: overrides.example === true,
       ...nodeAnnotations(type, overrides),
     };
@@ -1349,6 +1584,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       node.svgSource = normalizeSvgSource(overrides.svgSource);
       node.repaint = normalizeRepaint(overrides.repaint);
       node.transparency = ['native','matte'].includes(overrides.transparency) ? overrides.transparency : '';
+      // Relight results keep the model's raw image and the drift check; other results never carry these keys.
+      if (hasImage({ dataUrl: overrides.rawDataUrl })) node.rawDataUrl = overrides.rawDataUrl;
+      const relightCheck = normalizeRelightCheck(overrides.relightCheck);
+      if (relightCheck) node.relightCheck = relightCheck;
     }
     if (['text', 'vision', 'agent'].includes(type)) node.text = string(overrides.text);
     if (type === 'text') node.document = normalizeDocument(overrides.document);
@@ -1365,6 +1604,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       const limit = Array.isArray(overrides.parts) ? maxLayers + 1 : maxLayers;
       Object.assign(node, layerMaskFields(overrides, normalizeLayers(overrides.layers, interruptLayers, limit), interruptLayers));
       bindPartDimensions(node);
+    }
+    if (type === 'relight') {
+      // The card shows a live render, never an image of its own; its source is whatever feeds it.
+      Object.assign(node, { dataUrl: '', width: 0, height: 0, sourceId: identifier(overrides.sourceId), relight: normalizeRelight(overrides.relight) });
     }
     state.nodes.push(node);
     return node;
@@ -1385,6 +1628,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   }
 
   function rolesFrom(source, restoring = false) {
+    if (source.type === 'relight') return relightOutgoing;
     if (source.type === 'result') return canReference(source) || restoring ? outgoingRoles.reference : undefined;
     return outgoingRoles[source.type];
   }
@@ -1405,6 +1649,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (target.type === 'layers' && (canReference(source) || (restoring && source.type === 'result'))) {
       purpose = layerRole;
     }
+    if (target.type === 'relight' && (canReference(source) || (restoring && source.type === 'result'))) {
+      purpose = relightSourceRole;
+    }
     if (purpose === roles[0]) {
       purpose = role ?? purpose;
       if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
@@ -1412,8 +1659,12 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('结果只能连接一个来源');
     } else if (purpose === layerRole) {
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('图层组只能连接一个来源');
+    } else if (purpose === relightSourceRole) {
+      if (state.edges.some((edge) => edge.target === targetId)) throw new Error('打光只能连接一个图片来源');
     } else if (!purpose) {
-      throw new Error('参考图或已完成结果可以连到生图、文本、图像识别、Agent 或图层组，图像识别可以连到文本节点或 Agent，文本可以连到生图或 Agent，Agent 可以连到文本、生图或 Agent，生图节点可以连到结果节点');
+      if (target.type === 'relight') throw new Error('打光只接受一张参考图或已完成的结果作为图片来源');
+      if (source.type === 'relight') throw new Error('打光只能输出到结果节点');
+      throw new Error('参考图或已完成结果可以连到生图、文本、图像识别、Agent、图层组或打光，图像识别可以连到文本节点或 Agent，文本可以连到生图或 Agent，Agent 可以连到文本、生图或 Agent，生图节点可以连到结果节点');
     }
 
     assertAcyclic(state, sourceId, targetId);
@@ -1435,7 +1686,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const id = savedId && !state.edges.some((edge) => edge.id === savedId) ? savedId : uid('edge');
     const edge = { id, source: sourceId, target: targetId, role: purpose };
     state.edges.push(edge);
-    if (purpose === layerRole) nodeById(state, targetId).sourceId = sourceId;
+    if (purpose === layerRole || purpose === relightSourceRole) nodeById(state, targetId).sourceId = sourceId;
     return edge;
   }
 
@@ -1448,13 +1699,19 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (index < 0) return null;
     const [removed] = state.nodes.splice(index, 1);
     state.edges = state.edges.filter((edge) => edge.source !== id && edge.target !== id);
+    for (const node of state.nodes) if (node.type === 'relight' && node.sourceId === id) node.sourceId = '';
     return removed;
   }
 
   function removeEdge(state, id) {
     const index = state.edges.findIndex((edge) => edge.id === id);
     if (index < 0) return null;
-    return state.edges.splice(index, 1)[0];
+    const [removed] = state.edges.splice(index, 1);
+    if (removed.role === relightSourceRole) {
+      const target = nodeById(state, removed.target);
+      if (target?.type === 'relight') target.sourceId = '';
+    }
+    return removed;
   }
 
   function setRole(state, id, role) {
@@ -1641,6 +1898,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       error: '',
       job: null,
       repaint: null,
+      // A copy starts unconnected; the caller decides whether to wire it to the same image.
+      ...(original.type === 'relight' ? { sourceId: '' } : {}),
     }, true);
   }
 
@@ -1695,13 +1954,14 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       const { existing, purpose } = checkConnection(staged, source, target, edge.role, true);
       if (existing || purpose !== edge.role) throw invalidClip();
       staged.edges.push({ id: uid('edge'), source, target, role: purpose });
-      if (purpose === layerRole) nodeById(staged, target).sourceId = source;
+      if (purpose === layerRole || purpose === relightSourceRole) nodeById(staged, target).sourceId = source;
     }
 
     for (const target of staged.nodes.slice(state.nodes.length)) {
       if (target.type === 'layers' && !staged.edges.some((edge) => edge.target === target.id)) {
         target.sourceId = ids.get(target.sourceId) ?? target.sourceId;
       }
+      if (target.type === 'relight' && !staged.edges.some((edge) => edge.target === target.id)) target.sourceId = '';
       if (target.type !== 'generate') continue;
       const bindings = linkedSources(staged, target.id, 'generate')
         .map(({ node }) => ({ id: node.id, name: names.get(node.id) }));
@@ -1744,6 +2004,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
         // Invalid saved links cannot prevent the rest of the board from opening.
       }
     }
+
+    // A relight card is fed only through its connection; a stale saved sourceId must not outlive a dropped edge.
+    for (const node of state.nodes) if (node.type === 'relight') node.sourceId = relightSource(state, node.id)?.id ?? '';
 
     const replacements = new Map(state.nodes.map((node) => [node.id, node.name]));
     for (const target of state.nodes) {
@@ -1873,6 +2136,89 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       repaint,
     });
     connect(state, sourceId, result.id, repaintRole);
+    return result;
+  }
+
+  // The image node feeding a relight card (null when it is not connected). The connection is authoritative;
+  // `node.sourceId` mirrors it for convenience.
+  function relightSource(state, relightId) {
+    if (nodeById(state, relightId)?.type !== 'relight') return null;
+    const edge = state.edges.find((item) => item.target === relightId && item.role === relightSourceRole);
+    return (edge && nodeById(state, edge.source)) || null;
+  }
+
+  // Relight cards fed by an image node, in canvas order (the toolbar reuses the card when there is exactly one).
+  function relightOf(state, sourceId) {
+    return state.edges
+      .filter((edge) => edge.source === sourceId && edge.role === relightSourceRole)
+      .map((edge) => nodeById(state, edge.target))
+      .filter((node) => node?.type === 'relight')
+      .sort((left, right) => state.nodes.indexOf(left) - state.nodes.indexOf(right));
+  }
+
+  // Adds a relight card to the right of an image and connects it. `overrides` may carry relight (parameters), name, x, y.
+  function addRelight(state, sourceId, overrides = {}) {
+    const source = nodeById(state, sourceId);
+    if (!source || !canReference(source) || !hasImage(source)) throw new Error('请选择要重新打光的图片。');
+    const position = downstreamPosition(state, source);
+    const node = addNode(state, 'relight', {
+      name: overrides?.name,
+      relight: overrides?.relight,
+      x: Number.isFinite(overrides?.x) ? overrides.x : position.x,
+      y: Number.isFinite(overrides?.y) ? overrides.y : position.y,
+    });
+    try {
+      connect(state, source.id, node.id);
+    } catch (error) {
+      removeNode(state, node.id);
+      throw error;
+    }
+    return node;
+  }
+
+  // Undo key shared by every write of one gesture: call `history.record(state, relightCheckpointKey(id, 'drag'))`
+  // before each write and `history.seal()` when the gesture ends, so a whole drag (or one slider pull) is one step.
+  function relightCheckpointKey(relightId, field) {
+    return `relight:${string(relightId)}:${string(field)}`;
+  }
+
+  const relightTuning = (relight) => JSON.stringify([relight.light, relight.ambient, relight.fill, relight.rim]);
+
+  // Applies a partial parameter patch (nested light / proxy / output objects are merged, not replaced) through
+  // normalizeRelight. Changing the light itself clears the preset name unless the patch names one. Returns whether
+  // anything changed, so a no-op edit can be discarded from the undo history.
+  function updateRelight(state, relightId, patch) {
+    const node = nodeById(state, relightId);
+    if (node?.type !== 'relight') throw new Error('请选择打光卡片。');
+    if (!isRecord(patch)) return false;
+    const before = normalizeRelight(node.relight);
+    const part = (key) => isRecord(patch[key]) ? patch[key] : {};
+    const next = normalizeRelight({
+      ...before, ...patch,
+      light: { ...before.light, ...part('light') },
+      proxy: { ...before.proxy, ...part('proxy') },
+      output: { ...before.output, ...part('output') },
+    });
+    if (!Object.hasOwn(patch, 'preset') && relightTuning(next) !== relightTuning(before)) next.preset = '';
+    if (JSON.stringify(next) === JSON.stringify(node.relight)) return false;
+    node.relight = next;
+    return true;
+  }
+
+  // Creates the result node below a relight card (one per requested variant). `job` is the frozen relight job.
+  function makeRelightResult(state, relightId, job = null) {
+    const card = nodeById(state, relightId);
+    if (card?.type !== 'relight') throw new Error('请选择要生成结果的打光卡片');
+    const source = relightSource(state, relightId);
+    const output = normalizeJob(job)?.output;
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, card),
+      name: `${card.name}结果`,
+      width: output?.width ?? source?.width,
+      height: output?.height ?? source?.height,
+      job,
+    });
+    connect(state, card.id, result.id);
     return result;
   }
 
@@ -2037,6 +2383,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (origin.type === 'generate') return makeResult(state, id);
     if (origin.type === 'vision') return ensureVisionText(state, id);
     if (origin.type === 'agent') return ensureAgentText(state, id);
+    if (origin.type === 'relight') return makeRelightResult(state, id);
     if (origin.type !== 'text' && (!canReference(origin) || !hasImage(origin))) throw new Error('请先为此节点载入图片');
 
     const generator = addNode(state, 'generate', downstreamPosition(state, origin));
@@ -2049,6 +2396,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (!origin) return [];
     if (direction === 'out') return Object.keys(rolesFrom(origin) ?? {});
     if (direction !== 'in') return [];
+    if (origin.type === 'relight') return ['reference'];
     if (origin.type === 'result' && state.edges.some((edge) => edge.target === id)) return [];
     return Object.keys(outgoingRoles).filter((type) => outgoingRoles[type][origin.type]);
   }
@@ -2088,15 +2436,655 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   globalThis.CanvasGraph = Object.freeze({
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
-    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
+    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, normalizeRelight, addRelight, relightOf, relightSource,
+    updateRelight, relightCheckpointKey, makeRelightResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
     setPartLabel, addPart, renamePart, mergeParts, removePart,
+    relightSourceRole, relightLimits, relightPresetKeys, relightDefaultSoftness,
     ratios, maxOutputSide, maxOutputPixels, historyLimit, resolutions, roles, outputFormats, maxSvgSourceBytes,
   });
 })();
 </script>
-<script>(() => {
+<script>// 重新打光 · 打光数学（纯函数，无 DOM），design-relight.md §2.3/§2.6/§3.3/§4.3–4.4。
+// X 画面右、Y 上、Z 朝观者；θ 0°=正前、+90°=画面右；φ +90°=头顶；区间左闭右开。
+(() => {
+'use strict';
+const RAD = Math.PI / 180;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const num = (v, d, a, b) => (v !== null && v !== '' && Number.isFinite(+v) ? clamp(+v, a, b) : d);
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const wrap = (deg) => { const a = (((deg + 180) % 360) + 360) % 360 - 180; return a === -180 ? 180 : a; };
+const obj = (v) => (v && typeof v === 'object' ? v : {});
+
+const toXYZ = (az, el, r = 1) => ({ x: r * Math.cos(el * RAD) * Math.sin(az * RAD), y: r * Math.sin(el * RAD), z: r * Math.cos(el * RAD) * Math.cos(az * RAD) });
+function fromXYZ(x, y, z) {
+  const distance = Math.hypot(x, y, z);
+  return distance ? { azimuth: Math.atan2(x, z) / RAD, elevation: Math.atan2(y, Math.hypot(x, z)) / RAD, distance } : { azimuth: 0, elevation: 0, distance: 0 };
+}
+
+// 每 45° 一区（正前方 = -22.5～22.5）；角色正面时画面右 = 角色左
+const AZ = [['back', '正后方', '角色正后方'], ['backLeft', '画面左后方', '角色右侧后方'], ['left', '画面左侧', '角色右侧'], ['frontLeft', '画面左前方', '角色右侧前方'],
+  ['front', '正前方', '角色正前方'], ['frontRight', '画面右前方', '角色左侧前方'], ['right', '画面右侧', '角色左侧'], ['backRight', '画面右后方', '角色左侧后方']];
+const EL = [[-Infinity, 'below', '下方（底光）'], [-45, 'low', '略低于头部'], [-10, 'level', '与头部齐平'], [15, 'above', '斜上方'], [45, 'high', '高位斜上方'], [75, 'top', '正上方（顶光）']];
+const row = (v, rows) => rows.reduce((hit, r) => (v >= r[0] ? r : hit), rows[0]);
+const azimuthZone = (az) => { const [key, label, character] = AZ[Math.floor((wrap(az) + 202.5) / 45) % 8]; return { key, label, character }; };
+const elevationZone = (el) => { const r = row(el, EL); return { key: r[1], label: r[2] }; };
+const characterZone = (az, facing = 0) => azimuthZone(az - facing);
+function place(az, el) {
+  const a = azimuthZone(az).label, e = elevationZone(el).key;
+  return e === 'top' ? '头顶正上方' : e === 'below' ? a + '的下方' : a + { high: '高位斜上方', above: '斜上方', level: '与头部齐平的高度', low: '略低于头部的位置' }[e];
+}
+
+// 色温 → 线性 RGB：Kim 2002 普朗克轨迹样条 → XYZ → sRGB，最大通道归一
+function kelvinRGB(kelvin) {
+  const T = clamp(+kelvin || 6500, 1667, 25000), t = 1e3 / T, p = (c, v) => c.reduce((s, k) => s * v + k, 0);
+  const x = T <= 4000 ? p([-0.2661239, -0.2343589, 0.8776956, 0.17991], t) : p([-3.0258469, 2.1070379, 0.2226347, 0.24039], t);
+  const y = p(T <= 2222 ? [-1.1063814, -1.3481102, 2.18555832, -0.20219683] : T <= 4000 ? [-0.9549476, -1.37418593, 2.09137015, -0.16748867] : [3.081758, -5.8733867, 3.75112997, -0.37001483], x);
+  const X = x / y, Z = (1 - x - y) / y;
+  const rgb = [3.2406 * X - 1.5372 - 0.4986 * Z, -0.9689 * X + 1.8758 + 0.0415 * Z, 0.0557 * X - 0.204 + 1.057 * Z].map((v) => Math.max(0, v));
+  const m = Math.max(...rgb);
+  return rgb.map((v) => v / m);
+}
+const toHex = (rgb) => '#' + rgb.map((v) => Math.round(255 * clamp(v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055, 0, 1)).toString(16).padStart(2, '0')).join('');
+const kelvinHex = (k) => toHex(kelvinRGB(k));
+const hexLinear = (hex) => [1, 3, 5].map((i) => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+const luminance = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+
+// half = 'am' / 'pm'
+const sunElevation = (h) => clamp(65 * Math.sin(Math.PI * (h - 6) / 12), -10, 65);
+const sunTimeFromElevation = (el, half = 'pm') => { const s = Math.asin(clamp(el, -10, 65) / 65) * 12 / Math.PI; return clamp(half === 'am' ? 6 + s : 18 - s, 5, 19); };
+const sunHalf = (h) => (h < 12 ? 'am' : 'pm');
+const sunTemperature = (el) => (el <= 0 ? 2000 : el <= 10 ? 2000 + 150 * el : el <= 30 ? 3500 + 75 * (el - 10) : 5000 + 800 * (Math.min(el, 65) - 30) / 35);
+const sunIntensity = (el) => smoothstep(-5, 15, el);
+const moonBrightness = (phase) => 0.05 + 0.95 * clamp(+phase || 0, 0, 1) ** 1.5;
+
+// 默认值（§4.3）与宽松补全；严格规范化在 graph.js
+const SOFT = { sun: 0.1, moon: 0.3, lamp: 0.4 }, FACINGS = [-90, -45, 0, 45, 90];
+function withDefaults(value) {
+  const v = obj(value), l = obj(v.light), p = obj(v.proxy), o = obj(v.output), type = Object.hasOwn(SOFT, l.type) ? l.type : 'sun';
+  return {
+    v: 1, preset: Object.hasOwn(PRESETS, v.preset) ? v.preset : '',
+    light: {
+      type, azimuth: wrap(num(l.azimuth, 35, -1e6, 1e6)), elevation: num(l.elevation, 35, -85, 85), distance: num(l.distance, 2, 0.8, 4),
+      intensity: num(l.intensity, 1, 0, 2), temperature: num(l.temperature, null, 1800, 12000), softness: num(l.softness, SOFT[type], 0, 1),
+      time: num(l.time, 12.5, 5, 19), moonPhase: num(l.moonPhase, 1, 0, 1),
+    },
+    ambient: num(v.ambient, 0.25, 0, 1), fill: num(v.fill, 0.2, 0, 1), rim: num(v.rim, 0, 0, 1), shading: v.shading === 'soft' ? 'soft' : 'study',
+    proxy: { facing: FACINGS.reduce((a, b) => (Math.abs(b - num(p.facing, 0, -90, 90)) < Math.abs(a - num(p.facing, 0, -90, 90)) ? b : a)), pitch: num(p.pitch, 0, -20, 20), build: p.build === 'head' ? 'head' : 'bust' },
+    output: { keepAlpha: o.keepAlpha !== false, compose: o.compose === 'raw' ? 'raw' : 'transfer', withReference: o.withReference !== false, note: typeof o.note === 'string' ? o.note.slice(0, 500) : '' },
+    variants: Math.round(num(v.variants, 1, 1, 4)),
+  };
+}
+
+// 预设（§4.4）；relative = 相对角色朝向；黄昏时间由仰角 8° 反算
+const P = (name, type, azimuth, elevation, intensity, temperature, softness, fill, ambient, rim, extra) =>
+  ({ name, type, azimuth, elevation, intensity, temperature, softness, fill, ambient, rim, ...extra });
+const PRESETS = {
+  top: P('顶光', 'lamp', 0, 80, 1, 5000, 0.4, 0.15, 0.2, 0), left: P('左侧光', 'lamp', -90, 10, 1, 5000, 0.3, 0.1, 0.15, 0),
+  right: P('右侧光', 'lamp', 90, 10, 1, 5000, 0.3, 0.1, 0.15, 0), back: P('逆光', 'lamp', 180, 20, 1.2, 5500, 0.5, 0.2, 0.25, 0.8),
+  under: P('底光', 'lamp', 0, -60, 0.9, 4500, 0.4, 0.05, 0.1, 0),
+  rembrandt: P('伦勃朗光', 'lamp', 45, 40, 1, 3800, 0.35, 0.25, 0.2, 0, { relative: true }),
+  butterfly: P('蝴蝶光', 'lamp', 0, 50, 1, 5200, 0.5, 0.3, 0.25, 0, { relative: true }),
+  noon: P('正午阳光', 'sun', 20, 65, 1.3, null, 0.1, 0.2, 0.35, 0, { time: 12 }),
+  dusk: P('黄昏', 'sun', -60, 8, 1, null, 0.2, 0.15, 0.3, 0.3, { time: Math.round(sunTimeFromElevation(8) * 100) / 100 }),
+  moonlit: P('月夜', 'moon', 60, 35, 1, null, 0.3, 0.1, 0.15, 0.4, { moonPhase: 1 }),
+};
+const PRESET_KEYS = Object.keys(PRESETS);
+function applyPreset(relight, key) {
+  const r = withDefaults(relight), p = Object.hasOwn(PRESETS, key) && PRESETS[key];
+  if (!p) return r;
+  r.preset = key;
+  Object.assign(r.light, { type: p.type, azimuth: wrap(p.azimuth + (p.relative ? r.proxy.facing : 0)), elevation: p.elevation, intensity: p.intensity, temperature: p.temperature, softness: p.softness });
+  if (p.time) r.light.time = p.time;
+  if (p.moonPhase) r.light.moonPhase = p.moonPhase;
+  return Object.assign(r, { fill: p.fill, ambient: p.ambient, rim: p.rim });
+}
+function setFacing(relight, facing) {
+  const r = withDefaults(relight), next = withDefaults({ proxy: { facing } }).proxy.facing;
+  if (PRESETS[r.preset]?.relative) r.light.azimuth = wrap(r.light.azimuth + next - r.proxy.facing);
+  r.proxy.facing = next;
+  return r;
+}
+const effectiveTemperature = (l) => l.temperature ?? (l.type === 'sun' ? sunTemperature(l.elevation) : l.type === 'moon' ? 8000 : 4500);
+
+const pick = (v, rows) => row(v, rows)[1];
+const intensityWord = (i) => pick(Math.round(i * 100), [[-Infinity, '微弱'], [40, '柔和'], [80, '正常'], [120, '强烈'], [160, '非常强烈、高对比']]);
+const colorWord = (k) => pick(k, [[-Infinity, '橙红烛光'], [2600, '暖橙黄'], [3500, '暖黄'], [4500, '中性偏暖'], [5500, '中性白'], [6500, '冷白'], [8000, '冷蓝']]);
+const softnessWord = (s) => pick(s, [[-Infinity, '硬光，投影边缘清晰'], [0.2, '中等，投影边缘略柔'], [0.6, '柔光，几乎没有清晰投影']]);
+const levelWord = (v) => (v <= 0 ? '无' : v <= 0.25 ? '较弱' : v <= 0.6 ? '中等' : '较强');
+const sourceWord = (l) => ({ moon: '月光', lamp: '人造灯光' })[l.type] || (l.elevation > 30 ? '直射阳光' : '低角度阳光');
+const ambientWord = (l) => ({ moon: '深蓝', lamp: '中性灰' })[l.type] || (l.elevation >= 15 ? '天空蓝' : '暮色橙紫');
+const period = (h) => pick(h, [[-Infinity, '清晨'], [8, '上午'], [11, '正午'], [13, '午后'], [16.5, '黄昏']]);
+
+function effectText(r) {
+  const { azimuth, elevation } = r.light, el = elevationZone(elevation).key, az = azimuthZone(azimuth).key, rel = characterZone(azimuth, r.proxy.facing).key;
+  if (r.preset === 'rembrandt') return '背光一侧脸颊出现三角形亮区。';
+  if (r.preset === 'butterfly') return '鼻子正下方出现蝴蝶形小投影。';
+  if (el === 'top') return '眼窝和鼻下有明显阴影，头顶与肩部最亮。';
+  if (el === 'below') return '下巴、鼻底、眉弓下侧被照亮，额头和头顶偏暗，有戏剧化的不安感。';
+  if (az === 'back') return '角色大部分处于阴影中，只有头发和肩部边缘被照亮形成亮边。';
+  const [side, other] = azimuth > 0 ? ['右', '左'] : ['左', '右'];
+  if (/back/.test(rel + az)) return `画面${side}侧的头发、脸颊与肩部边缘被照亮形成亮边，面向观者的一面大部分在阴影里。`;
+  const text = rel === 'left' || rel === 'right' ? '脸部约一半受光一半在阴影里，明暗交界沿鼻梁。'
+    : az === 'front' ? '正面受光均匀，阴影较少，主要落在下巴下方与颈部。' : `画面${side}侧受光较亮，画面${other}侧逐渐转入阴影。`;
+  return el === 'low' ? text + '光从低处来，下巴和鼻底偏亮。' : text;
+}
+const moodText = (l) => ({ moon: '夜晚，冷色调，角色仍清晰可辨，整体曝光不低于原图的约 60%。', lamp: '室内人工光。' })[l.type]
+  || `${period(sunTimeFromElevation(l.elevation, sunHalf(l.time)))}的户外日光。`;
+const deg = (v) => String(Math.round(v) || 0);
+const kText = (l) => Math.round(effectiveTemperature(l) / 100) * 100;
+
+function describe(relight) {
+  const r = withDefaults(relight), l = r.light, k = effectiveTemperature(l), note = r.output.note.trim();
+  return ['目标光照：',
+    `- 主光：${sourceWord(l)}，从${place(l.azimuth, l.elevation)}照射（相对角色：${characterZone(l.azimuth, r.proxy.facing).character}），方位约 ${deg(l.azimuth)}°、仰角约 ${deg(l.elevation)}°。`,
+    `- 光质：${softnessWord(l.softness)}；强度${intensityWord(l.intensity)}；色温约 ${kText(l)}K（${colorWord(k)}）。`,
+    `- 补光：${levelWord(r.fill)}；环境光：${levelWord(r.ambient)}${r.ambient > 0 ? `（${ambientWord(l)}）` : ''}；轮廓光：${levelWord(r.rim)}。`,
+    `- 预期效果：${effectText(r)}`, `- 整体氛围：${moodText(l)}`, ...(note ? [`补充说明：${note}`] : [])].join('\n');
+}
+// 摘要行 / 卡片脚注
+const summary = (relight) => { const l = withDefaults(relight).light; return `${place(l.azimuth, l.elevation)} · 方位 ${deg(l.azimuth)}° · 仰角 ${deg(l.elevation)}°`; };
+const caption = (relight) => { const r = withDefaults(relight); return `${PRESETS[r.preset]?.name || '自定义'} · ${{ sun: '太阳', moon: '月光', lamp: '灯光' }[r.light.type]} ${kText(r.light)}K`; };
+
+const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const scale = (a, s) => a.map((v) => v * s);
+function lightingModel(relight) {
+  const r = withDefaults(relight), l = r.light, hue = kelvinRGB(effectiveTemperature(l)), moon = l.type === 'moon', ex = moon ? 2.4 : 1;
+  const base = l.type === 'sun' ? sunIntensity(l.elevation) : moon ? 0.3 * moonBrightness(l.moonPhase) : 1;
+  const d = toXYZ(l.azimuth, l.elevation), f = toXYZ(l.azimuth + 180, 10), night = hexLinear('#1a2a4a');
+  let sky = l.type === 'sun' ? mix(kelvinRGB(10000), [1, 0.55, 0.62], 1 - smoothstep(0, 15, l.elevation)) : moon ? mix(scale(night, 1 / luminance(night)), [1, 1, 1], 0.5) : [1, 1, 1];
+  sky = scale(sky, 1 / luminance(sky));
+  return {
+    type: l.type, point: l.type === 'lamp', dir: [d.x, d.y, d.z], pos: [d.x, d.y, d.z].map((v) => v * l.distance),
+    color: scale(hue, base * l.intensity * ex / Math.sqrt(luminance(hue))), ballHex: toHex(hue), shadowK: 32 - 26 * l.softness, tier: 0.02 + 0.23 * l.softness,
+    sky: scale(sky, r.ambient * ex), ground: scale(l.type === 'sun' ? [0.55, 0.5, 0.45] : moon ? [0.25, 0.27, 0.32] : [0.5, 0.5, 0.5], r.ambient * ex),
+    fill: scale(sky, r.fill * ex * 0.8), fillDir: [f.x, f.y, f.z], rim: scale(hue, 3 * r.rim * l.intensity * Math.max(base, 0.35) * ex),
+    background: l.type === 'sun' ? ['#2a2520', '#14110e'] : moon ? ['#0d1220', '#05070c'] : ['#1b1b1b', '#0c0c0c'],
+  };
+}
+
+const api = Object.freeze({
+  wrap, clamp, smoothstep, toXYZ, fromXYZ, azimuthZone, elevationZone, characterZone, place, kelvinRGB, kelvinHex, hexLinear, toHex, luminance,
+  sunElevation, sunTimeFromElevation, sunHalf, sunTemperature, sunIntensity, moonBrightness, SOFTNESS_DEFAULTS: SOFT, FACINGS, PRESETS, PRESET_KEYS,
+  withDefaults, applyPreset, setFacing, effectiveTemperature, intensityWord, colorWord, softnessWord, levelWord, describe, summary, caption, lightingModel,
+});
+if (typeof module === 'object' && module?.exports) module.exports = api;
+globalThis.CanvasRelightMath = api;
+})();
+
+// 重新打光 3D 预览（design-relight.md §2）：SDF 石膏头光线步进，整页 1 个 WebGL 上下文，CPU 兜底共用几何。
+(() => {
+'use strict';
+const R = Math.PI / 180, ALB = 0.62, PIV = [0, -0.42, -0.05], B = [-0.9, -2.5, -0.9, 0.9, 0.65, 0.9], CELL = 0.05;
+const M = () => globalThis.CanvasRelightMath;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const ss = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const add = (...v) => v.reduce((a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+const norm = (a) => mul(a, 1 / Math.hypot(...a));
+const tick = () => new Promise((done) => setTimeout(done));
+
+// 代理人物（头高 1）：[0 起始/1 并/2 减, 0 头/1 身/2 半身, 平滑 k, 0 椭球/1 球/2 胶囊, ...]：颅面颌眉眼鼻颧嘴颏耳颈肩胸腰
+const PARTS = [
+  [0, 0, 0, 0, 0, .08, -.06, .325, .41, .42], [1, 0, .12, 0, 0, -.15, .04, .32, .35, .31],
+  [1, 0, .08, 0, 0, -.3, 0, .24, .18, .26], [1, 0, .05, 0, 0, .07, .27, .25, .06, .1],
+  [2, 0, .04, 1, -.1, 0, .37, .06], [2, 0, .04, 1, .1, 0, .37, .06],
+  [1, 0, .02, 1, -.1, -.005, .305, .05], [1, 0, .02, 1, .1, -.005, .305, .05],
+  [1, 0, .05, 2, 0, .02, .33, 0, -.12, .405, .035], [1, 0, .03, 0, 0, -.13, .37, .065, .035, .04],
+  [1, 0, .08, 0, -.17, -.07, .22, .11, .075, .1], [1, 0, .08, 0, .17, -.07, .22, .11, .075, .1],
+  [1, 0, .05, 0, 0, -.28, .26, .11, .06, .08], [1, 0, .06, 0, 0, -.43, .2, .075, .065, .07],
+  [1, 0, .03, 0, -.33, -.04, -.03, .045, .11, .07], [1, 0, .03, 0, .33, -.04, -.03, .045, .11, .07],
+  [1, 1, .08, 2, 0, -.3, -.08, 0, -.9, -.08, .19], [1, 1, .22, 2, -.5, -.94, -.09, .5, -.94, -.09, .15],
+  [1, 1, .12, 0, 0, -1.04, -.09, .74, .18, .28],
+  [1, 2, .15, 0, 0, -1.42, -.06, .58, .46, .3], [1, 2, .15, 0, 0, -1.98, -.06, .44, .45, .25],
+];
+const smin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * 0.25; };
+function exact(x, y, z, P) {
+  if (P.ball) return Math.sqrt(x * x + y * y + z * z) - 0.5;
+  const bx = x * P.c - z * P.s, bz = x * P.s + z * P.c, h0 = y - PIV[1], h1 = bz - PIV[2];
+  const hy = h0 * P.pc - h1 * P.ps + PIV[1], hz = h0 * P.ps + h1 * P.pc + PIV[2];
+  let d = 0;
+  for (const q of PARTS) {
+    if (q[1] === 2 && !P.bust) continue;
+    const py = q[1] ? y : hy, pz = q[1] ? bz : hz;
+    let e;
+    if (q[3] === 0) {
+      const X = (bx - q[4]) / q[7], Y = (py - q[5]) / q[8], Z = (pz - q[6]) / q[9], k0 = Math.sqrt(X * X + Y * Y + Z * Z);
+      e = k0 * (k0 - 1) / Math.max(Math.sqrt((X / q[7]) ** 2 + (Y / q[8]) ** 2 + (Z / q[9]) ** 2), 1e-6);
+    } else if (q[3] === 1) e = Math.sqrt((bx - q[4]) ** 2 + (py - q[5]) ** 2 + (pz - q[6]) ** 2) - q[7];
+    else {
+      const ax = bx - q[4], ay = py - q[5], az = pz - q[6], ux = q[7] - q[4], uy = q[8] - q[5], uz = q[9] - q[6];
+      const t = clamp((ax * ux + ay * uy + az * uz) / (ux * ux + uy * uy + uz * uz), 0, 1);
+      e = Math.sqrt((ax - ux * t) ** 2 + (ay - uy * t) ** 2 + (az - uz * t) ** 2) - q[10];
+    }
+    d = q[0] === 0 ? e : q[0] === 1 ? smin(d, e, q[2]) : -smin(-d, e, q[2]);
+  }
+  return d;
+}
+const f = (n) => (+n).toFixed(4), v3 = (a) => `vec3(${a.map(f)})`;
+const MAP = PARTS.map(([op, g, k, kind, ...n]) => {
+  const q = g ? 'b' : 'h', c = v3(n.slice(0, 3));
+  const e = kind === 0 ? `E(${q}-${c},${v3(n.slice(3))})` : kind === 1 ? `length(${q}-${c})-${f(n[3])}` : `C(${q},${c},${v3(n.slice(3, 6))},${f(n[6])})`;
+  return (g === 2 ? 'if(uBust>.5)' : '') + (op ? `d=${op === 1 ? '' : '-'}U(${op === 1 ? '' : '-'}d,${e},${f(k)});` : `d=${e};`);
+}).join('');
+const FS = `precision highp float;uniform vec2 uRes,uYaw,uPit;uniform vec3 uCam,uF,uR,uU,uL,uLP,uLC,uSky,uGnd,uFC,uFD,uRC;uniform float uTan,uPoint,uK,uTier,uStudy,uAO,uBust,uScene;uniform int uSS;
+const vec3 PIV=${v3(PIV)};
+float E(vec3 p,vec3 r){float k0=length(p/r),k1=length(p/(r*r));return k0*(k0-1.)/max(k1,1e-6);}
+float C(vec3 p,vec3 a,vec3 b,float r){vec3 pa=p-a,ba=b-a;float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);return length(pa-ba*h)-r;}
+float U(float a,float b,float k){float h=max(k-abs(a-b),0.)/k;return min(a,b)-h*h*k*.25;}
+float map(vec3 p){if(uScene>.5)return length(p)-.5;vec3 b=vec3(p.x*uYaw.x-p.z*uYaw.y,p.y,p.x*uYaw.y+p.z*uYaw.x),h=b-PIV;h=vec3(b.x,h.y*uPit.x-h.z*uPit.y+PIV.y,h.y*uPit.y+h.z*uPit.x+PIV.z);float d;${MAP}return d;}
+vec3 nor(vec3 p){vec2 e=vec2(1.,-1.)*.0015;return normalize(e.xyy*map(p+e.xyy)+e.yyx*map(p+e.yyx)+e.yxy*map(p+e.yxy)+e.xxx*map(p+e.xxx));}
+float ao(vec3 p,vec3 n){float o=0.,s=1.;for(int i=1;i<6;i++){float h=.03+.06*float(i);o+=(h-map(p+n*h))*s;s*=.7;}return clamp(1.-1.8*o,0.,1.);}
+float sh(vec3 p,vec3 l,float m){float r=1.,t=.04;for(int i=0;i<32;i++){if(i>=uSS)break;float h=map(p+l*t);r=min(r,uK*h/t);t+=clamp(h,.02,.2);if(r<.002||t>m)break;}return clamp(r,0.,1.);}
+vec3 shade(vec3 p,vec3 n,vec3 rd){vec3 L=uL;float att=1.,m=6.;if(uPoint>.5){vec3 v=uLP-p;float d=length(v);L=v/d;att=min(4.,4./(d*d));m=d;}
+float nl=max(dot(n,L),0.),s=nl>0.?sh(p+n*.004,L,m):0.,a=uAO>.5?ao(p,n):1.,t=nl*s;
+float v=uStudy>.5?.45*smoothstep(.1-uTier,.1+uTier,t)+.55*smoothstep(.35-uTier,.35+uTier,t):t;
+vec3 am=mix(uGnd,uSky,.5+.5*n.y)*a;if(uStudy>.5)am=mix(vec3(dot(am,vec3(.2126,.7152,.0722))),am,.4);
+vec3 c=${f(ALB)}*(uLC*att*v+am+uFC*max(dot(n,uFD),0.)*a)+uLC*att*.04*pow(max(dot(n,normalize(L-rd)),0.),24.)*s;
+c+=uRC*pow(1.-max(dot(n,-rd),0.),2.)*smoothstep(-.5,.3,dot(n,L));
+c=clamp(c*(2.51*c+.03)/(c*(2.43*c+.59)+.14),0.,1.);return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));}
+void main(){vec2 n=gl_FragCoord.xy/uRes*2.-1.;vec3 rd=normalize(uF+uR*n.x*uTan*uRes.x/uRes.y+uU*n.y*uTan);float t=0.;bool hit=false;
+for(int i=0;i<140;i++){float h=map(uCam+rd*t);if(h<.0007*t){hit=true;break;}t+=h*.9;if(t>12.)break;}
+if(!hit){gl_FragColor=vec4(0.);return;}vec3 p=uCam+rd*t;gl_FragColor=vec4(shade(p,nor(p),rd),1.);}`;
+
+const FRAMING = { gizmo: [[0, -0.08, 0], 4.6, 32], portrait: [[0, -0.28, 0], 3.4, 30], ball: [[0, 0, 0], 2.1, 32] };
+function camera(view = {}, framing = 'gizmo', w = 16, h = 11) {
+  const [t, base, fov] = FRAMING[framing] || FRAMING.gizmo, y = (view.yaw || 0) * R, p = clamp(view.pitch || 0, -60, 60) * R, d = base / clamp(view.zoom || 1, 0.6, 1.8);
+  const pos = add(t, [d * Math.cos(p) * Math.sin(y), d * Math.sin(p), d * Math.cos(p) * Math.cos(y)]), F = norm(sub(t, pos));
+  const Rt = norm([-F[2], 0, F[0]]), U = [Rt[1] * F[2] - Rt[2] * F[1], Rt[2] * F[0] - Rt[0] * F[2], Rt[0] * F[1] - Rt[1] * F[0]], tan = Math.tan(fov * R / 2), asp = w / h;
+  return {
+    pos, F, R: Rt, U, tan, w, h,
+    ray: (x, yy) => norm(add(F, mul(Rt, (2 * x / w - 1) * tan * asp), mul(U, (1 - 2 * yy / h) * tan))),
+    project(q) { const v = sub(q, pos), z = dot(v, F); return [(dot(v, Rt) / (z * tan * asp) + 1) * w / 2, (1 - dot(v, U) / (z * tan)) * h / 2, z]; },
+  };
+}
+const pose = ({ proxy: { facing, pitch, build } }, ball) =>
+  ({ c: Math.cos(facing * R), s: Math.sin(facing * R), pc: Math.cos(pitch * R), ps: Math.sin(pitch * R), bust: build === 'bust', ball: !!ball, key: ball ? 'ball' : `${facing},${pitch},${build}` });
+// 光球所在球半径：距离 0.8–4 → 0.9–1.15
+const gizmoRadius = (d) => 0.9 + 0.25 * (clamp(d, 0.8, 4) - 0.8) / 3.2;
+
+// CPU：SDF 网格 + G-buffer 缓存（相机 / 姿态变才重建）
+const grids = new Map(), gbufs = new Map(), NX = 37, NY = 64, NZ = 37;
+const cache = (map, key, make, max) => { let v = map.get(key); if (!v) { if (map.size > max) map.delete(map.keys().next().value); map.set(key, v = make()); } return v; };
+const grid = (P) => cache(grids, P.key, () => {
+  const G = new Float32Array(NX * NY * NZ);
+  for (let k = 0, i = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let x = 0; x < NX; x++) G[i++] = exact(B[0] + x * CELL, B[1] + j * CELL, B[2] + k * CELL, P);
+  return G;
+}, 4);
+function gd(G, P, x, y, z) {
+  if (P.ball) return Math.sqrt(x * x + y * y + z * z) - 0.5;
+  const fx = (x - B[0]) / CELL, fy = (y - B[1]) / CELL, fz = (z - B[2]) / CELL;
+  if (fx < 0 || fy < 0 || fz < 0 || fx >= NX - 1 || fy >= NY - 1 || fz >= NZ - 1) {
+    const dx = Math.max(B[0] - x, 0, x - B[3]), dy = Math.max(B[1] - y, 0, y - B[4]), dz = Math.max(B[2] - z, 0, z - B[5]);
+    return Math.sqrt(dx * dx + dy * dy + dz * dz) + CELL;
+  }
+  const i = fx | 0, j = fy | 0, k = fz | 0, u = fx - i, v = fy - j, o = i + NX * (j + NY * k), Y = NX, Z = NX * NY;
+  const a = G[o] + (G[o + 1] - G[o]) * u, b = G[o + Y] + (G[o + Y + 1] - G[o + Y]) * u;
+  const c = G[o + Z] + (G[o + Z + 1] - G[o + Z]) * u, d = G[o + Z + Y] + (G[o + Z + Y + 1] - G[o + Z + Y]) * u, e = a + (b - a) * v;
+  return e + (c + (d - c) * v - e) * (fz - k);
+}
+const gbuffer = (cam, P, w, h) => cache(gbufs, `${P.key}|${w}x${h}|${cam.pos.map(f)}|${cam.F.map(f)}|${f(cam.tan)}`, () => {
+  const t0 = performance.now(), G = grid(P), n = w * h, o = cam.pos;
+  const g = { hit: new Uint8Array(n), p: new Float32Array(n * 3), n: new Float32Array(n * 3), ao: new Float32Array(n), w, h };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const d = cam.ray(x + 0.5, y + 0.5);
+    let t = 0, end = 12, hit = false;
+    for (let a = 0; a < 3; a++) {
+      const ta = (B[a] - o[a]) / d[a], tb = (B[a + 3] - o[a]) / d[a];
+      t = Math.max(t, Math.min(ta, tb)); end = Math.min(end, Math.max(ta, tb));
+    }
+    for (let s = 0; s < 220 && t <= end; s++) {
+      const px = o[0] + d[0] * t, py = o[1] + d[1] * t, pz = o[2] + d[2] * t;
+      let hd = gd(G, P, px, py, pz);
+      if (hd < 0.06 && (hd = exact(px, py, pz, P)) < 0.0007 * t) { hit = true; break; }
+      t += hd * 0.9;
+    }
+    if (!hit) continue;
+    const i = y * w + x, px = o[0] + d[0] * t, py = o[1] + d[1] * t, pz = o[2] + d[2] * t, e = 0.0015;
+    const a = exact(px + e, py - e, pz - e, P), b = exact(px - e, py - e, pz + e, P), c = exact(px - e, py + e, pz - e, P), dd = exact(px + e, py + e, pz + e, P);
+    let nx = a - b - c + dd, ny = -a - b + c + dd, nz = -a + b - c + dd, oc = 0, sc = 1;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    for (let k = 1; k < 6; k++) { const s = 0.03 + 0.06 * k; oc += (s - exact(px + nx * s, py + ny * s, pz + nz * s, P)) * sc; sc *= 0.7; }
+    g.hit[i] = 1; g.p.set([px, py, pz], i * 3); g.n.set([nx, ny, nz], i * 3); g.ao[i] = clamp(1 - 1.8 * oc, 0, 1);
+  }
+  g.ms = performance.now() - t0;
+  return g;
+}, 8);
+const tone = (c) => { c = clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), 0, 1); return Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055)); };
+// 与 shade() 同公式；阴影 16 步，近处精确 SDF、远处查网格
+function cpuShade(L, P, cam, g, study, out) {
+  const G = grid(P), T = L.tier, K = L.shadowK, LC = L.color, [sx, sy, sz] = L.sky, [gx, gy, gz] = L.ground;
+  for (let y = 0, i = 0; y < g.h; y++) for (let x = 0; x < g.w; x++, i++) {
+    if (!g.hit[i]) { out[i * 4 + 3] = 0; continue; }
+    const [px, py, pz] = g.p.subarray(i * 3, i * 3 + 3), [nx, ny, nz] = g.n.subarray(i * 3, i * 3 + 3);
+    let [lx, ly, lz] = L.dir, att = 1, mt = 6, s = 0;
+    if (L.point) {
+      lx = L.pos[0] - px; ly = L.pos[1] - py; lz = L.pos[2] - pz;
+      const d = Math.sqrt(lx * lx + ly * ly + lz * lz); lx /= d; ly /= d; lz /= d; att = Math.min(4, 4 / (d * d)); mt = d;
+    }
+    const nl = Math.max(nx * lx + ny * ly + nz * lz, 0);
+    if (nl > 0) {
+      s = 1;
+      const qx = px + nx * 0.004, qy = py + ny * 0.004, qz = pz + nz * 0.004;
+      for (let k = 0, t = 0.04; k < 16 && s >= 0.002 && t <= mt; k++) {
+        const ax = qx + lx * t, ay = qy + ly * t, az = qz + lz * t, hd = t < 0.16 ? exact(ax, ay, az, P) : gd(G, P, ax, ay, az) + 0.015;
+        s = Math.min(s, K * hd / t); t += clamp(hd, 0.02, 0.2);
+      }
+      s = clamp(s, 0, 1);
+    }
+    const t = nl * s, a = g.ao[i], v = study ? 0.45 * ss(0.1 - T, 0.1 + T, t) + 0.55 * ss(0.35 - T, 0.35 + T, t) : t, m = 0.5 + 0.5 * ny;
+    let am = [(gx + (sx - gx) * m) * a, (gy + (sy - gy) * m) * a, (gz + (sz - gz) * m) * a];
+    if (study) { const lu = 0.2126 * am[0] + 0.7152 * am[1] + 0.0722 * am[2]; am = am.map((c) => lu + (c - lu) * 0.4); }
+    const fl = Math.max(nx * L.fillDir[0] + ny * L.fillDir[1] + nz * L.fillDir[2], 0) * a, rd = cam.ray(x + 0.5, y + 0.5);
+    const hx = lx - rd[0], hy = ly - rd[1], hz = lz - rd[2], hl = Math.sqrt(hx * hx + hy * hy + hz * hz) || 1;
+    const sp = 0.04 * Math.max((nx * hx + ny * hy + nz * hz) / hl, 0) ** 24 * s * att;
+    const rim = (1 - Math.max(-(nx * rd[0] + ny * rd[1] + nz * rd[2]), 0)) ** 2 * ss(-0.5, 0.3, nx * lx + ny * ly + nz * lz);
+    for (let c = 0; c < 3; c++) out[i * 4 + c] = tone(ALB * (LC[c] * att * v + am[c] + L.fill[c] * fl) + LC[c] * sp + L.rim[c] * rim);
+    out[i * 4 + 3] = 255;
+  }
+}
+
+// GPU：唯一上下文；视窗全卸载 30 秒后释放；丢失时 CPU 顶上
+const st = { mode: 'auto', adaptive: true, frames: 0, gpuFrames: 0, cpuFrames: 0, created: 0, live: 0, level: 0, cpuFallback: false, broken: false, lost: false, lastMs: 0, shadeMs: 0, gbufferMs: 0, path: '' };
+const LEVELS = [[1, 32, 1], [0.75, 32, 1], [0.5, 32, 1], [0.5, 16, 0]];
+const views = new Set();
+let gl = null, glc = null, prog = null, samples = [], settled = false, releaseTimer = 0, raf = 0, lastCpu = 0, cpuCanvas = null;
+function compile() {
+  const p = gl.createProgram();
+  [[gl.VERTEX_SHADER, 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}'], [gl.FRAGMENT_SHADER, FS]].forEach(([type, src]) => {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s);
+  });
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { if (!gl.isContextLost()) { st.broken = true; console.warn('relight shader', gl.getProgramInfoLog(p)); } return null; }
+  gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  return (prog = { p, loc: {} });
+}
+function ensureGL() {
+  if (st.mode === 'cpu' || st.broken || (st.cpuFallback && st.mode === 'auto')) return null;
+  if (!gl) {
+    const c = document.createElement('canvas');
+    if (!(gl = c.getContext('webgl', { antialias: false, depth: false, stencil: false, powerPreference: 'low-power' }))) { st.broken = true; return null; }
+    glc = c; st.created++; st.live = 1;
+    c.addEventListener('webglcontextlost', (e) => { if (c === glc) { e.preventDefault(); st.lost = true; prog = null; dirtyAll(); } });
+    c.addEventListener('webglcontextrestored', () => { if (c === glc) { st.lost = false; dirtyAll(); } });
+  }
+  return st.lost || gl.isContextLost() || !(prog || compile()) ? null : gl;
+}
+function release() {
+  clearTimeout(releaseTimer);
+  if (!gl) return;
+  const ext = gl.getExtension('WEBGL_lose_context');
+  gl = glc = prog = null; st.live = 0; st.lost = false;
+  ext?.loseContext();
+}
+const armRelease = () => { clearTimeout(releaseTimer); if (!views.size && gl) releaseTimer = setTimeout(release, 30000); };
+function gpuDraw(L, P, cam, w, h, study, q) {
+  const g = ensureGL();
+  if (!g) return null;
+  if (glc.width !== w || glc.height !== h) { glc.width = w; glc.height = h; }
+  g.viewport(0, 0, w, h);
+  const u = (n) => prog.loc[n] ??= g.getUniformLocation(prog.p, n);
+  Object.entries({ uCam: cam.pos, uF: cam.F, uR: cam.R, uU: cam.U, uL: L.dir, uLP: L.pos, uLC: L.color, uSky: L.sky, uGnd: L.ground, uFC: L.fill, uFD: L.fillDir, uRC: L.rim,
+    uRes: [w, h], uYaw: [P.c, P.s], uPit: [P.pc, P.ps], uTan: [cam.tan], uPoint: [+L.point], uK: [q[1] < 32 ? 64 : L.shadowK], uTier: [L.tier], uStudy: [+study], uAO: [q[2]], uBust: [+P.bust], uScene: [+P.ball],
+  }).forEach(([k, v]) => g[`uniform${v.length}fv`](u(k), v));
+  g.uniform1i(u('uSS'), q[1]);
+  g.clearColor(0, 0, 0, 0); g.clear(g.COLOR_BUFFER_BIT);
+  g.drawArrays(g.TRIANGLES, 0, 3);
+  armRelease();
+  return glc;
+}
+function render3D(p, L, o) {
+  const P = pose(p, o.scene === 'ball'), study = o.study ?? p.shading === 'study', q = LEVELS[o.adaptive ? st.level : 0];
+  if (o.mode !== 'cpu') {
+    const w = Math.max(1, Math.round(o.w * q[0])), h = Math.max(1, Math.round(o.h * q[0])), img = gpuDraw(L, P, camera(o.view, o.framing, w, h), w, h, study, q);
+    if (img) { st.frames++; st.gpuFrames++; st.path = 'gpu'; return { img, w, h, path: 'gpu' }; }
+  }
+  const w = o.cpuW || Math.min(o.w, 192), h = o.cpuW ? o.h : Math.max(1, Math.round(w * o.h / o.w)), data = cpuPixels(p, L, { ...o, w, h, study });
+  cpuCanvas ||= document.createElement('canvas');
+  cpuCanvas.width = w; cpuCanvas.height = h;
+  cpuCanvas.getContext('2d').putImageData(new ImageData(data, w, h), 0, 0);
+  st.frames++; st.cpuFrames++; st.path = 'cpu';
+  return { img: cpuCanvas, w, h, path: 'cpu' };
+}
+function cpuPixels(p, L, o) {
+  const P = pose(p, o.scene === 'ball'), cam = camera(o.view, o.framing, o.w, o.h), g = gbuffer(cam, P, o.w, o.h), out = new Uint8ClampedArray(o.w * o.h * 4), t0 = performance.now();
+  cpuShade(L, P, cam, g, o.study ?? p.shading === 'study', out);
+  st.shadeMs = performance.now() - t0; st.gbufferMs = g.ms;
+  return out;
+}
+function background(ctx, W, H, L) {
+  const r = ctx.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, Math.hypot(W, H) * 0.6);
+  r.addColorStop(0, L.background[0]); r.addColorStop(1, L.background[1]);
+  ctx.fillStyle = r; ctx.fillRect(0, 0, W, H);
+}
+
+// 辅助线：方位环、仰角弧、光球（月相）、虚线、三脚架
+function occluded(cam, P, q) {
+  const G = grid(P), v = sub(q, cam.pos), len = Math.hypot(...v), d = mul(v, 1 / len);
+  for (let t = 0.05, i = 0; i < 80 && t < len - 0.03; i++) {
+    const h = gd(G, P, cam.pos[0] + d[0] * t, cam.pos[1] + d[1] * t, cam.pos[2] + d[2] * t);
+    if (h < 0.004) return true;
+    t += Math.max(h, 0.01);
+  }
+  return false;
+}
+function guides(ctx, p, view, L, W, H, k) {
+  const cam = camera(view, 'gizmo', W, H), P = pose(p), { azimuth: az, elevation: el, distance, type, moonPhase } = p.light;
+  const pt = (a, e) => { const s = M().toXYZ(a, e, gizmoRadius(distance)); return [s.x, s.y, s.z]; };
+  const line = (a, b, style, w, alpha) => {
+    const [ax, ay] = cam.project(a), [bx, by] = cam.project(b);
+    Object.assign(ctx, { globalAlpha: alpha, strokeStyle: style, lineWidth: w * k });
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+  };
+  const disc = (x, y, r, fill) => { ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); };
+  ctx.save(); ctx.lineCap = 'round';
+  for (let i = 0; i < 96; i++) { const a = pt(i * 3.75, 0), b = pt(i * 3.75 + 3.75, 0); line(a, b, '#fff', 1.25, occluded(cam, P, mul(add(a, b), 0.5)) ? 0.12 : 0.5); }
+  for (let i = 0; i < 16; i++) { const a = pt(az, el * i / 16); line(a, pt(az, el * (i + 1) / 16), L.ballHex, 1.5, occluded(cam, P, a) ? 0.25 : 0.85); }
+  const ball = pt(az, el), [bx, by] = cam.project(ball), foot = cam.project(pt(az, 0)), r = 9 * k;
+  ctx.setLineDash([4 * k, 4 * k]); line(ball, [0, 0, 0], '#fff', 1, 0.35); ctx.setLineDash([]);
+  ctx.globalAlpha = 0.8; disc(foot[0], foot[1], 2.5 * k, '#fff');
+  ctx.globalAlpha = occluded(cam, P, ball) ? 0.45 : 1;
+  const glow = ctx.createRadialGradient(bx, by, r * 0.4, bx, by, r * 2.8);
+  glow.addColorStop(0, L.ballHex + 'aa'); glow.addColorStop(1, L.ballHex + '00');
+  disc(bx, by, r * 2.8, glow);
+  if (type === 'moon') {
+    disc(bx, by, r, '#2a3140');
+    ctx.fillStyle = '#e8eefc'; ctx.beginPath(); ctx.arc(bx, by, r, -Math.PI / 2, Math.PI / 2);
+    ctx.ellipse(bx, by, r * Math.abs(1 - 2 * moonPhase), r, 0, Math.PI / 2, -Math.PI / 2, moonPhase < 0.5); ctx.fill();
+  } else { disc(bx, by, r, L.ballHex); disc(bx, by, r * 0.45, '#fff'); }
+  const ox = 22 * k, oy = 22 * k;
+  Object.assign(ctx, { globalAlpha: 0.9, font: `${10 * k}px sans-serif`, textAlign: 'center', textBaseline: 'middle', lineWidth: 1.5 * k });
+  for (const [axis, label, color] of [[[1, 0, 0], 'X', '#ef6b6b'], [[0, 1, 0], 'Y', '#7fd37f'], [[0, 0, 1], 'Z', '#6fa2ff']]) {
+    const ex = dot(axis, cam.R) * 13 * k, ey = -dot(axis, cam.U) * 13 * k;
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox + ex, oy + ey); ctx.stroke();
+    ctx.fillText(label, ox + ex * 1.5, oy + ey * 1.5);
+  }
+  ctx.restore();
+}
+
+const dirtyAll = () => { views.forEach((v) => { v.dirty = true; }); schedule(); };
+function schedule() { if (!raf && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(flush); }
+function flush() {
+  raf = 0;
+  if (document.hidden) return;
+  const cpu = st.mode === 'cpu' || st.cpuFallback || st.broken || st.lost, now = performance.now();
+  if (cpu && now - lastCpu < 45) { setTimeout(schedule, 45 - (now - lastCpu)); return; }
+  for (const v of views) if (v.dirty && v.canvas.isConnected && v.canvas.getClientRects().length) { v.dirty = false; drawView(v); if (cpu) lastCpu = now; }
+}
+function drawView(v) {
+  const c = v.canvas, k = Math.min(2, globalThis.devicePixelRatio || 1), W = Math.round((c.clientWidth || c.width) * k), H = Math.round((c.clientHeight || c.height) * k);
+  if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  const auto = st.adaptive && st.mode === 'auto', t0 = performance.now();
+  if (renderImage(v.params, { canvas: c, view: v.view, guides: v.guides, scale: k, adaptive: auto }).__relightPath === 'gpu' && auto && !settled) {
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    if (samples.push(performance.now() - t0) >= 10) {
+      if (samples.reduce((a, b) => a + b) / samples.length <= 24) settled = true;
+      else if (++st.level >= LEVELS.length) { st.level = LEVELS.length - 1; st.cpuFallback = true; }
+      samples = [];
+    }
+  }
+  st.lastMs = performance.now() - t0;
+}
+const paramKey = (p) => JSON.stringify([p.light, p.ambient, p.fill, p.rim, p.shading, p.proxy]);
+
+// opts: { params, view, guides, onChange(params, {source, phase}), onView(view) }
+function mountView(canvas, opts = {}) {
+  const v = { canvas, params: M().withDefaults(opts.params), view: { yaw: 0, pitch: 0, zoom: 1, ...opts.view }, guides: opts.guides !== false, dirty: true, drag: null };
+  const pointers = new Map(), redraw = () => { v.dirty = true; schedule(); };
+  const emit = (info) => opts.onChange?.(structuredClone(v.params), info);
+  const emitView = () => { redraw(); opts.onView?.({ ...v.view }); };
+  const rect = () => canvas.getBoundingClientRect();
+  const cam = () => { const r = rect(); return camera(v.view, 'gizmo', r.width || canvas.width, r.height || canvas.height); };
+  const ballPos = () => { const l = v.params.light, s = M().toXYZ(l.azimuth, l.elevation, gizmoRadius(l.distance)); return [s.x, s.y, s.z]; };
+  const hitTest = (x, y) => { const b = cam().project(ballPos()); return b[2] > 0 && Math.hypot(b[0] - x, b[1] - y) <= 22; };
+  const at = (e) => { const r = rect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  function setLight(patch) {
+    const l = Object.assign(v.params.light, patch);
+    Object.assign(l, { azimuth: M().wrap(l.azimuth), elevation: clamp(l.elevation, -85, 85), distance: clamp(l.distance, 0.8, 4), intensity: clamp(l.intensity, 0, 2) });
+    if (l.type === 'sun') l.time = M().sunTimeFromElevation(l.elevation, v.drag?.half || M().sunHalf(l.time));
+    v.params.preset = '';
+    redraw();
+  }
+  // §2.4 拾取与拖动：近 / 远交点、剪影大圆、出剪影再回来翻面
+  function moveLight(x, y) {
+    const D = v.drag, c = cam();
+    if (D.kind === 'distance') return setLight({ distance: D.start.light.distance * Math.exp((D.y - y) * 0.01) });
+    const g = gizmoRadius(v.params.light.distance), o = c.pos, d = c.ray(x, y), b = dot(o, d), disc = b * b - dot(o, o) + g * g;
+    let q;
+    if (disc >= 0) {
+      if (D.outside) { D.near = !D.near; D.outside = false; }
+      q = add(o, mul(d, -b + (D.near ? -1 : 1) * Math.sqrt(disc)));
+    } else {
+      D.outside = true;
+      const len = Math.hypot(...o), w = mul(o, 1 / len), p = add(o, mul(d, -b));
+      q = add(mul(w, g * g / len), mul(norm(sub(p, mul(w, dot(p, w)))), g * Math.sqrt(1 - (g * g) / (len * len))));
+    }
+    const s = M().fromXYZ(...q);
+    setLight(D.alt ? { azimuth: s.azimuth } : { azimuth: s.azimuth, elevation: s.elevation });
+  }
+  const on = (type, fn, o) => canvas.addEventListener(type, fn, o);
+  on('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const [x, y] = at(e);
+    pointers.set(e.pointerId, [x, y]);
+    canvas.setPointerCapture?.(e.pointerId);
+    e.preventDefault(); canvas.focus?.({ preventScroll: true });
+    if (pointers.size === 2 && v.drag?.kind === 'orbit') { const [a, b] = pointers.values(); v.drag = { kind: 'pinch', d: Math.hypot(a[0] - b[0], a[1] - b[1]), zoom: v.view.zoom }; return; }
+    if (v.drag) return;
+    if (!hitTest(x, y)) { v.drag = { kind: 'orbit', x, y, view: { ...v.view } }; return; }
+    const c = cam(), len = Math.hypot(...c.pos), g = gizmoRadius(v.params.light.distance);
+    v.drag = { kind: e.shiftKey ? 'distance' : 'light', alt: e.altKey, y, start: structuredClone(v.params), half: M().sunHalf(v.params.light.time), near: dot(ballPos(), c.pos) / len >= g * g / len, outside: false };
+    emit({ source: 'drag', phase: 'start' });
+  });
+  on('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const [x, y] = at(e), D = v.drag;
+    pointers.set(e.pointerId, [x, y]);
+    if (!D) return;
+    if (D.kind === 'pinch') { const [a, b] = pointers.values(); v.view.zoom = clamp(D.zoom * Math.hypot(a[0] - b[0], a[1] - b[1]) / D.d, 0.6, 1.8); return emitView(); }
+    if (D.kind === 'orbit') { Object.assign(v.view, { yaw: D.view.yaw - (x - D.x) * 0.4, pitch: clamp(D.view.pitch + (y - D.y) * 0.3, -60, 60) }); return emitView(); }
+    moveLight(x, y);
+    emit({ source: 'drag', phase: 'move' });
+  });
+  const up = (e) => {
+    pointers.delete(e.pointerId);
+    const D = v.drag;
+    if (!D || pointers.size) return;
+    v.drag = null;
+    if (D.start) emit({ source: 'drag', phase: 'end' });
+  };
+  on('pointerup', up); on('pointercancel', up);
+  on('wheel', (e) => { e.preventDefault(); e.stopPropagation(); v.view.zoom = clamp(v.view.zoom * Math.exp(-e.deltaY * 0.0015), 0.6, 1.8); emitView(); }, { passive: false });
+  on('dblclick', (e) => { if (!hitTest(...at(e))) ctl.resetView(); });
+  on('keydown', (e) => {
+    if (e.isComposing || e.metaKey || e.ctrlKey) return;
+    const l = v.params.light, a = e.shiftKey ? 15 : 5, flip = { azimuth: 180 - l.azimuth };
+    const patch = { ArrowLeft: { azimuth: l.azimuth - a }, ArrowRight: { azimuth: l.azimuth + a }, ArrowUp: { elevation: l.elevation + 5 }, ArrowDown: { elevation: l.elevation - 5 },
+      PageUp: { distance: l.distance + 0.2 }, PageDown: { distance: l.distance - 0.2 }, '[': { intensity: l.intensity - 0.1 }, ']': { intensity: l.intensity + 0.1 }, f: flip, F: flip }[e.key];
+    if (e.key === 'Escape') { if (!ctl.cancelDrag()) return; } else if (e.key === '0') ctl.resetView();
+    else if (patch) { setLight(patch); emit({ source: 'key', phase: 'key', key: e.key }); } else return;
+    e.preventDefault(); e.stopPropagation();
+  });
+  const ro = globalThis.ResizeObserver ? new ResizeObserver(redraw) : null;
+  ro?.observe(canvas);
+  const ctl = {
+    setParams(p) { const n = M().withDefaults(p); if (paramKey(n) !== paramKey(v.params)) redraw(); v.params = n; },
+    getParams: () => structuredClone(v.params),
+    setView(view) { Object.assign(v.view, view); emitView(); },
+    getView: () => ({ ...v.view }),
+    resetView() { v.view = { yaw: 0, pitch: 0, zoom: 1 }; emitView(); },
+    setGuides(b) { v.guides = !!b; redraw(); },
+    invalidate: redraw,
+    cancelDrag() {
+      const D = v.drag;
+      if (!D?.start) return false;
+      v.drag = null; v.params = D.start; redraw();
+      emit({ source: 'drag', phase: 'cancel' });
+      return true;
+    },
+    hitTest,
+    lightScreenPosition: () => cam().project(ballPos()).slice(0, 2),
+    get dragging() { return !!v.drag; },
+    destroy() { views.delete(v); ro?.disconnect(); armRelease(); },
+  };
+  views.add(v); clearTimeout(releaseTimer); schedule();
+  return ctl;
+}
+
+function renderImage(params, o = {}) {
+  const p = M().withDefaults(params), L = M().lightingModel(p), c = o.canvas || Object.assign(document.createElement('canvas'), { width: o.width || 360, height: o.height || 248 });
+  const ctx = c.getContext('2d'), r = render3D(p, L, { framing: o.framing || 'gizmo', view: o.view, w: c.width, h: c.height, mode: o.mode || st.mode, cpuW: o.cpuW, study: o.study, adaptive: o.adaptive });
+  background(ctx, c.width, c.height, L);
+  ctx.drawImage(r.img, 0, 0, r.w, r.h, 0, 0, c.width, c.height);
+  if (o.guides) guides(ctx, p, o.view || {}, L, c.width, c.height, o.scale || 1);
+  c.__relightPath = r.path;
+  return c;
+}
+function renderThumbnail(canvas, params, o = {}) {
+  const p = M().withDefaults(params), key = paramKey(p) + canvas.width + 'x' + canvas.height + (o.framing || 'portrait');
+  if (canvas.__relightKey === key) return false;
+  renderImage(p, { framing: 'portrait', ...o, canvas });
+  canvas.__relightKey = key;
+  return true;
+}
+// §2.8 光照参考图：左侧人物 + 右上灰球，研究图着色，无辅助线
+async function exportReference(params, { width = 1024, height = 768 } = {}) {
+  const p = M().withDefaults(params), L = M().lightingModel(p), c = Object.assign(document.createElement('canvas'), { width, height }), ctx = c.getContext('2d');
+  const part = async (o, x, y, w, h) => { await tick(); const r = render3D(p, L, { ...o, w, h, study: true, mode: st.mode, cpuW: w }); ctx.drawImage(r.img, 0, 0, r.w, r.h, x, y, w, h); return r.path; };
+  const bs = Math.round(height * 0.34);
+  background(ctx, width, height, L);
+  const path = await part({ framing: 'portrait' }, 0, 0, Math.round(width * 0.66), height);
+  await part({ framing: 'ball', scene: 'ball' }, Math.round(width * 0.74), Math.round(height * 0.07), bs, bs);
+  return { dataUrl: c.toDataURL('image/png'), width, height, path };
+}
+
+globalThis.CanvasRelightRender = Object.freeze({
+  configure(o = {}) {
+    if (o.mode) st.mode = ['cpu', 'gpu'].includes(o.mode) ? o.mode : 'auto';
+    if (o.adaptive !== undefined) st.adaptive = !!o.adaptive;
+    if (o.reset) Object.assign(st, { level: 0, cpuFallback: false }), settled = false, samples = [];
+    dirtyAll();
+  },
+  mountView, renderThumbnail, renderImage, exportReference, release, camera, gizmoRadius,
+  stats: () => ({ ...st, views: views.size }),
+  cpuPixels(params, o = {}) {
+    const p = M().withDefaults(params), w = o.width || 192, h = o.height || 132;
+    const data = cpuPixels(p, M().lightingModel(p), { framing: o.framing || 'gizmo', view: o.view, w, h, study: o.study, scene: o.scene });
+    return { data, width: w, height: h, shadeMs: st.shadeMs, gbufferMs: st.gbufferMs };
+  },
+  gl: () => gl,
+});
+})();
+
+(() => {
   'use strict';
 
   const databaseName = 'infinite-canvas-drafts';
@@ -5312,6 +6300,657 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     return difference / (sourcePixels.length * 255);
   }
 
+  // ---------- 重新打光（design-relight.md §3.2、§3.4–3.6）----------
+  // Pixel stages are pure functions on { width, height, data } (RGBA, straight alpha) so Node can test them;
+  // only relightImage / recomposeRelight touch the browser decoder, the canvas encoder and fetch.
+  const relightLimits = Object.freeze({
+    version: 1, maxEdge: 2048, maxAspect: 3, matte: 128, promptLimit: 12_000, timeoutMs: 425_000,
+    analysisEdge: 256, refineEdge: 512, search: 0.03, driftOk: 0.25, driftLimit: 0.4, minShift: 0.5,
+    blur: 0.015, ratioMin: 0.15, ratioMax: 4, darkLow: 0.01, darkHigh: 0.05, alphaFloor: 0.1,
+  });
+  const relightStatusMessages = Object.freeze({
+    400: '打光参数无效，请检查源图与光照设置后重试。',
+    403: '本机打光服务拒绝了这个请求（来源校验未通过），请从本机预览页面重试。',
+    404: '本机预览服务还不支持重新打光，请更新后重试。',
+    413: '源图或光照参考图过大，请缩小后重试。',
+    415: '图片类型不受支持，请使用 PNG、JPEG 或 WebP。',
+    422: '模型拒绝了这次打光请求，可修改补充说明后重试。',
+    429: '本机正在生成别的图，请等它完成后再重新打光。',
+    503: '本机图像模型服务（Magpie）不可用，请确认服务已启动后重试。',
+    504: '模型生成超时，可以重试。',
+  });
+  const relightNow = () => globalThis.performance?.now() ?? Date.now();
+  const relightAbortError = () => new DOMException('重新打光已取消。', 'AbortError');
+  const relightSmooth = (low, high, value) => {
+    const t = clamp((value - low) / (high - low), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  function relightErrorMessage(status, detail) {
+    if (typeof detail === 'string' && detail.trim() && /\p{Script=Han}/u.test(detail)) return detail.trim().slice(0, 500);
+    return relightStatusMessages[status] ?? `重新打光失败（HTTP ${status}），请重试。`;
+  }
+
+  function relightPixels(image, label = '图片') {
+    const { width, height, data } = image ?? {};
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1
+        || !(data instanceof Uint8ClampedArray || data instanceof Uint8Array) || data.length !== width * height * 4) {
+      throw new Error(`${label}的像素数据无效。`);
+    }
+    return image;
+  }
+
+  function relightHasAlpha({ data }) {
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+    return false;
+  }
+
+  // Composite straight-alpha RGBA over a flat matte in sRGB (what a 2D canvas does).
+  function flattenRelight({ width, height, data }, matte = relightLimits.matte) {
+    const [mr, mg, mb] = Array.isArray(matte) ? matte : [matte, matte, matte];
+    const out = new Uint8ClampedArray(data.length);
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3] / 255, b = 1 - a;
+      out[i] = data[i] * a + mr * b;
+      out[i + 1] = data[i + 1] * a + mg * b;
+      out[i + 2] = data[i + 2] * a + mb * b;
+      out[i + 3] = 255;
+    }
+    return { width, height, data: out };
+  }
+
+  // Separable resampling taps: area average when shrinking, bilinear when enlarging; samples clamp at the edges.
+  function resampleTaps(size, start, span, count) {
+    const scale = span / count;
+    const taps = scale > 1 ? Math.ceil(scale) + 1 : 2;
+    const index = new Int32Array(count * taps), weight = new Float32Array(count * taps);
+    for (let j = 0; j < count; j += 1) {
+      const base = j * taps;
+      if (scale > 1) {
+        const from = start + j * scale, to = from + scale;
+        for (let k = Math.floor(from), t = 0; k < to && t < taps; k += 1, t += 1) {
+          index[base + t] = clamp(k, 0, size - 1);
+          weight[base + t] = (Math.min(to, k + 1) - Math.max(from, k)) / scale;
+        }
+      } else {
+        const center = start + (j + 0.5) * scale - 0.5, k = Math.floor(center), f = center - k;
+        index[base] = clamp(k, 0, size - 1);
+        weight[base] = 1 - f;
+        index[base + 1] = clamp(k + 1, 0, size - 1);
+        weight[base + 1] = f;
+      }
+    }
+    return { index, weight, taps };
+  }
+
+  // Resample `region` (floating-point box in source pixels) of an opaque image to width × height.
+  function resampleRelight(image, region, width, height) {
+    const { width: sw, height: sh, data } = image;
+    const { x = 0, y = 0, width: rw = sw, height: rh = sh } = region ?? {};
+    if (!x && !y && rw === sw && rh === sh && width === sw && height === sh) return { width, height, data: data.slice() };
+    const across = resampleTaps(sw, x, rw, width), down = resampleTaps(sh, y, rh, height);
+    let top = sh - 1, bottom = 0;
+    for (let k = 0; k < down.index.length; k += 1) {
+      if (!down.weight[k]) continue;
+      top = Math.min(top, down.index[k]);
+      bottom = Math.max(bottom, down.index[k]);
+    }
+    const rows = Math.max(0, bottom - top + 1), stride = width * 4;
+    const temp = new Float32Array(rows * stride);
+    for (let r = 0; r < rows; r += 1) {
+      const source = (top + r) * sw * 4, target = r * stride;
+      for (let j = 0; j < width; j += 1) {
+        let c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+        for (let t = 0, base = j * across.taps; t < across.taps; t += 1) {
+          const w = across.weight[base + t];
+          if (!w) continue;
+          const o = source + across.index[base + t] * 4;
+          c0 += data[o] * w; c1 += data[o + 1] * w; c2 += data[o + 2] * w; c3 += data[o + 3] * w;
+        }
+        const o = target + j * 4;
+        temp[o] = c0; temp[o + 1] = c1; temp[o + 2] = c2; temp[o + 3] = c3;
+      }
+    }
+    const out = new Uint8ClampedArray(height * stride), row = new Float32Array(stride);
+    for (let i = 0; i < height; i += 1) {
+      row.fill(0);
+      for (let t = 0, base = i * down.taps; t < down.taps; t += 1) {
+        const w = down.weight[base + t];
+        if (!w) continue;
+        const from = (down.index[base + t] - top) * stride;
+        for (let k = 0; k < stride; k += 1) row[k] += temp[from + k] * w;
+      }
+      out.set(row, i * stride);
+    }
+    return { width, height, data: out };
+  }
+
+  function relightPrep(prep) {
+    const numbers = [prep?.sourceWidth, prep?.sourceHeight, prep?.width, prep?.height, prep?.crop?.x, prep?.crop?.y,
+      prep?.crop?.width, prep?.crop?.height];
+    if (!numbers.every(Number.isFinite) || !(prep.sourceWidth >= 1 && prep.sourceHeight >= 1 && prep.width >= 1
+        && prep.height >= 1 && prep.crop.width > 0 && prep.crop.height > 0)) {
+      throw new Error('打光的还原几何信息无效。');
+    }
+    return prep;
+  }
+
+  // §3.2 step 1–3: flatten transparency on neutral grey, pad to 1:3–3:1, shrink the long edge to ≤ 2048.
+  function prepareRelightSource(source, { maxEdge = relightLimits.maxEdge, matte = relightLimits.matte } = {}) {
+    relightPixels(source, '源图');
+    const { width, height } = source, aspect = relightLimits.maxAspect;
+    const hasAlpha = relightHasAlpha(source);
+    const flat = hasAlpha ? flattenRelight(source, matte) : source;
+    let paddedWidth = width, paddedHeight = height;
+    if (width > aspect * height) paddedHeight = Math.ceil(width / aspect);
+    else if (height > aspect * width) paddedWidth = Math.ceil(height / aspect);
+    const left = (paddedWidth - width) >> 1, top = (paddedHeight - height) >> 1;
+    let padded = flat;
+    if (paddedWidth !== width || paddedHeight !== height) {
+      const data = new Uint8ClampedArray(paddedWidth * paddedHeight * 4).fill(matte);
+      for (let i = 3; i < data.length; i += 4) data[i] = 255;
+      for (let y = 0; y < height; y += 1) {
+        data.set(flat.data.subarray(y * width * 4, (y + 1) * width * 4), ((y + top) * paddedWidth + left) * 4);
+      }
+      padded = { width: paddedWidth, height: paddedHeight, data };
+    }
+    const scale = Math.min(1, maxEdge / Math.max(paddedWidth, paddedHeight));
+    let modelWidth = Math.max(1, Math.round(paddedWidth * scale)), modelHeight = Math.max(1, Math.round(paddedHeight * scale));
+    if (modelWidth > aspect * modelHeight) modelHeight = Math.ceil(modelWidth / aspect);
+    if (modelHeight > aspect * modelWidth) modelWidth = Math.ceil(modelHeight / aspect);
+    const image = modelWidth === paddedWidth && modelHeight === paddedHeight ? padded
+      : resampleRelight(padded, null, modelWidth, modelHeight);
+    const scaleX = modelWidth / paddedWidth, scaleY = modelHeight / paddedHeight;
+    return {
+      image: { width: image.width, height: image.height, data: image.data },
+      changed: image !== source,
+      prep: {
+        version: 1, sourceWidth: width, sourceHeight: height, width: modelWidth, height: modelHeight,
+        paddedWidth, paddedHeight, pad: { left, top, right: paddedWidth - width - left, bottom: paddedHeight - height - top },
+        scale: Math.min(scaleX, scaleY), scaleX, scaleY,
+        crop: { x: left * scaleX, y: top * scaleY, width: width * scaleX, height: height * scaleY },
+        alphaFrom: hasAlpha ? 'source' : null, matte,
+      },
+    };
+  }
+
+  function relightModelRegion(model, prep) {
+    const kx = model.width / prep.width, ky = model.height / prep.height;
+    if (Math.abs(kx / ky - 1) > 0.02) throw new Error('打光接口返回的图片宽高比与源图不符。');
+    return { x: prep.crop.x * kx, y: prep.crop.y * ky, width: prep.crop.width * kx, height: prep.crop.height * ky };
+  }
+
+  // §3.6 step 1: drop the padding and scale back to the source size; `shift` (source pixels) undoes model drift.
+  function restoreRelightGeometry(model, prep, { shift = null } = {}) {
+    relightPixels(model, '打光结果');
+    relightPrep(prep);
+    const region = relightModelRegion(model, prep);
+    const sx = region.width / prep.sourceWidth, sy = region.height / prep.sourceHeight;
+    region.x += (shift?.x || 0) * sx;
+    region.y += (shift?.y || 0) * sy;
+    return resampleRelight(model, region, prep.sourceWidth, prep.sourceHeight);
+  }
+
+  // Gradient magnitude of log luminance: a slowly varying light multiplies the image and barely moves these edges.
+  function relightEdges(image, region, width, height) {
+    const small = resampleRelight(image, region, width, height), d = small.data, n = width * height;
+    const lum = new Float32Array(n), edges = new Float32Array(n);
+    for (let i = 0, o = 0; i < n; i += 1, o += 4) {
+      lum[i] = Math.log(0.2126 * srgbLinear[d[o]] + 0.7152 * srgbLinear[d[o + 1]] + 0.0722 * srgbLinear[d[o + 2]] + 0.02);
+    }
+    for (let y = 0; y < height; y += 1) {
+      const up = Math.max(0, y - 1) * width, row = y * width, down = Math.min(height - 1, y + 1) * width;
+      for (let x = 0; x < width; x += 1) {
+        const l = Math.max(0, x - 1), r = Math.min(width - 1, x + 1);
+        const gx = lum[up + r] + 2 * lum[row + r] + lum[down + r] - lum[up + l] - 2 * lum[row + l] - lum[down + l];
+        const gy = lum[down + l] + 2 * lum[down + x] + lum[down + r] - lum[up + l] - 2 * lum[up + x] - lum[up + r];
+        edges[row + x] = Math.sqrt(gx * gx + gy * gy);
+      }
+    }
+    return boxBlur3(edges, width, height, 1);
+  }
+
+  // Normalised cross-correlation of a(x) with b(x + d) over the interior that every searched shift covers.
+  function shiftCorrelation(a, b, width, height, dx, dy, mx, my) {
+    let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (let y = my; y < height - my; y += 1) {
+      const ra = y * width, rb = (y + dy) * width + dx;
+      for (let x = mx; x < width - mx; x += 1) {
+        const va = a[ra + x], vb = b[rb + x];
+        sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb;
+      }
+    }
+    const n = (height - 2 * my) * (width - 2 * mx);
+    if (n < 1) return 0;
+    const cov = sab - sa * sb / n, va = saa - sa * sa / n, vb = sbb - sb * sb / n;
+    return va > 1e-12 && vb > 1e-12 ? cov / Math.sqrt(va * vb) : 0;
+  }
+
+  function searchShift(a, b, width, height, cx, cy, rx, ry) {
+    const mx = Math.abs(cx) + rx, my = Math.abs(cy) + ry, span = 2 * rx + 1;
+    const grid = new Float64Array(span * (2 * ry + 1));
+    let best = { dx: cx, dy: cy, ncc: -Infinity };
+    for (let dy = cy - ry; dy <= cy + ry; dy += 1) for (let dx = cx - rx; dx <= cx + rx; dx += 1) {
+      const ncc = shiftCorrelation(a, b, width, height, dx, dy, mx, my);
+      grid[(dy - cy + ry) * span + dx - cx + rx] = ncc;
+      if (ncc > best.ncc) best = { dx, dy, ncc };
+    }
+    const at = (dx, dy) => grid[(dy - cy + ry) * span + dx - cx + rx];
+    const vertex = (low, mid, high) => {
+      const curve = low - 2 * mid + high;
+      return curve < 0 ? clamp(0.5 * (low - high) / curve, -0.5, 0.5) : 0;
+    };
+    const ix = best.dx - cx, iy = best.dy - cy;
+    const ox = Math.abs(ix) < rx ? vertex(at(best.dx - 1, best.dy), best.ncc, at(best.dx + 1, best.dy)) : 0;
+    const oy = Math.abs(iy) < ry ? vertex(at(best.dx, best.dy - 1), best.ncc, at(best.dx, best.dy + 1)) : 0;
+    return { ...best, x: best.dx + ox, y: best.dy + oy, edge: Math.abs(ix) === rx || Math.abs(iy) === ry };
+  }
+
+  // §3.6 step 2: edge correlation at 256 px after the best shift within ±3 %; drift = 1 − correlation.
+  function measureRelightDrift(source, model, prep) {
+    relightPixels(source, '源图');
+    relightPixels(model, '打光结果');
+    relightPrep(prep);
+    const W = prep.sourceWidth, H = prep.sourceHeight;
+    if (source.width !== W || source.height !== H) throw new Error('源图尺寸与打光几何信息不符。');
+    const limits = relightLimits;
+    const base = { searchRatio: limits.search, thresholds: { ok: limits.driftOk, limit: limits.driftLimit } };
+    const coarse = previewSize(W, H, limits.analysisEdge);
+    if (coarse.width < 16 || coarse.height < 16) {
+      return { ...base, status: 'aligned', score: null, correlation: null, shift: { x: 0, y: 0 },
+        shiftRatio: { x: 0, y: 0 }, applied: false, flagged: false, warning: false, skipped: true, message: '' };
+    }
+    const flat = relightHasAlpha(source) ? flattenRelight(source, prep.matte ?? limits.matte) : source;
+    const region = relightModelRegion(model, prep);
+    const rx = Math.max(1, Math.ceil(limits.search * coarse.width)), ry = Math.max(1, Math.ceil(limits.search * coarse.height));
+    const first = searchShift(relightEdges(flat, null, coarse.width, coarse.height),
+      relightEdges(model, region, coarse.width, coarse.height), coarse.width, coarse.height, 0, 0, rx, ry);
+    const score = clamp(1 - first.ncc, 0, 2);
+    const flagged = score > limits.driftLimit || (first.edge && score > limits.driftOk);
+    let x = first.x * W / coarse.width, y = first.y * H / coarse.height, refined = false;
+    const fine = previewSize(W, H, limits.refineEdge);
+    if (!flagged && fine.width > coarse.width) {
+      const kx = fine.width / coarse.width, ky = fine.height / coarse.height;
+      const second = searchShift(relightEdges(flat, null, fine.width, fine.height),
+        relightEdges(model, region, fine.width, fine.height), fine.width, fine.height,
+        Math.round(first.dx * kx), Math.round(first.dy * ky), Math.ceil(kx) + 1, Math.ceil(ky) + 1);
+      x = second.x * W / fine.width;
+      y = second.y * H / fine.height;
+      refined = true;
+    }
+    const applied = !flagged && Math.hypot(x, y) >= limits.minShift;
+    return {
+      ...base, score, correlation: first.ncc, refined,
+      status: flagged ? 'drift' : applied ? 'corrected' : 'aligned',
+      shift: flagged ? { x: 0, y: 0 } : { x, y },
+      measuredShift: { x, y },
+      shiftRatio: { x: x / W, y: y / H },
+      applied, flagged, warning: !flagged && score > limits.driftOk,
+      message: flagged ? '角色可能有改动' : '',
+    };
+  }
+
+  // Low-resolution grid for the wide low-pass (sigma ≈ radius) used by the matte estimate and the light transfer.
+  function relightGrid(width, height, radius) {
+    const factor = Math.max(1, Math.floor(radius / 4));
+    const gw = Math.ceil(width / factor), gh = Math.ceil(height / factor);
+    const axis = (size, cells) => {
+      const low = new Int32Array(size), high = new Int32Array(size), mix = new Float32Array(size);
+      for (let i = 0; i < size; i += 1) {
+        const u = clamp((i + 0.5) / factor - 0.5, 0, cells - 1), k = Math.floor(u);
+        low[i] = k;
+        high[i] = Math.min(cells - 1, k + 1);
+        mix[i] = u - k;
+      }
+      return { low, high, mix };
+    };
+    return { factor, width: gw, height: gh, radius: Math.max(1, Math.round(radius / factor)), x: axis(width, gw), y: axis(height, gh) };
+  }
+
+  const gridSample = (plane, gw, x0, x1, fx, r0, r1, fy) => {
+    const top = plane[r0 + x0] + (plane[r0 + x1] - plane[r0 + x0]) * fx;
+    const bottom = plane[r1 + x0] + (plane[r1 + x1] - plane[r1 + x0]) * fx;
+    return top + (bottom - top) * fy;
+  };
+
+  // §3.6 step 4: alpha comes from the source; edge colours are un-mixed from the model's (locally estimated) backdrop.
+  function restoreRelightAlpha(model, source, { matte = relightLimits.matte } = {}) {
+    relightPixels(model, '打光结果');
+    relightPixels(source, '源图');
+    if (model.width !== source.width || model.height !== source.height) throw new Error('打光结果与源图尺寸不同。');
+    const { width, height } = source, m = model.data, s = source.data, floor = relightLimits.alphaFloor * 255;
+    const grid = relightGrid(width, height, Math.max(2, Math.round(0.03 * Math.min(width, height))));
+    const cells = grid.width * grid.height;
+    const planes = [0, 1, 2, 3].map(() => new Float32Array(cells));
+    const total = [0, 0, 0, 0];
+    for (let y = 0, o = 0; y < height; y += 1) {
+      const row = ((y / grid.factor) | 0) * grid.width;
+      for (let x = 0; x < width; x += 1, o += 4) {
+        // Only fully transparent pixels show the backdrop alone; edge pixels would bleed the character colour in.
+        if (s[o + 3]) continue;
+        const c = row + ((x / grid.factor) | 0);
+        for (let k = 0; k < 3; k += 1) {
+          planes[k][c] += m[o + k];
+          total[k] += m[o + k];
+        }
+        planes[3][c] += 1;
+        total[3] += 1;
+      }
+    }
+    const fallback = Array.isArray(matte) ? matte : [matte, matte, matte];
+    const global = total[3] > 0 ? total.slice(0, 3).map((value) => value / total[3]) : fallback;
+    const blurred = planes.map((plane) => boxBlur3(plane, grid.width, grid.height, grid.radius));
+    const localWeight = blurred[3];
+    for (let c = 0; c < cells; c += 1) {
+      const weight = localWeight[c], trust = clamp(weight / 0.05, 0, 1);
+      for (let k = 0; k < 3; k += 1) {
+        blurred[k][c] = weight > 1e-6 ? (blurred[k][c] / weight) * trust + global[k] * (1 - trust) : global[k];
+      }
+    }
+    const out = new Uint8ClampedArray(m.length), gw = grid.width;
+    const [br, bg, bb] = blurred;
+    for (let y = 0, o = 0; y < height; y += 1) {
+      const r0 = grid.y.low[y] * gw, r1 = grid.y.high[y] * gw, fy = grid.y.mix[y];
+      for (let x = 0; x < width; x += 1, o += 4) {
+        const alpha = s[o + 3];
+        out[o + 3] = alpha;
+        if (alpha === 255) {
+          out[o] = m[o]; out[o + 1] = m[o + 1]; out[o + 2] = m[o + 2];
+        } else if (alpha < floor) {
+          out[o] = s[o]; out[o + 1] = s[o + 1]; out[o + 2] = s[o + 2];
+        } else {
+          const a = alpha / 255, b = 1 - a, x0 = grid.x.low[x], x1 = grid.x.high[x], fx = grid.x.mix[x];
+          out[o] = (m[o] - b * gridSample(br, gw, x0, x1, fx, r0, r1, fy)) / a;
+          out[o + 1] = (m[o + 1] - b * gridSample(bg, gw, x0, x1, fx, r0, r1, fy)) / a;
+          out[o + 2] = (m[o + 2] - b * gridSample(bb, gw, x0, x1, fx, r0, r1, fy)) / a;
+        }
+      }
+    }
+    return { image: { width, height, data: out }, matte: global.map((value) => Math.round(value)) };
+  }
+
+  // §3.6 step 3: final = S × blur(M)/blur(S) per channel in linear light, ratio clamped to [0.15, 4];
+  // where the source is very dark at low frequency the ratio is unstable and the model colour fades in.
+  // A model that already carries alpha is taken as straight colour (e.g. the stored aligned model image).
+  function transferLighting(source, model, { strength = 1, keepAlpha = true, matte = relightLimits.matte, radius } = {}) {
+    relightPixels(source, '源图');
+    relightPixels(model, '打光结果');
+    if (model.width !== source.width || model.height !== source.height) throw new Error('打光结果与源图尺寸不同。');
+    const limits = relightLimits, { width, height } = source;
+    const sourceAlpha = relightHasAlpha(source), useAlpha = keepAlpha && sourceAlpha;
+    const s = sourceAlpha && !useAlpha ? flattenRelight(source, matte).data : source.data;
+    const m = useAlpha && !relightHasAlpha(model) ? restoreRelightAlpha(model, source, { matte }).image.data : model.data;
+    const power = Number.isFinite(strength) ? clamp(strength, 0, 2) : 1;
+    const blurRadius = Number.isFinite(radius) && radius > 0 ? radius : Math.max(2, Math.round(limits.blur * Math.min(width, height)));
+    const grid = relightGrid(width, height, blurRadius), gw = grid.width, cells = gw * grid.height;
+    const planes = Array.from({ length: 7 }, () => new Float32Array(cells));
+    const [sr, sg, sb, mr, mg, mb, weight] = planes;
+    for (let y = 0, o = 0; y < height; y += 1) {
+      const row = ((y / grid.factor) | 0) * gw;
+      for (let x = 0; x < width; x += 1, o += 4) {
+        const a = useAlpha ? s[o + 3] / 255 : 1;
+        if (!a) continue;
+        const c = row + ((x / grid.factor) | 0);
+        sr[c] += srgbLinear[s[o]] * a; sg[c] += srgbLinear[s[o + 1]] * a; sb[c] += srgbLinear[s[o + 2]] * a;
+        mr[c] += srgbLinear[m[o]] * a; mg[c] += srgbLinear[m[o + 1]] * a; mb[c] += srgbLinear[m[o + 2]] * a;
+        weight[c] += a;
+      }
+    }
+    const [bsr, bsg, bsb, bmr, bmg, bmb, bw] = planes.map((plane) => boxBlur3(plane, gw, grid.height, grid.radius));
+    const ratios = [new Float32Array(cells), new Float32Array(cells), new Float32Array(cells)], dark = new Float32Array(cells);
+    const eps = 1e-4, fade = Math.min(1, power);
+    const stats = { mean: [0, 0, 0], min: Infinity, max: 0, weight: 0, dark: 0 };
+    for (let c = 0; c < cells; c += 1) {
+      const pairs = [[bsr[c], bmr[c]], [bsg[c], bmg[c]], [bsb[c], bmb[c]]];
+      for (let k = 0; k < 3; k += 1) {
+        const ratio = clamp((pairs[k][1] + eps) / (pairs[k][0] + eps), limits.ratioMin, limits.ratioMax);
+        ratios[k][c] = power === 1 ? ratio : ratio ** power;
+      }
+      const w = bw[c];
+      if (w > 1e-6) {
+        const lowLight = (0.2126 * bsr[c] + 0.7152 * bsg[c] + 0.0722 * bsb[c]) / w;
+        dark[c] = (1 - relightSmooth(limits.darkLow, limits.darkHigh, lowLight)) * fade;
+        const lum = 0.2126 * ratios[0][c] + 0.7152 * ratios[1][c] + 0.0722 * ratios[2][c];
+        stats.min = Math.min(stats.min, lum);
+        stats.max = Math.max(stats.max, lum);
+        for (let k = 0; k < 3; k += 1) stats.mean[k] += ratios[k][c] * w;
+        stats.weight += w;
+        stats.dark += dark[c] * w;
+      }
+    }
+    const out = new Uint8ClampedArray(s.length), floor = limits.alphaFloor * 255;
+    const [rr, rg, rb] = ratios;
+    for (let y = 0, o = 0; y < height; y += 1) {
+      const r0 = grid.y.low[y] * gw, r1 = grid.y.high[y] * gw, fy = grid.y.mix[y];
+      for (let x = 0; x < width; x += 1, o += 4) {
+        const alpha = useAlpha ? s[o + 3] : 255;
+        if (!alpha) {
+          out[o] = s[o]; out[o + 1] = s[o + 1]; out[o + 2] = s[o + 2];
+          continue;
+        }
+        const x0 = grid.x.low[x], x1 = grid.x.high[x], fx = grid.x.mix[x];
+        const w = alpha < floor ? 0 : gridSample(dark, gw, x0, x1, fx, r0, r1, fy), keep = 1 - w;
+        out[o] = encodeLinear(srgbLinear[s[o]] * gridSample(rr, gw, x0, x1, fx, r0, r1, fy) * keep + srgbLinear[m[o]] * w);
+        out[o + 1] = encodeLinear(srgbLinear[s[o + 1]] * gridSample(rg, gw, x0, x1, fx, r0, r1, fy) * keep + srgbLinear[m[o + 1]] * w);
+        out[o + 2] = encodeLinear(srgbLinear[s[o + 2]] * gridSample(rb, gw, x0, x1, fx, r0, r1, fy) * keep + srgbLinear[m[o + 2]] * w);
+        out[o + 3] = alpha;
+      }
+    }
+    const total = stats.weight || 1;
+    return {
+      image: { width, height, data: out },
+      stats: {
+        radius: blurRadius, gridFactor: grid.factor, strength: power, alpha: useAlpha,
+        ratio: { mean: stats.mean.map((value) => value / total), min: stats.weight ? stats.min : 1, max: stats.weight ? stats.max : 1 },
+        darkFraction: stats.dark / total,
+      },
+    };
+  }
+
+  // Post-processing in steps so the async caller can yield (and notice cancellation) between them.
+  function* relightStages(source, model, prep, { compose = 'transfer', keepAlpha = true, strength = 1 } = {}) {
+    relightPixels(source, '源图');
+    relightPixels(model, '打光结果');
+    relightPrep(prep);
+    const timings = {};
+    let mark = relightNow();
+    const lap = (name) => { const now = relightNow(); timings[name] = now - mark; mark = now; };
+    const drift = measureRelightDrift(source, model, prep);
+    lap('drift');
+    yield 'drift';
+    const matte = prep.matte ?? relightLimits.matte;
+    if (drift.flagged) {
+      // The model moved or replaced the character: keep its picture as is (no transfer, no source alpha cut-out).
+      const restored = restoreRelightGeometry(model, prep);
+      lap('restore');
+      return { image: restored, model: restored, drift, mode: 'raw', alphaApplied: false, stats: { timings } };
+    }
+    const restored = restoreRelightGeometry(model, prep, { shift: drift.applied ? drift.shift : null });
+    lap('restore');
+    yield 'restore';
+    const applyAlpha = keepAlpha && relightHasAlpha(source);
+    let raw = restored, rawMatte = null;
+    if (applyAlpha) {
+      const recovered = restoreRelightAlpha(restored, source, { matte });
+      raw = recovered.image;
+      rawMatte = recovered.matte;
+      lap('alpha');
+      yield 'alpha';
+    }
+    let image = raw, transfer = null;
+    if (compose !== 'raw') {
+      const result = transferLighting(source, raw, { strength, keepAlpha, matte });
+      image = result.image;
+      transfer = result.stats;
+      lap('transfer');
+    }
+    return { image, model: raw, drift, mode: compose === 'raw' ? 'raw' : 'transfer', alphaApplied: applyAlpha,
+      stats: { timings, matte: rawMatte, transfer } };
+  }
+
+  function relightPostprocess(source, model, prep, options = {}) {
+    const started = relightNow();
+    const stages = relightStages(source, model, prep, options);
+    let step;
+    while (!(step = stages.next()).done) { /* run every stage synchronously */ }
+    step.value.stats.timings.total = relightNow() - started;
+    return step.value;
+  }
+
+  // Race any pending work against cancellation, so a stalled decode cannot keep the request alive.
+  function relightRace(work, signal) {
+    const pending = Promise.resolve(work);
+    if (!signal) return pending;
+    pending.catch(() => {});
+    if (signal.aborted) return Promise.reject(relightAbortError());
+    let onAbort;
+    const cancelled = new Promise((_, reject) => {
+      onAbort = () => reject(relightAbortError());
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return Promise.race([pending, cancelled]).finally(() => signal.removeEventListener('abort', onAbort));
+  }
+
+  // Let the page breathe between post-processing stages; a cancellation clears the pending tick at once.
+  function relightYield(signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(relightAbortError()); return; }
+      let timer;
+      const stop = () => { clearTimeout(timer); reject(relightAbortError()); };
+      timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, 0);
+      signal?.addEventListener('abort', stop, { once: true });
+      if (signal?.aborted) { signal.removeEventListener('abort', stop); stop(); }
+    });
+  }
+
+  async function requestRelight(url, body, { signal, timeoutMs }) {
+    const controller = new AbortController();
+    const forward = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', forward, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new DOMException('重新打光超时。', 'TimeoutError'));
+    }, timeoutMs);
+    try {
+      let response;
+      try {
+        response = await relightRace(fetch(url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+          mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+          signal: controller.signal,
+        }), controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+        throw new Error('无法连接本机打光服务，请确认本机预览服务正在运行后重试。', { cause: error });
+      }
+      if (!response.ok) {
+        const json = /^application\/json(?:;|$)/iu.test(response.headers.get('Content-Type') || '');
+        const result = json ? await relightRace(response.json().catch(() => null), controller.signal) : null;
+        throw new Error(relightErrorMessage(response.status, result?.error));
+      }
+      if (!/^image\/png(?:;|$)/iu.test(response.headers.get('Content-Type') || '')) throw new Error('打光接口没有返回 PNG。');
+      const image = await relightRace(readImageResponse(response, controller.signal), controller.signal);
+      if (!image.dataUrl.startsWith('data:image/png;')) throw new Error('打光接口没有返回 PNG。');
+      return image;
+    } catch (error) {
+      if (signal?.aborted) throw relightAbortError();
+      if (timedOut) throw new Error(`重新打光超时（超过 ${Math.ceil(timeoutMs / 1000)} 秒没有返回），可以重试。`);
+      throw layerError(error, '打光结果无法读取，请重试。');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', forward);
+    }
+  }
+
+  // §3.4: one POST /relight (one model call), then local post-processing. No retries.
+  // request = { source: { dataUrl, width?, height? }, lighting: { dataUrl } | null, prompt,
+  //             processing?: { denoise }, output?: { keepAlpha = true, compose = 'transfer' | 'raw', strength = 1 } }
+  async function relightImage(request, { signal, timeoutMs = relightLimits.timeoutMs } = {}) {
+    const started = relightNow();
+    if (signal?.aborted) throw relightAbortError();
+    const { source, lighting = null, prompt, processing, output } = request ?? {};
+    if (typeof source?.dataUrl !== 'string' || !previewRaster.test(source.dataUrl)) throw new Error('请选择有效的立绘图片。');
+    if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('光照描述不能为空。');
+    if (prompt.length > relightLimits.promptLimit) throw new Error(`光照描述不能超过 ${relightLimits.promptLimit} 个字符。`);
+    if (prompt.includes('\0')) throw new Error('光照描述包含无效字符。');
+    if (lighting != null && (typeof lighting.dataUrl !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/]/u.test(lighting.dataUrl))) {
+      throw new Error('光照参考图必须是 PNG 图片。');
+    }
+    if (processing?.denoise !== undefined && typeof processing.denoise !== 'boolean') throw new Error('降噪选项必须是开或关。');
+    const compose = output?.compose === 'raw' ? 'raw' : 'transfer';
+    const keepAlpha = output?.keepAlpha !== false;
+    const strength = Number.isFinite(output?.strength) ? clamp(output.strength, 0, 2) : 1;
+    const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : relightLimits.timeoutMs;
+    const url = localCanvasUrl('/relight', '重新打光');
+    const timings = {};
+    try {
+      let mark = relightNow();
+      const lap = (name) => { const now = relightNow(); timings[name] = now - mark; mark = now; };
+      const decoded = await relightRace(imagePixels(source, { signal }), signal);
+      const original = { width: decoded.width, height: decoded.height, data: decoded.pixels };
+      const prepared = prepareRelightSource(original);
+      const { prep } = prepared;
+      lap('prepare');
+      const preparedDataUrl = await relightRace(pixelPng(prep.width, prep.height, prepared.image.data), signal);
+      lap('encodeSource');
+      const body = JSON.stringify({
+        version: relightLimits.version, source: { dataUrl: preparedDataUrl },
+        ...(lighting ? { lighting: { dataUrl: lighting.dataUrl } } : {}),
+        prompt, processing: { denoise: processing?.denoise === true },
+      });
+      const returned = await requestRelight(url, body, { signal, timeoutMs: limit });
+      lap('request');
+      const pixels = await relightRace(imagePixels(returned.dataUrl, { signal }), signal);
+      const model = { width: pixels.width, height: pixels.height, data: pixels.pixels };
+      lap('decodeModel');
+      const stages = relightStages(original, model, prep, { compose, keepAlpha, strength });
+      let step;
+      while (!(step = stages.next()).done) await relightYield(signal);
+      const post = step.value;
+      Object.assign(timings, post.stats.timings);
+      mark = relightNow();
+      await relightYield(signal);
+      const dataUrl = await relightRace(pixelPng(post.image.width, post.image.height, post.image.data), signal);
+      const modelDataUrl = post.model === post.image ? dataUrl
+        : await relightRace(pixelPng(post.model.width, post.model.height, post.model.data), signal);
+      lap('encodeResult');
+      timings.total = relightNow() - started;
+      return {
+        dataUrl, modelDataUrl, width: original.width, height: original.height,
+        mode: post.mode, transparency: post.alphaApplied ? 'source' : null,
+        drift: post.drift,
+        prepared: { dataUrl: preparedDataUrl, width: prep.width, height: prep.height, prep },
+        stats: { timings, model: { width: model.width, height: model.height }, matte: post.stats.matte, transfer: post.stats.transfer },
+      };
+    } catch (error) {
+      if (signal?.aborted) throw relightAbortError();
+      throw layerError(error, '重新打光失败，请重试。');
+    }
+  }
+
+  // Switch the composition without another model call: `model` is the aligned model image (modelDataUrl).
+  async function recomposeRelight({ source, model, output } = {}, { signal } = {}) {
+    try {
+      const [first, second] = await relightRace(Promise.all([imagePixels(source, { signal }), imagePixels(model, { signal })]), signal);
+      const original = { width: first.width, height: first.height, data: first.pixels };
+      const aligned = { width: second.width, height: second.height, data: second.pixels };
+      if (aligned.width !== original.width || aligned.height !== original.height) throw new Error('打光结果与源图尺寸不同。');
+      const compose = output?.compose === 'raw' ? 'raw' : 'transfer';
+      const keepAlpha = output?.keepAlpha !== false;
+      const strength = Number.isFinite(output?.strength) ? clamp(output.strength, 0, 2) : 1;
+      const applyAlpha = keepAlpha && relightHasAlpha(original);
+      const image = compose === 'raw'
+        ? (applyAlpha && !relightHasAlpha(aligned) ? restoreRelightAlpha(aligned, original).image : aligned)
+        : transferLighting(original, aligned, { strength, keepAlpha }).image;
+      return { dataUrl: await relightRace(pixelPng(image.width, image.height, image.data), signal), mode: compose,
+        transparency: applyAlpha ? 'source' : null };
+    } catch (error) {
+      if (signal?.aborted) throw relightAbortError();
+      throw layerError(error, '无法切换打光合成方式。');
+    }
+  }
+
   async function executeRequest(endpoint, job, signal) {
     const url = httpUrl(endpoint, null, '生成接口必须是完整的 HTTP 或 HTTPS 地址。');
     let body;
@@ -6061,7 +7700,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
     cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
-    library, history, copyText, downloadJson, openStorage, readSeed, resolveImage, optimizePrompt });
+    library, history, copyText, downloadJson, openStorage, readSeed, resolveImage, optimizePrompt,
+    relightImage, recomposeRelight, relightLimits, relightErrorMessage, prepareRelightSource, restoreRelightGeometry,
+    measureRelightDrift, transferLighting, restoreRelightAlpha, relightPostprocess });
 })();
 
 (() => {
@@ -7018,6 +8659,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     eraser:'m4 15 9-9 6 6-6 6H7zM9 11l6 6M13 20h8',
     update:'M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5M12 8v5m-2-2 2 2 2-2',
     more:'M5 12h.01M12 12h.01M19 12h.01',grip:'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
+    // 重新打光：被照亮的球（左半阴影线）+ 右上三道光线
+    relight:'M10 21a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM10 7v14M10 8.5 5.2 13.3M10 12.5l-5.4 5.4M10 16.5l-3.2 3.2M17.5 2.5V5M21 6l-1.8 1.8M22.5 10H20',
+    swap:'M7 7h12l-3-3m3 3-3 3M17 17H5l3 3m-3-3 3-3',flip:'M12 3v18M8 7 4 12l4 5M16 7l4 5-4 5',
   };
   const icon = (name) => '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="' + (icons[name] || icons.image) + '"></path></svg>';
   document.querySelectorAll('[data-icon]').forEach((item) => { item.innerHTML = icon(item.dataset.icon); });
@@ -7041,7 +8685,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const nodeSelector = '.node[data-node]';
 
   const pins = [['琥珀','#e2b275'],['青玉','#72d2bf'],['雾蓝','#84b4e8'],['淡紫','#bfa1e8'],['珊瑚','#ea929b'],['苔绿','#a1be89']];
-  const roleColors = {'角色参考':'#72d2bf','画风参考':'#bfa1e8','构图参考':'#e2b275','动作参考':'#84b4e8','生成结果':'#9aa8b8','图片转文字':'#d2a7e8','文档上下文':'#bfa1e8','识别参考图':'#84b4e8','识别文本':'#c7a5e8','Agent 参考图':'#84b4e8','Agent 上下文':'#a1be89','Agent 输出':'#a1be89','局部重绘':'#72d2bf','图层拆分':'#e6bd72'};
+  const roleColors = {'角色参考':'#72d2bf','画风参考':'#bfa1e8','构图参考':'#e2b275','动作参考':'#84b4e8','生成结果':'#9aa8b8','图片转文字':'#d2a7e8','文档上下文':'#bfa1e8','识别参考图':'#84b4e8','识别文本':'#c7a5e8','Agent 参考图':'#84b4e8','Agent 上下文':'#a1be89','Agent 输出':'#a1be89','局部重绘':'#72d2bf','图层拆分':'#e6bd72','打光源图':'#f3d67a'};
   const fields = [
     ['subject','主体与总览','主体','描述核心画面，可用 @ 引用已连接的参考图'],
     ['style','画风','画风','例如电影胶片质感、冷青与琥珀色、柔和边缘光'],
@@ -7054,8 +8698,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const formatTitles = {'png-transparent':'透明 PNG','png-opaque':'不透明 PNG','svg':'SVG'};
   const transparencyTitles = {native:'原生透明 PNG',matte:'本地去底 PNG'};
   const correctionFields = [['saturation','饱和度'],['brightness','明度'],['contrast','对比度']];
-  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent'],layers:['图层组','layers','layers']};
-  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点'};
+  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent'],layers:['图层组','layers','layers'],relight:['打光','relight','relight']};
+  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点',relight:'打光卡片'};
 
   const jobsInFlight = new Map();
   const optimizingPrompts = new Set();
@@ -7063,6 +8707,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const visionRuns = new Map();
   const agentRuns = new Map();
   const repaintRuns = new Map();
+  // 重新打光：打光卡片 id → 进行中的生成 {controller, resultIds, done, total, phase}
+  const relightRuns = new Map();
   const renderedCards = new Map();
   const incidentEdges = new Map();
   const miniMarks = new Map();
@@ -7286,7 +8932,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const jobCovers = (job,id) => job.resultId===id || Boolean(job.resultIds?.includes(id));
 
   function runIsActive(id) {
-    if (repaintRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id)) return true;
+    if (repaintRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
+    for (const run of relightRuns.values()) if (run.resultIds.includes(id)) return true;
     for (const job of jobsInFlight.values()) if (jobCovers(job,id) && !job.offline) return true;
     return false;
   }
@@ -7304,6 +8951,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       for (const [id,controller] of runs) if (!lookup(id)) { controller.abort(); runs.delete(id); }
     }
     for (const [id,run] of layerRuns) if (!lookup(id)) { run.controller.abort(); layerRuns.delete(id); }
+    for (const [id,run] of relightRuns) if (!lookup(id)) { run.controller.abort(); relightRuns.delete(id); }
     for (const node of state.nodes) {
       if (node.type==='layers') settleLayers(node);
       if (node.status==='running' && !runIsActive(node.id)) {
@@ -7581,6 +9229,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       const image = canSeeImage(node);
       tools = (image ? floatTool('preview','preview','预览',id) : '') +
         (canRepaint(node) ? floatTool('edit','repaint-open','局部重绘',id) : '') +
+        (canRelight(node) ? floatTool('relight','relight-open','重新打光（按住 ⌥ 点击总是新建一张）',id) : '') +
+        (canRecompose(node) ? floatTool('swap','relight-compose',composeToggleLabel(node),id) : '') +
         (image ? floatTool('download','download-result','下载',id) : '') +
         (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
         (canSplitNode(node) ? floatTool('layers','layer-split','图层拆分',id) : '') +
@@ -7588,6 +9238,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     } else if (node.type==='layers') {
       tools = floatTool('layers','layer-view','图层视图（双击）',id) +
         (maskKernel() && node.labelMap && !layerRuns.has(node.id) ? floatTool('edit','layer-edit-mask','编辑蒙版',id) : '') + floatTool('copy','node-copy','复制',id);
+    } else if (node.type==='relight') {
+      tools = (relightRuns.has(id) ? floatTool('stop','relight-cancel','取消打光',id) : floatTool('spark','relight-generate','生成重新打光',id)) + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='generate') {
       tools = floatTool('spark','optimize-prompt','优化提示词',id) + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='vision') {
@@ -7642,8 +9294,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   }
 
   function port(node,direction) {
-    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口'};
-    const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口'};
+    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口'};
+    const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口',relight:'打光结果输出端口'};
     const label = direction === 'in' ? inputs[node.type] : outputs[node.type] || '输出端口';
     return '<button type="button" class="port ' + direction + '" data-port="' + direction + '" aria-label="' + esc(node.name + ' ' + label) + '" aria-haspopup="menu" title="' +
       (direction==='out' ? '引用该节点生成' : '添加上游') + '（也可拖出连线；聚焦后按 Enter 打开菜单）">' + icon('plus') + '</button>';
@@ -7785,8 +9437,12 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       return common.concat(node.width,node.height,node.stage || '',layerRuns.get(node.id)?.kind || '',layerCompare?.id===node.id && layerCompare.before,
         layerList(node).flatMap((layer) => [layer.id,layer.name,layer.status,layerVisible(layer),layer.dataUrl ? layer.dataUrl.length : 0,layer.rawDataUrl ? layer.rawDataUrl.length : 0,layer.error || '',layer.attempts || 0,layer.alignmentWarning || '']));
     }
+    if (node.type==='relight') {
+      const source = G.relightSource(state,node.id);
+      return common.concat(source?.id || '',source?.name || '',relightRunText(node),relightRuns.has(node.id));
+    }
     return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),
-      node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id));
+      node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id),node.relightCheck?.mode || '',node.relightCheck?.drift ?? '',Boolean(node.rawDataUrl));
   }
 
   function visionAnchors(node) {
@@ -7808,6 +9464,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   function resultRunLabel(node) {
     if (node.type!=='result') return '';
     if (node.repaint && node.status==='error' && localGenerationEndpoint) return '重试重绘';
+    // 打光结果的上游是打光卡片（不是生图节点）：失败后只能按冻结的打光任务重试，且只走本机 /relight。
+    if (isRelightResult(node)) return node.status==='error' && node.job?.type==='relight' && relightReady() && resultSource(node)?.type==='relight' ? '重试打光' : '';
     if (!generationTarget() || !resultSource(node)) return '';
     if (node.status==='error') return '重试生成';
     return node.status==='waiting' && node.job ? '生成' : '';
@@ -7820,7 +9478,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const nodeElement = document.createElement('article');
     nodeElement.dataset.node = node.id;
     nodeElement.setAttribute('aria-label',node.name + ' · ' + label);
-    nodeElement.className = 'node ' + type + (node.type==='vision' && node.text?' has-result':'') + (active?' selected':'') + (hoverRef===node.id?' mentioned':'');
+    nodeElement.className = 'node ' + type + (node.type==='vision' && node.text?' has-result':'') + (node.type==='relight' && relightRuns.has(node.id)?' is-running':'') + (active?' selected':'') + (hoverRef===node.id?' mentioned':'');
     nodeElement.tabIndex = 0;
     nodeElement.style.cssText = 'left:' + node.x + 'px;top:' + node.y + 'px;--pin:' + pin(node) + (node.type==='text' && node.color ? ';--note-color:' + node.color : '');
     applyCardBox(nodeElement,node);
@@ -7848,6 +9506,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
         '<div class="note-actions">' + agentButton(node) + '</div></div>';
     } else if (node.type==='layers') {
       content = layersCard(node);
+    } else if (node.type==='relight') {
+      content = relightCardHtml(node);
     } else {
       const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
       const meta = failure ? '失败：' + failure : node.status === 'running' ? '生成中' : shownSize(node.width,node.height);
@@ -7858,14 +9518,14 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       } else if (node.status==='running' && runIsActive(node.id)) {
         footBtn = '<button type="button" data-action="cancel-run" data-id="' + id + '">' + icon('close') + '取消</button>';
       } else if (node.status!=='running') {
-        const handoff = node.type==='result' && node.job && !canSeeImage(node);
+        const handoff = node.type==='result' && node.job && node.job.type!=='relight' && !canSeeImage(node);
         const action = handoff ? 'handoff' : canSeeImage(node) ? 'preview' : 'fill';
         const text = handoff ? '交接指令' : hasVideo(node) ? '选帧' : canSeeImage(node) ? '预览' : '载入';
         footBtn = '<button type="button" data-action="' + action + '" data-id="' + id + '">' +
           icon(handoff ? 'copy' : canSeeImage(node) ? 'preview' : 'upload') + text + '</button>';
       }
       const alwaysShown = failure || node.status==='running' || runLabel ? ' persist' : '';
-      content = (layerSplit?.id===node.id ? '<div class="split-pending"><span>待拆分图片</span></div>' : '') + media(node) + '<footer class="node-foot' + (failure?' has-error':'') + alwaysShown + '"><span' + (failure ? ' class="node-error" title="' + esc(node.error) + '"' : '') + '>' + esc(meta) + '</span>' + footBtn + '</footer>';
+      content = (layerSplit?.id===node.id ? '<div class="split-pending"><span>待拆分图片</span></div>' : '') + relightBadge(node) + media(node) + '<footer class="node-foot' + (failure?' has-error':'') + alwaysShown + '"><span' + (failure ? ' class="node-error" title="' + esc(node.error) + '"' : '') + '>' + esc(meta) + '</span>' + footBtn + '</footer>';
     }
 
     nodeElement.innerHTML =
@@ -7931,6 +9591,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     }
     R.prunePreviewImages(liveImages());
     for (const id of compositeCache.keys()) if (!live.has(id)) compositeCache.delete(id);
+    queueRelightThumbs();
     $('#graph-count').textContent = state.nodes.length + ' 节点 · ' + state.edges.length + ' 连线';
     $('#empty').hidden = Boolean(state.nodes.length);
     drawEdges();
@@ -8238,6 +9899,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 
   function renderBar() {
     if (!state) return;
+    renderRelightPanel();
     const node = selected?.kind === 'node' ? lookup(selected.id) : null;
     const splitting = Boolean(layerSplit && node && layerSplit.id===node.id);
     const kind = splitting ? 'split' : node?.type==='generate' ? 'generate' : '';
@@ -8437,7 +10099,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     placeMenu(anchor,'<div class="menu-title">上传</div>' + row('upload','上传','upload','图片 / PSD / 视频 / 文档') +
       '<div class="menu-title">新增节点</div>' + row('new-text','文字','document') + row('new','图片生成','image') +
       row('new-vision','图像识别','scan') + row('new-agent','Agent 节点','network') +
-      '<div class="menu-title">辅助工具</div>' + row('focus-edit-any','图片编辑器（局部重绘）','edit'),{kind:'new-node',side:'right'});
+      '<div class="menu-title">辅助工具</div>' + row('focus-edit-any','图片编辑器（局部重绘）','edit') + row('relight-open','重新打光','relight','先选中图片'),{kind:'new-node',side:'right'});
   }
 
   function openWireMenu(wire,event,point) {
@@ -8538,6 +10200,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       (node.type==='agent' ? row('edit-agent','编辑 Agent 指令','edit') + row('run-agent','运行 Agent','spark') : '') +
       (image ? row('new-vision-from','连接图像识别','scan') : '') +
       (canSplitNode(node) ? row('layer-split','图层拆分','layers') : '') +
+      (canRelight(node) ? row('relight-open','重新打光','relight') : '') +
+      (canRecompose(node) ? row('relight-compose',composeToggleLabel(node),'swap','0 次调用') : '') +
+      (node.type==='relight' ? (relightRuns.has(node.id) ? row('relight-cancel','取消打光','stop') : row('relight-generate','生成重新打光','spark')) : '') +
       (node.type==='layers' ? row('layer-view','图层视图','layers','双击') : '');
     const html = '<div class="menu-title">' + esc(referenceName(node)) + '</div>' +
       (image && hasFn(R.library,'add') ? row('library-save','存到素材库','library') : '') +
@@ -8619,6 +10284,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       '<li>选中图片生成节点后，提示词栏会贴在它下方：左上 ✦ 进入焦点编辑（点一张图做局部重绘），⊕ 从画布点选参考，缩略图可悬停预览、点击改用途、× 断开。</li>' +
       '<li>提示词栏底部可设置比例和分辨率、输出格式、风格参考图、摄影机控制和一次生成张数。数量大于 1 时发送前会确认一次。</li>' +
       '<li>图像识别的结果直接显示在卡片里，滚轮可滚动查看，双击放大；需要下游使用时点「输出为文本节点」。双击图片查看大图；预览或节点工具条里可以进入「局部重绘」「识别文字」。双击文字节点开始编辑。</li>' +
+      '<li>选中一张立绘或结果，点工具条的「重新打光」会在右侧建一张打光卡片并连线；在右侧检查器拖光球、换预设、调强度色温，点「生成」前会确认调用次数（每张 1 次）。结果默认只把光影搬到原图，可在结果上切换为模型原图（0 次调用）。</li>' +
       '<li>右键节点可标为 OK / NG、复制粘贴、存到素材库；右键画布可上传、新增节点、撤销重做。</li>' +
       '<li>右侧 Agent 面板可读取画布并给出建议卡片，点「应用」才会改动画布，且永远不会自动生图。</li>' +
       '<li>离线编排时，点发送会弹出交接面板，可复制指令或导出含参考图的 JSON。</li></ul>');
@@ -9153,6 +10819,15 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   function confirmGeneration(count=1,kind='image') {
     if (generationConfirm) return Promise.resolve(false);
     return new Promise((resolve) => {
+      if (kind==='relight') {
+        // 重新打光：每次真实调用前都确认，写明调用次数（每张 1 次、依次进行），不提供「不再提示」。
+        showDialog(count>1 ? '确认批量重新打光' : '确认重新打光','<p>将依次调用 <strong>' + count + '</strong> 次本机生图模型（每张 1 次，共 ' + count + ' 张），每次单独计费，可能消耗积分。</p>' +
+          '<p>生成方式：' + (localGenerationEndpoint ? '本机生图（' + esc(location.host) + ' /relight）' : '离线') + '。光照参考图、对齐检查与光影迁移都在本机完成，不额外调用；失败不会自动重试。</p>' +
+          '<div class="inline-actions"><button type="button" class="button generate-button" data-action="confirm-generate">' + icon('relight') + '调用 ' + count + ' 次并生成</button>' +
+          button(null,'close-dialog','取消') + '</div>');
+        generationConfirm = resolve;
+        return;
+      }
       const text = kind==='mask' ? '<p>将调用 <strong>1</strong> 次本机生图来识别蒙版，可能消耗积分。</p>' : kind==='layer' ? '<p>将依次请求 <strong>' + count + '</strong> 次，补画 ' + count + ' 个图层，每次单独计费。</p>' : count>1 ?
         '<p>将依次请求 <strong>' + count + '</strong> 次，生成 ' + count + ' 张图片，每张单独计费。</p>' :
         '<p>将调用本机生图模型，可能消耗积分。</p><label class="processing-toggle"><input type="checkbox" id="confirm-remember"><span>本次会话不再提示</span></label>';
@@ -9287,6 +10962,11 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (repaint) { repaint.abort(userCancel); cancelled = true; }
     const layerRun = layerRuns.get(node.id);
     if (layerRun) { layerRun.controller.abort(userCancel); cancelled = true; }
+    for (const [cardId,run] of relightRuns) {
+      if (cardId!==node.id && !run.resultIds.includes(node.id)) continue;
+      run.controller.abort(userCancel);
+      cancelled = true;
+    }
     if (cancelled) toast('已取消生成');
   }
 
@@ -9307,6 +10987,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     repaintRuns.get(node.id)?.abort();
     layerRuns.get(node.id)?.controller.abort();
     layerRuns.delete(node.id);
+    relightRuns.get(node.id)?.controller.abort();
     if (layerSplit?.id===node.id) layerSplit = null;
     for (const [source,job] of jobsInFlight) {
       if (source!==node.id && !jobCovers(job,node.id)) continue;
@@ -9506,7 +11187,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   }
 
   function handoffJobs() {
-    return state.nodes.filter((node) => node.type==='result' && node.job).map((node) => node.job);
+    return state.nodes.filter((node) => node.type==='result' && node.job && node.job.type!=='relight').map((node) => node.job);
   }
 
   function toggleVoice(node) {
@@ -11806,6 +13487,29 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       case 'le-next': return layerEditor && layerEditor.step<3 && setEditorStep(layerEditor.step+1);
       case 'le-back': return layerEditor && layerEditor.step>1 && setEditorStep(layerEditor.step-1);
       case 'le-confirm': return confirmEditor();
+      // ---- 重新打光 ----
+      case 'relight-open': return openRelight(node || lookup(selected?.id),event.altKey);
+      case 'relight-generate': return relightGenerate(node?.type==='relight' ? node : relightCard());
+      case 'relight-cancel': {
+        const card = node?.type==='relight' ? node : relightCard();
+        const run = card && relightRuns.get(card.id);
+        if (run) { run.controller.abort(userCancel); toast('已取消重新打光'); }
+        return;
+      }
+      case 'relight-compose': return recomposeResult(node);
+      case 'relight-close': return closeRelightPanel(true);
+      case 'relight-set': return relightSet(control);
+      case 'relight-preset': return relightPreset(value);
+      case 'relight-flip': {
+        const card = relightCard();
+        return card && relightStep(card,{light:{azimuth:CanvasRelightMath.wrap(180-rlParams(card).light.azimuth)}});
+      }
+      case 'relight-reset': return relightReset();
+      case 'relight-view-reset': return rlView?.ctl.resetView();
+      case 'relight-guides':
+        rlGuides = !rlGuides;
+        rlView?.ctl.setGuides(rlGuides);
+        return renderRelightStageTools();
       case 'settings': return openSettings();
       case 'help': return openHelp();
       case 'retry-save':
@@ -11979,7 +13683,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       case 'generate': return generate(node);
       case 'cancel-gen': return cancelGeneration(node);
       case 'cancel-run': return cancelRun(node);
-      case 'retry': return node?.repaint ? runRepaint(node) : generate(resultSource(node),node);
+      case 'retry': return node?.repaint ? runRepaint(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
       case 'update-open': return openUpdateDialog();
       case 'update-check': return checkUpdate(true);
       case 'update-apply': return applyUpdate(false);
@@ -12108,6 +13812,727 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       case 'redo': return applyHistory(1);
     }
   }
+
+  // ================= 重新打光（design-relight.md §1、§3；F4 打光卡片与检查器、F6 生成流程） =================
+  // 打光卡片是画布节点（参数随草稿保存、可撤销）；选中后右侧检查器给出完整参数：
+  // ≥1100 停靠右侧（画布让出 --ep-w），721–1099 右侧抽屉，≤720 底部抽屉，打光卡片自动挪到可见区。
+  // 整页只有一个 WebGL 上下文（CanvasRelightRender 共享）：检查器视窗用 mountView，画布卡片和预设格只用 renderThumbnail。
+  const relightPanel = $('#relight-panel');
+  const rlHead = $('#rl-head');
+  const rlStage = $('#rl-stage');
+  const rlStageTools = $('#rl-stage-tools');
+  const rlSummary = $('#rl-summary');
+  const rlLive = $('#rl-live');
+  const rlControls = $('#rl-controls');
+  const rlFoot = $('#rl-foot');
+  const relightMath = () => typeof CanvasRelightMath==='object' && CanvasRelightMath ? CanvasRelightMath : null;
+  const relightRender = () => typeof CanvasRelightRender==='object' && CanvasRelightRender ? CanvasRelightRender : null;
+  const relightKernel = () => Boolean(relightMath() && relightRender()) &&
+    ['addRelight','relightOf','relightSource','updateRelight','makeRelightResult','normalizeRelight','relightCheckpointKey'].every((name) => hasFn(G,name));
+  // 生成只走本机 /relight（与局部重绘一致，不走自定义端点）；离线 / file:// 打开时可以调光，但不发请求。
+  const relightReady = () => Boolean(localGenerationEndpoint) && relightKernel() && hasFn(R,'relightImage');
+  const relightOfflineText = '离线打开时可以调光和保存；生成需要在本机预览中打开（python3 outputs/preview-canvas.py）。';
+  const canRelight = (node) => relightKernel() && ['reference','result'].includes(node?.type) && canRepaint(node);
+  const isRelightResult = (node) => node?.type==='result' && (node.job?.type==='relight' || resultSource(node)?.type==='relight');
+  const canRecompose = (node) => isRelightResult(node) && node.status==='ready' && canSeeImage(node) && Boolean(node.rawDataUrl) &&
+    Boolean(node.relightCheck) && node.relightCheck.mode!=='drift' && node.job?.type==='relight' && hasFn(R,'recomposeRelight');
+  const composeToggleLabel = (node) => node.relightCheck?.mode==='raw' ? '切换：光影迁移（当前为模型原图）' : '切换：模型原图（当前为光影迁移）';
+  const lightTypeTitles = {sun:'太阳',moon:'月光',lamp:'灯光'};
+  const facingTitles = [[-90,'左侧','角色朝画面左侧（侧脸）'],[-45,'左¾','角色朝画面左前方'],[0,'正面','角色正对观者'],[45,'右¾','角色朝画面右前方'],[90,'右侧','角色朝画面右侧（侧脸）']];
+  const relightStrength = new Map();   // 卡片 id → 光影迁移强度（界面状态，不入草稿）
+  const relightViews = new Map();      // 卡片 id → 3D 视角（界面状态，不入草稿、不入撤销）
+  const relightRecomposing = new Set();
+  const rlOpen = new Set();
+  let rlOpenInit = false;
+  let rlView = null;
+  let rlGuides = true;
+  let rlGesture = null;
+  let rlKeyTimer = 0;
+  let rlFrame = 0;
+  let rlThumbFrame = 0;
+  let rlCardTimer = 0;
+  let rlPresetTimer = 0;
+  let rlLowfiTimer = 0;
+
+  // 读参数一律经 normalizeRelight：导入的旧草稿里打光卡片可能缺字段。
+  const rlParams = (card) => G.normalizeRelight(card.relight);
+
+  function relightCard() {
+    const node = selected?.kind==='node' ? lookup(selected.id) : null;
+    return node?.type==='relight' ? node : null;
+  }
+
+  function relightRunText(card) {
+    const run = relightRuns.get(card.id);
+    if (!run) return '';
+    if (run.phase==='prepare') return '正在准备光照参考…';
+    return '生成中 ' + Math.min(run.total,run.index+1) + '/' + run.total;
+  }
+
+  function relightResults(card) {
+    return state.edges.filter((edge) => edge.source===card.id).map((edge) => lookup(edge.target)).filter((node) => node?.type==='result');
+  }
+
+  // ---- 画布上的打光卡片 ----
+  function relightCardHtml(node) {
+    const id = esc(node.id);
+    const source = G.relightSource(state,node.id);
+    const running = relightRuns.has(node.id);
+    const chip = running ? '<span class="rl-chip running">' + esc(relightRunText(node)) + '</span>' :
+      !source ? '<span class="rl-chip empty">连接一张立绘</span>' : '';
+    const caption = relightMath() ? CanvasRelightMath.caption(node.relight) : '打光';
+    const ready = relightReady();
+    return '<div class="rl-card"><div class="rl-thumb"><canvas data-relight-thumb="' + id + '" width="524" height="416" aria-hidden="true"></canvas>' + chip + '</div>' +
+      '<footer class="rl-cardfoot"><span class="rl-caption" title="' + esc(caption) + '">' + esc(caption) + '</span>' +
+      (running ? '<button type="button" class="stop" data-action="relight-cancel" data-id="' + id + '">' + icon('close') + '取消</button>' :
+        '<button type="button" data-action="relight-generate" data-id="' + id + '" title="' + esc(ready ? '生成（每张 1 次调用，生成前确认）' : relightOfflineText) + '">' + icon('spark') + '生成</button>') +
+      '</footer></div>';
+  }
+
+  // 结果节点上的打光徽标：判漂移时黄色「角色可能有改动」（悬停看分数与说明），模型原图时给出当前合成方式。
+  function relightBadge(node) {
+    const check = node.type==='result' ? node.relightCheck : null;
+    if (!check || !canSeeImage(node)) return '';
+    const score = (Number(check.drift) || 0).toFixed(2);
+    if (check.mode==='drift') {
+      return '<span class="rl-badge warn" title="' + esc('漂移分数 ' + score + '（超过 0.40 判定为模型改动了构图或角色）。已直接使用模型原图：没有做光影迁移，也没有套用原图透明轮廓。可以重试，或在检查器里开「仅文字」再试。') + '">角色可能有改动</span>';
+    }
+    if (check.mode==='raw') return '<span class="rl-badge info" title="当前显示模型原图（未做光影迁移）；工具条或右键菜单可切换回光影迁移，0 次调用">模型原图</span>';
+    return '';
+  }
+
+  function paintRelightThumb(node) {
+    const element = renderedCards.get(node.id)?.element;
+    const thumb = element && $('canvas[data-relight-thumb]',element);
+    if (!thumb || !relightRender()) return false;
+    try { return CanvasRelightRender.renderThumbnail(thumb,node.relight); }
+    catch (error) { console.warn('relight thumbnail',error); return false; }
+  }
+
+  // 参数没变的卡片不重绘（renderThumbnail 按参数键缓存）；一帧最多画约 30ms，其余下一帧继续。
+  function queueRelightThumbs() {
+    if (rlThumbFrame || !state || !relightRender()) return;
+    rlThumbFrame = requestAnimationFrame(() => {
+      rlThumbFrame = 0;
+      const started = performance.now();
+      for (const node of state.nodes) {
+        if (node.type!=='relight') continue;
+        if (paintRelightThumb(node) && performance.now()-started>30) { queueRelightThumbs(); return; }
+      }
+    });
+  }
+
+  function refreshRelightCard(node,settled = true) {
+    const element = renderedCards.get(node.id)?.element;
+    if (!element || !relightMath()) return;
+    const caption = $('.rl-caption',element);
+    const text = CanvasRelightMath.caption(node.relight);
+    if (caption && caption.textContent!==text) { caption.textContent = text; caption.title = text; }
+    if (settled) { clearTimeout(rlCardTimer); rlCardTimer = 0; queueRelightThumbs(); return; }
+    // 拖光球时卡片缩略图节流更新，视窗本身逐帧更新。
+    if (!rlCardTimer) rlCardTimer = setTimeout(() => { rlCardTimer = 0; queueRelightThumbs(); },160);
+  }
+
+  // ---- 入口：工具条 / 右键 / 新增菜单 ----
+  function openRelight(node,forceNew = false) {
+    if (!relightKernel()) return toast('当前版本缺少重新打光模块，请更新后再试');
+    if (node?.type==='relight') { setSelection('node',node.id); return; }
+    if (!canRelight(node)) return toast('请先选中一张已就绪的图片（立绘或生成结果），再点「重新打光」');
+    const existing = G.relightOf(state,node.id);
+    if (existing.length===1 && !forceNew) {
+      setSelection('node',existing[0].id);
+      return toast('已选中「' + node.name + '」的打光卡片（按住 ⌥ 点击可再建一张做对比）');
+    }
+    let card;
+    try { card = step(() => G.addRelight(state,node.id)); }
+    catch (error) { return report(error); }
+    setSelection('node',card.id);
+    toast('已为「' + node.name + '」建立打光卡片，在右侧调光后点「生成」（⌘Z 可撤销）');
+  }
+
+  // ---- 检查器 ----
+  function renderRelightPanel() {
+    const card = editorOpen() ? null : relightCard();
+    if (!card || !relightKernel()) {
+      if (!relightPanel.hidden || rlView) hideRelightPanel();
+      return;
+    }
+    const opening = relightPanel.hidden;
+    if (opening) {
+      if (!rlOpenInit) {
+        rlOpenInit = true;
+        for (const key of narrow() ? ['preset','position'] : ['preset','light','position','tone','result']) rlOpen.add(key);
+      }
+      relightPanel.hidden = false;
+      $('#app').classList.add('relight-open');
+      document.body.classList.add('relight-open');
+    }
+    if (rlView?.id!==card.id) { mountRelightView(card); $('#rl-body').scrollTop = 0; }
+    else rlView.ctl.setParams(card.relight);
+    paintRelightPanel(card);
+    if (opening) syncRelightLayout();
+    if (rlView.docked!==card.id) dockRelightCard(card);
+  }
+
+  function hideRelightPanel() {
+    rlGesture = null;
+    clearTimeout(rlPresetTimer);
+    clearTimeout(rlLowfiTimer);
+    cancelAnimationFrame(rlFrame);
+    rlFrame = 0;
+    if (rlView) {
+      rlView.ctl.destroy();
+      rlView.canvas.remove();
+      rlView = null;
+    }
+    relightPanel.hidden = true;
+    rlHead.innerHTML = rlControls.innerHTML = rlFoot.innerHTML = rlStageTools.innerHTML = '';
+    rlSummary.textContent = '';
+    $('#app').classList.remove('relight-open');
+    document.body.classList.remove('relight-open');
+    syncRelightLayout();
+  }
+
+  function closeRelightPanel(focusCard = false) {
+    const card = relightCard();
+    if (rlView?.ctl.dragging) rlView.ctl.cancelDrag();
+    setSelection(null,null);
+    if (focusCard && card) renderedCards.get(card.id)?.element.focus({preventScroll:true});
+  }
+
+  // 宽屏停靠时画布变窄：保持视图中心不动（与 Agent 面板一致）。
+  function syncRelightLayout() {
+    if (!state) return;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h || (w===lastSize.w && h===lastSize.h)) return;
+    state.view.x += (w-lastSize.w)/2;
+    state.view.y += (h-lastSize.h)/2;
+    lastSize = {w,h};
+    showView();
+  }
+
+  // 画布里没被检查器盖住的区域（画布坐标）。
+  function relightVisibleArea() {
+    const w = canvas.clientWidth, h = visibleHeight();
+    const box = canvas.getBoundingClientRect();
+    const panel = relightPanel.hidden ? null : relightPanel.getBoundingClientRect();
+    let right = w, bottom = h;
+    if (panel && narrow()) bottom = Math.min(h,panel.top-box.top);
+    else if (panel && panel.left<box.right-1) right = Math.min(w,panel.left-box.left);
+    return {left:narrow() ? 12 : 84,top:narrow() ? 60 : 72,right:right-16,bottom:bottom-16};
+  }
+
+  // 打开检查器后打光卡片若被盖住或在屏幕外，平移（必要时缩小）画布让它落在可见区中间。
+  function dockRelightCard(card) {
+    if (!rlView) return;
+    if (drag) { rlView.docked = ''; setTimeout(() => { if (rlView && relightCard()===card && !drag && rlView.docked!==card.id) dockRelightCard(card); },150); return; }
+    rlView.docked = card.id;
+    const area = relightVisibleArea();
+    const availW = area.right-area.left, availH = area.bottom-area.top;
+    if (availW<60 || availH<60) return;
+    const {w,h} = dimensionsOf(card);
+    const {x,y,scale} = state.view;
+    const top = (card.y-64)*scale+y, left = card.x*scale+x;
+    if (left>=area.left && top>=area.top && left+w*scale<=area.right && (card.y+h)*scale+y<=area.bottom) return;
+    const s = Math.max(.2,Math.min(scale,availW/(w+48),availH/(h+96)));
+    state.view = {scale:s,x:(area.left+area.right)/2-(card.x+w/2)*s,y:(area.top+area.bottom)/2-(card.y+h/2-32)*s};
+    showView();
+    persist();
+  }
+
+  function mountRelightView(card) {
+    if (rlView) { rlView.ctl.destroy(); rlView.canvas.remove(); }
+    rlGesture = null;
+    const view = document.createElement('canvas');
+    view.className = 'rl-view';
+    view.tabIndex = 0;
+    view.setAttribute('role','application');
+    view.setAttribute('aria-label','3D 打光预览，方向键移动光源');
+    view.setAttribute('aria-describedby','rl-keys');
+    rlStage.prepend(view);
+    const id = card.id;
+    const ctl = CanvasRelightRender.mountView(view,{
+      params:card.relight,view:relightViews.get(id),guides:rlGuides,
+      onChange:(params,info) => onRelightViewChange(id,params,info),
+      onView:(next) => relightViews.set(id,next),
+    });
+    rlView = {id,ctl,canvas:view,docked:''};
+    renderRelightStageTools();
+    clearTimeout(rlLowfiTimer);
+    rlLowfiTimer = setTimeout(updateRelightLowfi,400);
+  }
+
+  function renderRelightStageTools() {
+    rlStageTools.innerHTML = iconButton('flip','relight-flip','前后翻面（F）') +
+      '<button type="button" class="icon-button" data-action="relight-guides" aria-pressed="' + rlGuides + '" aria-label="辅助线" title="辅助线：方位环、仰角弧与坐标轴">' + icon('grid') + '</button>' +
+      iconButton('focus','relight-view-reset','视角复位（0 或双击空白处）');
+  }
+
+  // 没有 WebGL（或太慢）时渲染器降级为软件渲染：视窗右上角标「低配预览」。
+  function updateRelightLowfi() {
+    if (!rlView || !relightRender()) return;
+    let badge = $('.rl-lowfi',rlStage);
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'rl-lowfi';
+      badge.textContent = '低配预览';
+      badge.title = '此设备没有可用的 WebGL（或渲染太慢），预览已降级为软件渲染：画质较低，不影响生成。';
+      rlStage.append(badge);
+    }
+    const stats = CanvasRelightRender.stats();
+    badge.hidden = !(stats.path==='cpu' || stats.cpuFallback || stats.broken);
+  }
+
+  // 视窗回调：一次拖动 = 一步撤销（每次写入前 record、松手 seal、Esc 丢弃）；方向键连按合并为一步。
+  function onRelightViewChange(id,params,{phase} = {}) {
+    const card = lookup(id);
+    if (card?.type!=='relight') return;
+    const fresh = () => ({id,pushed:false,before:JSON.stringify(card.relight)});
+    if (phase==='start') {
+      history.seal();
+      rlGesture = fresh();
+      return;
+    }
+    if (phase==='move') {
+      if (rlGesture?.id!==id) rlGesture = fresh();
+      if (history.record(state,G.relightCheckpointKey(id,'drag'))) rlGesture.pushed = true;
+      G.updateRelight(state,id,{light:{...params.light}});
+      return refreshRelight(card,false);
+    }
+    if (phase==='cancel') {
+      G.updateRelight(state,id,params);
+      if (rlGesture?.pushed) history.discard();
+      else history.seal();
+      rlGesture = null;
+      return refreshRelight(card,true);
+    }
+    if (phase==='end') {
+      const gesture = rlGesture;
+      rlGesture = null;
+      history.seal();
+      if (gesture?.pushed && JSON.stringify(card.relight)===gesture.before) history.discard();
+      persist();
+      return refreshRelight(card,true);
+    }
+    if (phase==='key') {
+      clearTimeout(rlKeyTimer);
+      const pushed = history.record(state,G.relightCheckpointKey(id,'key'));
+      if (!G.updateRelight(state,id,{light:{...params.light}}) && pushed) history.discard();
+      rlKeyTimer = setTimeout(() => history.seal(),900);
+      persist();
+      return refreshRelight(card,true);
+    }
+  }
+
+  function refreshRelight(card,settled = true) {
+    refreshRelightCard(card,settled);
+    if (rlView?.id!==card.id) return;
+    rlView.ctl.setParams(card.relight);
+    if (settled) {
+      cancelAnimationFrame(rlFrame);
+      rlFrame = 0;
+      paintRelightPanel(card);
+      rlLive.textContent = CanvasRelightMath.summary(card.relight);
+      clearTimeout(rlLowfiTimer);
+      rlLowfiTimer = setTimeout(updateRelightLowfi,300);
+      return;
+    }
+    rlSummary.textContent = CanvasRelightMath.summary(card.relight);
+    if (rlFrame) return;
+    rlFrame = requestAnimationFrame(() => {
+      rlFrame = 0;
+      const live = lookup(card.id);
+      if (live?.type==='relight' && rlView?.id===live.id) paintRelightPanel(live);
+    });
+  }
+
+  const rlPct = (value) => Math.round(value*100);
+  const rlClock = (hours) => { const total = Math.round(hours*60); return String(Math.floor(total/60)).padStart(2,'0') + ':' + String(total%60).padStart(2,'0'); };
+  const rlFixed = (value,digits) => String(Math.round(value*10**digits)/10**digits);
+  const moonWord = (phase) => phase<0.08 ? '新月' : phase<0.35 ? '蛾眉月' : phase<0.65 ? '上弦月' : phase<0.92 ? '盈凸月' : '满月';
+  const softWord = (value) => value<0.2 ? '硬' : value<0.6 ? '中' : '软';
+
+  function rlRange(field,label,value,min,max,step,{shown,number = false,disabled = false,valuetext = '',title = ''} = {}) {
+    const attrs = 'data-rl="' + field + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + value + '"' + (disabled ? ' disabled' : '');
+    return '<label class="rl-row"' + (title ? ' title="' + esc(title) + '"' : '') + '><span>' + label + '</span><input type="range" ' + attrs + ' aria-label="' + label + '"' +
+      (valuetext ? ' aria-valuetext="' + esc(valuetext) + '"' : '') + '>' +
+      (number ? '<input type="number" class="rl-num" inputmode="decimal" ' + attrs + ' aria-label="' + label + '（数值）">' : '<output>' + esc(shown ?? value) + '</output>') + '</label>';
+  }
+
+  function rlSeg(key,label,options,current) {
+    return '<div class="rl-line"><span class="rl-label">' + label + '</span><div class="seg" role="group" aria-label="' + label + '">' +
+      options.map(([value,text,title]) => '<button type="button" data-action="relight-set" data-key="' + key + '" data-value="' + esc(value) + '" aria-pressed="' + (String(value)===String(current)) + '"' +
+        (title ? ' title="' + esc(title) + '"' : '') + '>' + esc(text) + '</button>').join('') + '</div></div>';
+  }
+
+  function rlCheck(field,label,checked,title = '') {
+    return '<label class="check"' + (title ? ' title="' + esc(title) + '"' : '') + '><input type="checkbox" data-rl="' + field + '"' + (checked ? ' checked' : '') + '><span>' + label + '</span></label>';
+  }
+
+  function rlSection(key,title,hint,body) {
+    return '<details class="rl-sec" data-rl-sec="' + key + '"' + (rlOpen.has(key) ? ' open' : '') + '><summary>' + icon('chevron') + '<span>' + title + '</span>' +
+      (hint ? '<small>' + esc(hint) + '</small>' : '') + '</summary><div class="rl-sec-body">' + body + '</div></details>';
+  }
+
+  function relightControlsHtml(card) {
+    const M = CanvasRelightMath;
+    const r = rlParams(card), L = r.light;
+    const source = G.relightSource(state,card.id);
+    const kelvin = M.effectiveTemperature(L);
+    const xyz = M.toXYZ(L.azimuth,L.elevation,L.distance);
+    const presetName = M.PRESETS[r.preset]?.name || '自定义';
+    const strength = relightStrength.get(card.id) ?? 1;
+    const notice = !source ? '<p class="rl-notice">还没有连接图片：把一张立绘或结果连到卡片左侧端口后才能生成；现在可以先调光。</p>' :
+      !canRepaint(source) ? '<p class="rl-notice">「' + esc(source.name) + '」还没有可用的位图，结果就绪后才能生成。</p>' : '';
+    const presets = '<div class="rl-presets" role="group" aria-label="打光预设">' + M.PRESET_KEYS.map((key) => {
+      const preset = M.PRESETS[key];
+      return '<button type="button" class="rl-preset" data-action="relight-preset" data-value="' + key + '" aria-pressed="' + (r.preset===key) + '" title="' + esc(preset.name + ' · ' + lightTypeTitles[preset.type]) + '">' +
+        '<canvas data-rl-preset="' + key + '" width="120" height="90" aria-hidden="true"></canvas><span>' + esc(preset.name) + '</span></button>';
+    }).join('') + '</div>';
+    const typeExtra = L.type==='sun' ? rlRange('time','时间',L.time,5,19,0.25,{shown:rlClock(L.time),valuetext:'太阳时间 ' + rlClock(L.time),title:'时间决定太阳高度与自动色温；方位仍由你决定'}) :
+      L.type==='moon' ? rlRange('moonPhase','月相',rlPct(L.moonPhase),0,100,1,{shown:moonWord(L.moonPhase),valuetext:moonWord(L.moonPhase) + '，亮度 ' + rlPct(M.moonBrightness(L.moonPhase)) + '%'}) : '';
+    const lightHint = lightTypeTitles[L.type] + (L.type==='sun' ? ' · ' + rlClock(L.time) : L.type==='moon' ? ' · ' + moonWord(L.moonPhase) : '');
+    const auto = L.temperature===null;
+    const facing = facingTitles.find(([value]) => value===r.proxy.facing)?.[1] || '正面';
+    const resultHint = r.variants + ' 张 · ' + (r.output.compose==='raw' ? '模型原图' : '光影迁移') + (r.output.withReference ? '' : ' · 仅文字');
+    return notice +
+      rlSection('preset','预设',presetName,presets) +
+      rlSection('light','光源',lightHint,rlSeg('type','类型',[['sun','太阳'],['moon','月光'],['lamp','灯光']],L.type) + typeExtra) +
+      rlSection('position','位置',M.place(L.azimuth,L.elevation),
+        rlRange('azimuth','方位',Math.round(L.azimuth),-180,180,1,{number:true,valuetext:'方位 ' + Math.round(L.azimuth) + ' 度，' + M.azimuthZone(L.azimuth).label}) +
+        rlRange('elevation','仰角',Math.round(L.elevation),-85,85,1,{number:true,valuetext:'仰角 ' + Math.round(L.elevation) + ' 度，' + M.elevationZone(L.elevation).label}) +
+        rlRange('distance','距离',rlFixed(L.distance,2),0.8,4,0.05,{number:true,title:'以头高为单位；只有灯光会按距离衰减',valuetext:'距离 ' + rlFixed(L.distance,2) + ' 个头高'}) +
+        '<div class="rl-line rl-xyz" aria-label="光源坐标"><span class="rl-label">坐标</span><span>X ' + rlFixed(xyz.x,2) + ' · Y ' + rlFixed(xyz.y,2) + ' · Z ' + rlFixed(xyz.z,2) + '</span></div>') +
+      rlSection('tone','光线',rlPct(L.intensity) + '% · ' + Math.round(kelvin/100)*100 + 'K',
+        rlRange('intensity','强度',rlPct(L.intensity),0,200,1,{shown:rlPct(L.intensity) + '%',valuetext:'强度 ' + rlPct(L.intensity) + '%，' + M.intensityWord(L.intensity)}) +
+        rlRange('softness','柔和度',rlPct(L.softness),0,100,1,{shown:softWord(L.softness) + ' ' + rlPct(L.softness),valuetext:M.softnessWord(L.softness),title:'0 = 硬光（投影清晰），100 = 柔光'}) +
+        '<div class="rl-line">' + rlCheck('tempAuto','自动色温',auto,L.type==='sun' ? '太阳按高度自动取色温' : L.type==='moon' ? '月光默认冷色 8000K' : '灯光默认 4500K') +
+          '<span class="rl-swatch" style="background:' + M.kelvinHex(kelvin) + '"></span><span class="rl-xyz">' + Math.round(kelvin/100)*100 + 'K · ' + esc(M.colorWord(kelvin)) + '</span></div>' +
+        rlRange('temperature','色温',Math.round(kelvin/50)*50,1800,12000,50,{shown:Math.round(kelvin/100)*100,disabled:auto,valuetext:'色温 ' + Math.round(kelvin) + 'K，' + M.colorWord(kelvin)})) +
+      rlSection('ambient','环境','环境 ' + rlPct(r.ambient) + '% · 补光 ' + rlPct(r.fill) + '% · 轮廓 ' + rlPct(r.rim) + '%',
+        rlRange('ambient','环境光',rlPct(r.ambient),0,100,1,{shown:rlPct(r.ambient) + '%'}) +
+        rlRange('fill','补光',rlPct(r.fill),0,100,1,{shown:rlPct(r.fill) + '%',title:'主光对面的无阴影补光'}) +
+        rlRange('rim','轮廓光',rlPct(r.rim),0,100,1,{shown:rlPct(r.rim) + '%',title:'背后勾出头发与肩部亮边'})) +
+      rlSection('proxy','人物',facing + ' · ' + (r.proxy.build==='head' ? '头像' : '半身'),
+        rlSeg('facing','朝向',facingTitles,r.proxy.facing) +
+        rlSeg('build','体型',[['head','头像'],['bust','半身']],r.proxy.build) +
+        rlSeg('shading','预览',[['study','研究图','亮部 / 半调 / 暗部三档，方向最清楚'],['soft','柔和','柔和写实着色（只影响预览）']],r.shading)) +
+      rlSection('result','结果',resultHint,
+        rlSeg('variants','张数',[1,2,3,4].map((n) => [n,n + ' 张','每张 1 次调用']),r.variants) +
+        rlSeg('compose','合成',[['transfer','只搬光影','线稿、五官与固有色来自原图，明暗与光色来自模型'],['raw','模型原图','直接用模型画的图（角色可能有变化）']],r.output.compose) +
+        rlRange('strength','迁移强度',Math.round(strength*100),0,200,5,{shown:Math.round(strength*100) + '%',disabled:r.output.compose==='raw',title:'光影迁移的强度（本次会话有效）'}) +
+        '<div class="rl-line">' + rlCheck('textOnly','仅文字（不附光照参考图）',!r.output.withReference,'模型不配合参考图时可以对照试试') + '</div>' +
+        '<div class="rl-line">' + rlCheck('keepAlpha','保留原透明轮廓',r.output.keepAlpha,'只对透明背景的立绘有效') + '</div>' +
+        '<label class="field"><span>补充说明（可选，最多 500 字）</span><textarea data-rl="note" maxlength="500" rows="2" placeholder="例如：保留雨夜的蓝色反光">' + '\n' + esc(r.output.note) + '</textarea></label>' +
+        '<details class="rl-describe" data-rl-sec="describe"' + (rlOpen.has('describe') ? ' open' : '') + '><summary>查看将发送的光照描述</summary><pre>' + esc(M.describe(r)) + '</pre></details>');
+  }
+
+  function lastRelightError(card) {
+    const failed = relightResults(card).filter((node) => node.status==='error' && node.error);
+    return failed.length ? failed[failed.length-1].error : '';
+  }
+
+  function relightFootHtml(card) {
+    const id = esc(card.id);
+    const run = relightRuns.get(card.id);
+    const source = G.relightSource(state,card.id);
+    const count = rlParams(card).variants;
+    const ready = relightReady();
+    let status, tone = '';
+    if (run) status = relightRunText(card) + (run.phase==='request' ? ' · 现在的改动将用于下次生成' : '');
+    else if (!ready) { status = localGenerationEndpoint ? '当前版本缺少打光生成内核' : '离线：可以调光和保存，生成需在本机预览中打开'; tone = ' offline'; }
+    else if (!source || !canRepaint(source)) { status = '先把一张已就绪的立绘连到卡片左侧'; tone = ' offline'; }
+    else status = '本机生图 · 预计 ' + count + ' 次调用';
+    const disabled = !ready || !source || !canRepaint(source);
+    const action = run ? '<button type="button" class="button" data-action="relight-cancel" data-id="' + id + '">' + icon('stop') + '取消</button>' :
+      '<button type="button" class="button generate-button" data-action="relight-generate" data-id="' + id + '"' + (disabled ? ' disabled' : '') +
+        ' title="' + esc(ready ? '每张 1 次调用，生成前会确认' : relightOfflineText) + '">' + icon('spark') + (count>1 ? '生成 ' + count + ' 张' : '生成') + '</button>';
+    const failure = run ? '' : lastRelightError(card);
+    return '<div class="rl-run"><span class="rl-calls' + tone + '" title="' + esc(tone ? relightOfflineText : status) + '">' + esc(status) + '</span>' + action + '</div>' +
+      (failure ? '<p class="rl-error" title="' + esc(failure) + '">最近一次失败：' + esc(failure.split('\n')[0]) + '</p>' : '');
+  }
+
+  function morphInto(element,html) {
+    const next = document.createElement('div');
+    next.innerHTML = html;
+    const active = document.activeElement;
+    morph(element,next);
+    // morph 不动聚焦中的输入框；滑条和勾选框没有文字光标，撤销 / 重做后仍要跟上参数。
+    if (active instanceof HTMLInputElement && element.contains(active) && (active.type==='range' || active.type==='checkbox')) {
+      const fresh = [...next.querySelectorAll('input[data-rl]')].find((input) => input.dataset.rl===active.dataset.rl && input.type===active.type);
+      if (fresh) { active.value = fresh.value; active.checked = fresh.checked; }
+    }
+  }
+
+  function paintRelightPanel(card) {
+    if (!relightMath()) return;
+    // 折叠状态是界面状态：先从 DOM 读回用户刚点开 / 收起的分区。
+    for (const item of rlControls.querySelectorAll('details[data-rl-sec]')) {
+      if (item.open) rlOpen.add(item.dataset.rlSec); else rlOpen.delete(item.dataset.rlSec);
+    }
+    const source = G.relightSource(state,card.id);
+    morphInto(rlHead,'<div class="ep-title"><strong>重新打光</strong><span class="ep-sub" title="' + esc(card.name + (source ? ' · 源图「' + source.name + '」' : '')) + '">' +
+      esc(card.name + ' · ' + (source ? source.name : '未连接图片')) + '</span><span class="rl-spacer"></span>' +
+      iconButton('retry','relight-reset','重置光照参数（⌘Z 可撤销）') + iconButton('close','relight-close','关闭（Esc）') + '</div>');
+    rlSummary.textContent = CanvasRelightMath.summary(rlParams(card));
+    morphInto(rlControls,relightControlsHtml(card));
+    morphInto(rlFoot,relightFootHtml(card));
+    queuePresetThumbs();
+  }
+
+  function queuePresetThumbs() {
+    clearTimeout(rlPresetTimer);
+    rlPresetTimer = setTimeout(function paintNext() {
+      rlPresetTimer = 0;
+      const card = relightCard();
+      if (!card || !relightRender()) return;
+      const started = performance.now();
+      for (const thumb of rlControls.querySelectorAll('canvas[data-rl-preset]')) {
+        let painted = false;
+        try { painted = CanvasRelightRender.renderThumbnail(thumb,CanvasRelightMath.applyPreset(rlParams(card),thumb.dataset.rlPreset)); }
+        catch (error) { console.warn('relight preset thumbnail',error); }
+        if (painted && performance.now()-started>24) { rlPresetTimer = setTimeout(paintNext,16); return; }
+      }
+    },rlGesture ? 240 : 40);
+  }
+
+  // ---- 参数编辑：滑条 / 数字框按字段合并为一步，点选类操作各 1 步 ----
+  function relightStep(card,patch) {
+    const pushed = history.record(state,null);
+    if (!G.updateRelight(state,card.id,patch)) { if (pushed) history.discard(); return false; }
+    persist();
+    refreshRelight(card,true);
+    return true;
+  }
+
+  function relightPatch(card,field,control) {
+    const M = CanvasRelightMath;
+    const L = rlParams(card).light;
+    const value = Number(control.value);
+    const numeric = control.type==='range' || control.type==='number';
+    if (numeric && !Number.isFinite(value)) return null;
+    switch (field) {
+      case 'azimuth': return {light:{azimuth:value}};
+      case 'elevation': return {light:{elevation:value,...(L.type==='sun' ? {time:M.sunTimeFromElevation(value,M.sunHalf(L.time))} : {})}};
+      case 'distance': return {light:{distance:value}};
+      case 'intensity': return {light:{intensity:value/100}};
+      case 'softness': return {light:{softness:value/100}};
+      case 'temperature': return {light:{temperature:value}};
+      case 'tempAuto': return {light:{temperature:control.checked ? null : Math.round(M.effectiveTemperature(L)/50)*50}};
+      case 'time': return {light:{time:value,elevation:M.sunElevation(value)}};
+      case 'moonPhase': return {light:{moonPhase:value/100}};
+      case 'ambient': case 'fill': case 'rim': return {[field]:value/100};
+      case 'keepAlpha': return {output:{keepAlpha:control.checked}};
+      case 'textOnly': return {output:{withReference:!control.checked}};
+      case 'note': return {output:{note:control.value}};
+      default: return null;
+    }
+  }
+
+  function onRelightInput(control) {
+    const card = relightCard();
+    if (!card || !relightMath()) return;
+    const field = control.dataset.rl;
+    if (field==='strength') {
+      relightStrength.set(card.id,Math.max(0,Math.min(2,Number(control.value)/100)));
+      return paintRelightPanel(card);
+    }
+    if (control.type==='number' && !control.value.trim()) return;
+    const patch = relightPatch(card,field,control);
+    if (!patch) return;
+    const merged = control.type==='range' || control.type==='number' || control.tagName==='TEXTAREA';
+    const pushed = history.record(state,merged ? G.relightCheckpointKey(card.id,field) : null);
+    if (!G.updateRelight(state,card.id,patch)) { if (pushed) history.discard(); return; }
+    persist();
+    refreshRelight(card,control.type!=='range');
+  }
+
+  function relightSet(control) {
+    const card = relightCard();
+    if (!card || !relightMath()) return;
+    const M = CanvasRelightMath;
+    const {key,value} = control.dataset;
+    const r = rlParams(card);
+    let patch = null;
+    if (key==='type') {
+      if (r.light.type===value || !Object.hasOwn(lightTypeTitles,value)) return;
+      // 切换光源类型时同时写入该类型的默认软硬（G.relightDefaultSoftness）。
+      patch = {light:{type:value,softness:G.relightDefaultSoftness[value],...(value==='sun' ? {time:M.sunTimeFromElevation(r.light.elevation,M.sunHalf(r.light.time))} : {})}};
+    } else if (key==='facing') {
+      const next = M.setFacing(r,Number(value));
+      patch = {preset:next.preset,proxy:{facing:next.proxy.facing},light:{azimuth:next.light.azimuth}};
+    } else if (key==='build') patch = {proxy:{build:value}};
+    else if (key==='shading') patch = {shading:value};
+    else if (key==='variants') patch = {variants:Number(value)};
+    else if (key==='compose') patch = {output:{compose:value}};
+    if (patch) relightStep(card,patch);
+  }
+
+  function relightPreset(key) {
+    const card = relightCard();
+    if (!card || !relightMath() || !Object.hasOwn(CanvasRelightMath.PRESETS,key)) return;
+    relightStep(card,CanvasRelightMath.applyPreset(card.relight,key));
+  }
+
+  function relightReset() {
+    const card = relightCard();
+    if (!card) return;
+    const r = rlParams(card);
+    const fresh = G.normalizeRelight({proxy:r.proxy,output:r.output,variants:r.variants,shading:r.shading});
+    if (relightStep(card,fresh)) toast('已重置光照参数（⌘Z 可撤销）');
+  }
+
+  // ---- F6 生成：确认（写明次数）→ 渲染光照参考图 → 建结果节点 → 逐张 POST /relight → 写回 → 立即落盘 ----
+  function relightJob(card,source,params,lighting) {
+    return {
+      version:1,type:'relight',id:'relight-' + Date.now().toString(36) + Math.random().toString(36).slice(2,8),
+      nodeId:card.id,nodeName:card.name,sourceId:source.id,
+      output:{width:source.width,height:source.height,format:'png',background:/^data:image\/(?:png|webp|gif|avif)/i.test(source.dataUrl) ? 'transparent' : 'opaque'},
+      source:{dataUrl:source.dataUrl},lighting:lighting ? {dataUrl:lighting.dataUrl} : null,
+      prep:{},prompt:CanvasRelightMath.describe(params),relight:params,references:[],variants:1,
+    };
+  }
+
+  function renderRelightRun(card) {
+    renderGraph();
+    if (rlView?.id===card.id) morphInto(rlFoot,relightFootHtml(card));
+  }
+
+  async function relightGenerate(card,retryResult = null) {
+    if (card?.type!=='relight') return toast('请先选中一张打光卡片');
+    if (relightRuns.has(card.id)) return toast('这张打光卡片正在生成，可在检查器底部或结果节点上取消');
+    if (!relightReady()) return toast(relightOfflineText);
+    const retryJob = retryResult?.job?.type==='relight' ? retryResult.job : null;
+    if (retryResult && !retryJob) return toast('这个结果没有可重试的打光任务');
+    const sourceOk = () => { const source = G.relightSource(state,card.id); return source && canRepaint(source) ? source : null; };
+    if (!retryJob && !sourceOk()) return toast('请先把一张已就绪的立绘或结果连到打光卡片左侧端口');
+    const count = retryJob ? 1 : rlParams(card).variants;
+    if (!await confirmGeneration(count,'relight')) return;
+    if (lookup(card.id)!==card || relightRuns.has(card.id)) return;
+    if (retryResult && (lookup(retryResult.id)!==retryResult || retryResult.status==='running')) return;
+    const source = retryJob ? null : sourceOk();
+    if (!retryJob && !source) return toast('请先把一张已就绪的立绘或结果连到打光卡片左侧端口');
+    const controller = new AbortController();
+    const run = {controller,resultIds:[],done:0,index:0,total:count,phase:'prepare'};
+    relightRuns.set(card.id,run);
+    renderRelightRun(card);
+    let results = [], failed = 0, drifted = 0, lastError = null;
+    try {
+      let job = retryJob;
+      if (!job) {
+        const params = G.normalizeRelight(card.relight);
+        // 光照参考图（0 次调用）：同一渲染器离屏渲染，不画光球、辅助线和文字。
+        const lighting = params.output.withReference ? await CanvasRelightRender.exportReference(params) : null;
+        if (controller.signal.aborted || lookup(card.id)!==card) return;
+        job = relightJob(card,source,params,lighting);
+      }
+      results = retryResult ? [retryResult] : step(() => Array.from({length:count},() => G.makeRelightResult(state,card.id,job)));
+      run.resultIds = results.map((item) => item.id);
+      run.phase = 'request';
+      for (const item of results) { item.status = 'running'; item.error = ''; }
+      persist();
+      const strength = relightStrength.get(card.id) ?? 1;
+      for (const [index,result] of results.entries()) {
+        if (controller.signal.aborted) break;
+        if (lookup(result.id)!==result) continue;
+        run.index = index;
+        renderRelightRun(card);
+        try {
+          const out = await R.relightImage({
+            source:{dataUrl:job.source.dataUrl,width:job.output.width,height:job.output.height},
+            lighting:job.lighting || null,prompt:job.prompt,processing:{denoise:false},
+            output:{keepAlpha:job.relight?.output?.keepAlpha!==false,compose:job.relight?.output?.compose==='raw' ? 'raw' : 'transfer',strength},
+          },{signal:controller.signal});
+          if (controller.signal.aborted) break;
+          if (lookup(result.id)!==result) continue;
+          const flagged = Boolean(out.drift?.flagged);
+          Object.assign(result,{dataUrl:out.dataUrl,rawDataUrl:out.modelDataUrl || out.dataUrl,width:out.width,height:out.height,svgSource:'',media:null,transparency:'',
+            status:'ready',error:'',relightCheck:{drift:Number(out.drift?.score) || 0,mode:flagged ? 'drift' : out.mode==='raw' ? 'raw' : 'transfer'}});
+          run.done++;
+          if (flagged) drifted++;
+          recordHistory(result,job);
+          renderGraph();
+          persistNow();
+        } catch (error) {
+          if (controller.signal.aborted) break;
+          failed++;
+          lastError = error;
+          if (lookup(result.id)===result) {
+            result.status = 'error';
+            result.error = error?.message || '重新打光失败，请重试';
+          }
+          renderGraph();
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) { lastError = error; failed = Math.max(failed,1); }
+    } finally {
+      const cancelled = controller.signal.aborted;
+      // 取消或中断：不留 running，结果节点变为可重试的失败状态。
+      for (const result of results) {
+        if (lookup(result.id)===result && result.status==='running') {
+          result.status = 'error';
+          result.error = cancelled && controller.signal.reason===userCancel ? '已取消重新打光，可以重试。' : '重新打光已中断，可以重试。';
+        }
+      }
+      if (relightRuns.get(card.id)===run) relightRuns.delete(card.id);
+      renderGraph();
+      renderBar();
+      if (run.done) persistNow();
+      else persist();
+      if (!cancelled) {
+        if (count===1 && run.done) toast(drifted ? '重新打光完成，但角色可能有改动：已保留模型原图（没有做光影迁移）' : '重新打光完成，结果已连到打光卡片');
+        else if (count>1) toast('重新打光完成 ' + run.done + '/' + count + (failed ? '，' + failed + ' 张失败' : '') + (drifted ? '，' + drifted + ' 张可能改动了角色' : ''));
+        else if (lastError) report(lastError);
+      }
+    }
+  }
+
+  function retryRelight(result) {
+    const card = resultSource(result);
+    if (card?.type!=='relight') return toast('找不到这个结果的打光卡片，无法重试');
+    return relightGenerate(card,result);
+  }
+
+  // 结果上在「光影迁移 / 模型原图」间切换：用保存的模型原图本地重算，0 次调用，可撤销。
+  async function recomposeResult(node) {
+    if (!node) return;
+    if (!canRecompose(node)) return toast(node.relightCheck?.mode==='drift' ? '这张结果判定为角色可能有改动，只保留了模型原图' : '这个结果不能切换合成方式');
+    if (relightRecomposing.has(node.id)) return;
+    const next = node.relightCheck.mode==='raw' ? 'transfer' : 'raw';
+    const card = resultSource(node);
+    relightRecomposing.add(node.id);
+    try {
+      const out = await R.recomposeRelight({source:node.job.source.dataUrl,model:node.rawDataUrl,
+        output:{compose:next,keepAlpha:node.job.relight?.output?.keepAlpha!==false,strength:relightStrength.get(card?.id) ?? 1}});
+      if (lookup(node.id)!==node) return;
+      checkpoint();
+      node.dataUrl = out.dataUrl;
+      node.relightCheck = {drift:node.relightCheck.drift,mode:out.mode==='raw' ? 'raw' : 'transfer'};
+      renderGraph();
+      persistNow();
+      toast(next==='raw' ? '已切换为模型原图（0 次调用，⌘Z 可撤销）' : '已切换为光影迁移（0 次调用，⌘Z 可撤销）');
+    } catch (error) {
+      report(error);
+    } finally {
+      relightRecomposing.delete(node.id);
+    }
+  }
+
+  // 窗口尺寸变化（含跨档：停靠 ↔ 抽屉）后，等画布自己的重排 / 适配做完，再把打光卡片挪回可见区。
+  let rlResizeTimer = 0;
+  window.addEventListener('resize',() => {
+    clearTimeout(rlResizeTimer);
+    rlResizeTimer = setTimeout(() => {
+      const card = relightCard();
+      if (!card || !rlView || relightPanel.hidden) return;
+      rlView.docked = '';
+      dockRelightCard(card);
+    },160);
+  });
+  relightPanel.addEventListener('focusout',() => history.seal());
+  document.addEventListener('change',(event) => { if (event.target instanceof Element && event.target.closest('#relight-panel [data-rl]')) history.seal(); });
+
 
   // ---- left panels: 素材库 / 模板 / 历史 ----
   const panelTitles = {library:'素材库',templates:'模板',history:'历史生成'};
@@ -12356,7 +14781,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
         selected:attach ? [node.id] : [],
         nodes:state.nodes.slice(0,80).map((item) => ({id:item.id,type:item.type,name:item.name,
           ...(item.type==='generate' && item.fields.subject ? {prompt:item.fields.subject.slice(0,400)} : {}),
-          ...(item.type==='text' && item.text ? {text:item.text.slice(0,400)} : {})})),
+          ...(item.type==='text' && item.text ? {text:item.text.slice(0,400)} : {}),
+          ...(item.type==='relight' ? {lighting:relightMath() ? CanvasRelightMath.caption(item.relight) : ''} : {})})),
       },
       references:attach && canSeeImage(node) ? [{name:node.name,dataUrl:node.dataUrl}] : [],
     };
@@ -12531,6 +14957,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       renderAssetGrid();
       return;
     }
+    if (control.dataset.rl) return onRelightInput(control);
     if (control.dataset.split) return onSplitInput(control);
     if (control.dataset.adjust) return;
     if (control.dataset.le) {
@@ -12699,6 +15126,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       else if (layerSplit) exitSplit();
       else if (refPick || focusEdit) exitMode();
       else if (editingNote) endNoteEdit();
+      else if (relightCard()) closeRelightPanel(true);
       else if (libraryPickFor) { libraryPickFor = null; renderPanel(); }
       else if (agentFull) { agentFull = false; renderAgent(); }
       return;
@@ -12716,7 +15144,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const undoKey = (event.metaKey || event.ctrlKey) && !event.altKey && !event.isComposing &&
       (event.key.toLowerCase()==='z' || (event.ctrlKey && !event.metaKey && event.key.toLowerCase()==='y'));
     // Text fields keep the browser's own undo history.
-    if (undoKey && !typing(event.target) && !dialog.open) {
+    // 打光检查器里的滑条 / 勾选没有自己的撤销历史：⌘Z 照样撤销画布（拖动合并为一步）。
+    const relightControl = event.target instanceof Element && event.target.matches('#relight-panel input[type="range"], #relight-panel input[type="checkbox"]');
+    if (undoKey && (!typing(event.target) || relightControl) && !dialog.open) {
       event.preventDefault();
       applyHistory(event.key.toLowerCase()==='y' || event.shiftKey ? 1 : -1);
       return;

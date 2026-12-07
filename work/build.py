@@ -5,6 +5,9 @@ from pathlib import Path
 
 WORK = Path(__file__).resolve().parent
 OUTPUT = WORK.parent / "outputs" / "infinite-canvas.html"
+RUNTIME_FILES = (
+    "relight-math.js", "relight-render.js", "runtime.js", "media.js", "psd.js", "repaint.js", "selection.js",
+)
 
 def image(name, filename, role=None):
     encoded = b64encode((WORK / filename).read_bytes()).decode("ascii")
@@ -44,7 +47,7 @@ replacements = {
     "STYLES": read("styles.css", args.ui_dir),
     "DEMO": json.dumps(demo, ensure_ascii=False).replace("<", "\\u003c"),
     "GRAPH": read("graph.js"),
-    "RUNTIME": "\n".join(read(name) for name in ("runtime.js", "media.js", "psd.js", "repaint.js", "selection.js")),
+    "RUNTIME": "\n".join(read(name) for name in RUNTIME_FILES),
     "UI": read("ui.js", args.ui_dir),
 }
 version_file = WORK.parent / "outputs" / "VERSION"

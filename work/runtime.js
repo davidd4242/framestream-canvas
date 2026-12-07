@@ -3214,6 +3214,657 @@
     return difference / (sourcePixels.length * 255);
   }
 
+  // ---------- 重新打光（design-relight.md §3.2、§3.4–3.6）----------
+  // Pixel stages are pure functions on { width, height, data } (RGBA, straight alpha) so Node can test them;
+  // only relightImage / recomposeRelight touch the browser decoder, the canvas encoder and fetch.
+  const relightLimits = Object.freeze({
+    version: 1, maxEdge: 2048, maxAspect: 3, matte: 128, promptLimit: 12_000, timeoutMs: 425_000,
+    analysisEdge: 256, refineEdge: 512, search: 0.03, driftOk: 0.25, driftLimit: 0.4, minShift: 0.5,
+    blur: 0.015, ratioMin: 0.15, ratioMax: 4, darkLow: 0.01, darkHigh: 0.05, alphaFloor: 0.1,
+  });
+  const relightStatusMessages = Object.freeze({
+    400: '打光参数无效，请检查源图与光照设置后重试。',
+    403: '本机打光服务拒绝了这个请求（来源校验未通过），请从本机预览页面重试。',
+    404: '本机预览服务还不支持重新打光，请更新后重试。',
+    413: '源图或光照参考图过大，请缩小后重试。',
+    415: '图片类型不受支持，请使用 PNG、JPEG 或 WebP。',
+    422: '模型拒绝了这次打光请求，可修改补充说明后重试。',
+    429: '本机正在生成别的图，请等它完成后再重新打光。',
+    503: '本机图像模型服务（Magpie）不可用，请确认服务已启动后重试。',
+    504: '模型生成超时，可以重试。',
+  });
+  const relightNow = () => globalThis.performance?.now() ?? Date.now();
+  const relightAbortError = () => new DOMException('重新打光已取消。', 'AbortError');
+  const relightSmooth = (low, high, value) => {
+    const t = clamp((value - low) / (high - low), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  function relightErrorMessage(status, detail) {
+    if (typeof detail === 'string' && detail.trim() && /\p{Script=Han}/u.test(detail)) return detail.trim().slice(0, 500);
+    return relightStatusMessages[status] ?? `重新打光失败（HTTP ${status}），请重试。`;
+  }
+
+  function relightPixels(image, label = '图片') {
+    const { width, height, data } = image ?? {};
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1
+        || !(data instanceof Uint8ClampedArray || data instanceof Uint8Array) || data.length !== width * height * 4) {
+      throw new Error(`${label}的像素数据无效。`);
+    }
+    return image;
+  }
+
+  function relightHasAlpha({ data }) {
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 255) return true;
+    return false;
+  }
+
+  // Composite straight-alpha RGBA over a flat matte in sRGB (what a 2D canvas does).
+  function flattenRelight({ width, height, data }, matte = relightLimits.matte) {
+    const [mr, mg, mb] = Array.isArray(matte) ? matte : [matte, matte, matte];
+    const out = new Uint8ClampedArray(data.length);
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3] / 255, b = 1 - a;
+      out[i] = data[i] * a + mr * b;
+      out[i + 1] = data[i + 1] * a + mg * b;
+      out[i + 2] = data[i + 2] * a + mb * b;
+      out[i + 3] = 255;
+    }
+    return { width, height, data: out };
+  }
+
+  // Separable resampling taps: area average when shrinking, bilinear when enlarging; samples clamp at the edges.
+  function resampleTaps(size, start, span, count) {
+    const scale = span / count;
+    const taps = scale > 1 ? Math.ceil(scale) + 1 : 2;
+    const index = new Int32Array(count * taps), weight = new Float32Array(count * taps);
+    for (let j = 0; j < count; j += 1) {
+      const base = j * taps;
+      if (scale > 1) {
+        const from = start + j * scale, to = from + scale;
+        for (let k = Math.floor(from), t = 0; k < to && t < taps; k += 1, t += 1) {
+          index[base + t] = clamp(k, 0, size - 1);
+          weight[base + t] = (Math.min(to, k + 1) - Math.max(from, k)) / scale;
+        }
+      } else {
+        const center = start + (j + 0.5) * scale - 0.5, k = Math.floor(center), f = center - k;
+        index[base] = clamp(k, 0, size - 1);
+        weight[base] = 1 - f;
+        index[base + 1] = clamp(k + 1, 0, size - 1);
+        weight[base + 1] = f;
+      }
+    }
+    return { index, weight, taps };
+  }
+
+  // Resample `region` (floating-point box in source pixels) of an opaque image to width × height.
+  function resampleRelight(image, region, width, height) {
+    const { width: sw, height: sh, data } = image;
+    const { x = 0, y = 0, width: rw = sw, height: rh = sh } = region ?? {};
+    if (!x && !y && rw === sw && rh === sh && width === sw && height === sh) return { width, height, data: data.slice() };
+    const across = resampleTaps(sw, x, rw, width), down = resampleTaps(sh, y, rh, height);
+    let top = sh - 1, bottom = 0;
+    for (let k = 0; k < down.index.length; k += 1) {
+      if (!down.weight[k]) continue;
+      top = Math.min(top, down.index[k]);
+      bottom = Math.max(bottom, down.index[k]);
+    }
+    const rows = Math.max(0, bottom - top + 1), stride = width * 4;
+    const temp = new Float32Array(rows * stride);
+    for (let r = 0; r < rows; r += 1) {
+      const source = (top + r) * sw * 4, target = r * stride;
+      for (let j = 0; j < width; j += 1) {
+        let c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+        for (let t = 0, base = j * across.taps; t < across.taps; t += 1) {
+          const w = across.weight[base + t];
+          if (!w) continue;
+          const o = source + across.index[base + t] * 4;
+          c0 += data[o] * w; c1 += data[o + 1] * w; c2 += data[o + 2] * w; c3 += data[o + 3] * w;
+        }
+        const o = target + j * 4;
+        temp[o] = c0; temp[o + 1] = c1; temp[o + 2] = c2; temp[o + 3] = c3;
+      }
+    }
+    const out = new Uint8ClampedArray(height * stride), row = new Float32Array(stride);
+    for (let i = 0; i < height; i += 1) {
+      row.fill(0);
+      for (let t = 0, base = i * down.taps; t < down.taps; t += 1) {
+        const w = down.weight[base + t];
+        if (!w) continue;
+        const from = (down.index[base + t] - top) * stride;
+        for (let k = 0; k < stride; k += 1) row[k] += temp[from + k] * w;
+      }
+      out.set(row, i * stride);
+    }
+    return { width, height, data: out };
+  }
+
+  function relightPrep(prep) {
+    const numbers = [prep?.sourceWidth, prep?.sourceHeight, prep?.width, prep?.height, prep?.crop?.x, prep?.crop?.y,
+      prep?.crop?.width, prep?.crop?.height];
+    if (!numbers.every(Number.isFinite) || !(prep.sourceWidth >= 1 && prep.sourceHeight >= 1 && prep.width >= 1
+        && prep.height >= 1 && prep.crop.width > 0 && prep.crop.height > 0)) {
+      throw new Error('打光的还原几何信息无效。');
+    }
+    return prep;
+  }
+
+  // §3.2 step 1–3: flatten transparency on neutral grey, pad to 1:3–3:1, shrink the long edge to ≤ 2048.
+  function prepareRelightSource(source, { maxEdge = relightLimits.maxEdge, matte = relightLimits.matte } = {}) {
+    relightPixels(source, '源图');
+    const { width, height } = source, aspect = relightLimits.maxAspect;
+    const hasAlpha = relightHasAlpha(source);
+    const flat = hasAlpha ? flattenRelight(source, matte) : source;
+    let paddedWidth = width, paddedHeight = height;
+    if (width > aspect * height) paddedHeight = Math.ceil(width / aspect);
+    else if (height > aspect * width) paddedWidth = Math.ceil(height / aspect);
+    const left = (paddedWidth - width) >> 1, top = (paddedHeight - height) >> 1;
+    let padded = flat;
+    if (paddedWidth !== width || paddedHeight !== height) {
+      const data = new Uint8ClampedArray(paddedWidth * paddedHeight * 4).fill(matte);
+      for (let i = 3; i < data.length; i += 4) data[i] = 255;
+      for (let y = 0; y < height; y += 1) {
+        data.set(flat.data.subarray(y * width * 4, (y + 1) * width * 4), ((y + top) * paddedWidth + left) * 4);
+      }
+      padded = { width: paddedWidth, height: paddedHeight, data };
+    }
+    const scale = Math.min(1, maxEdge / Math.max(paddedWidth, paddedHeight));
+    let modelWidth = Math.max(1, Math.round(paddedWidth * scale)), modelHeight = Math.max(1, Math.round(paddedHeight * scale));
+    if (modelWidth > aspect * modelHeight) modelHeight = Math.ceil(modelWidth / aspect);
+    if (modelHeight > aspect * modelWidth) modelWidth = Math.ceil(modelHeight / aspect);
+    const image = modelWidth === paddedWidth && modelHeight === paddedHeight ? padded
+      : resampleRelight(padded, null, modelWidth, modelHeight);
+    const scaleX = modelWidth / paddedWidth, scaleY = modelHeight / paddedHeight;
+    return {
+      image: { width: image.width, height: image.height, data: image.data },
+      changed: image !== source,
+      prep: {
+        version: 1, sourceWidth: width, sourceHeight: height, width: modelWidth, height: modelHeight,
+        paddedWidth, paddedHeight, pad: { left, top, right: paddedWidth - width - left, bottom: paddedHeight - height - top },
+        scale: Math.min(scaleX, scaleY), scaleX, scaleY,
+        crop: { x: left * scaleX, y: top * scaleY, width: width * scaleX, height: height * scaleY },
+        alphaFrom: hasAlpha ? 'source' : null, matte,
+      },
+    };
+  }
+
+  function relightModelRegion(model, prep) {
+    const kx = model.width / prep.width, ky = model.height / prep.height;
+    if (Math.abs(kx / ky - 1) > 0.02) throw new Error('打光接口返回的图片宽高比与源图不符。');
+    return { x: prep.crop.x * kx, y: prep.crop.y * ky, width: prep.crop.width * kx, height: prep.crop.height * ky };
+  }
+
+  // §3.6 step 1: drop the padding and scale back to the source size; `shift` (source pixels) undoes model drift.
+  function restoreRelightGeometry(model, prep, { shift = null } = {}) {
+    relightPixels(model, '打光结果');
+    relightPrep(prep);
+    const region = relightModelRegion(model, prep);
+    const sx = region.width / prep.sourceWidth, sy = region.height / prep.sourceHeight;
+    region.x += (shift?.x || 0) * sx;
+    region.y += (shift?.y || 0) * sy;
+    return resampleRelight(model, region, prep.sourceWidth, prep.sourceHeight);
+  }
+
+  // Gradient magnitude of log luminance: a slowly varying light multiplies the image and barely moves these edges.
+  function relightEdges(image, region, width, height) {
+    const small = resampleRelight(image, region, width, height), d = small.data, n = width * height;
+    const lum = new Float32Array(n), edges = new Float32Array(n);
+    for (let i = 0, o = 0; i < n; i += 1, o += 4) {
+      lum[i] = Math.log(0.2126 * srgbLinear[d[o]] + 0.7152 * srgbLinear[d[o + 1]] + 0.0722 * srgbLinear[d[o + 2]] + 0.02);
+    }
+    for (let y = 0; y < height; y += 1) {
+      const up = Math.max(0, y - 1) * width, row = y * width, down = Math.min(height - 1, y + 1) * width;
+      for (let x = 0; x < width; x += 1) {
+        const l = Math.max(0, x - 1), r = Math.min(width - 1, x + 1);
+        const gx = lum[up + r] + 2 * lum[row + r] + lum[down + r] - lum[up + l] - 2 * lum[row + l] - lum[down + l];
+        const gy = lum[down + l] + 2 * lum[down + x] + lum[down + r] - lum[up + l] - 2 * lum[up + x] - lum[up + r];
+        edges[row + x] = Math.sqrt(gx * gx + gy * gy);
+      }
+    }
+    return boxBlur3(edges, width, height, 1);
+  }
+
+  // Normalised cross-correlation of a(x) with b(x + d) over the interior that every searched shift covers.
+  function shiftCorrelation(a, b, width, height, dx, dy, mx, my) {
+    let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (let y = my; y < height - my; y += 1) {
+      const ra = y * width, rb = (y + dy) * width + dx;
+      for (let x = mx; x < width - mx; x += 1) {
+        const va = a[ra + x], vb = b[rb + x];
+        sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb;
+      }
+    }
+    const n = (height - 2 * my) * (width - 2 * mx);
+    if (n < 1) return 0;
+    const cov = sab - sa * sb / n, va = saa - sa * sa / n, vb = sbb - sb * sb / n;
+    return va > 1e-12 && vb > 1e-12 ? cov / Math.sqrt(va * vb) : 0;
+  }
+
+  function searchShift(a, b, width, height, cx, cy, rx, ry) {
+    const mx = Math.abs(cx) + rx, my = Math.abs(cy) + ry, span = 2 * rx + 1;
+    const grid = new Float64Array(span * (2 * ry + 1));
+    let best = { dx: cx, dy: cy, ncc: -Infinity };
+    for (let dy = cy - ry; dy <= cy + ry; dy += 1) for (let dx = cx - rx; dx <= cx + rx; dx += 1) {
+      const ncc = shiftCorrelation(a, b, width, height, dx, dy, mx, my);
+      grid[(dy - cy + ry) * span + dx - cx + rx] = ncc;
+      if (ncc > best.ncc) best = { dx, dy, ncc };
+    }
+    const at = (dx, dy) => grid[(dy - cy + ry) * span + dx - cx + rx];
+    const vertex = (low, mid, high) => {
+      const curve = low - 2 * mid + high;
+      return curve < 0 ? clamp(0.5 * (low - high) / curve, -0.5, 0.5) : 0;
+    };
+    const ix = best.dx - cx, iy = best.dy - cy;
+    const ox = Math.abs(ix) < rx ? vertex(at(best.dx - 1, best.dy), best.ncc, at(best.dx + 1, best.dy)) : 0;
+    const oy = Math.abs(iy) < ry ? vertex(at(best.dx, best.dy - 1), best.ncc, at(best.dx, best.dy + 1)) : 0;
+    return { ...best, x: best.dx + ox, y: best.dy + oy, edge: Math.abs(ix) === rx || Math.abs(iy) === ry };
+  }
+
+  // §3.6 step 2: edge correlation at 256 px after the best shift within ±3 %; drift = 1 − correlation.
+  function measureRelightDrift(source, model, prep) {
+    relightPixels(source, '源图');
+    relightPixels(model, '打光结果');
+    relightPrep(prep);
+    const W = prep.sourceWidth, H = prep.sourceHeight;
+    if (source.width !== W || source.height !== H) throw new Error('源图尺寸与打光几何信息不符。');
+    const limits = relightLimits;
+    const base = { searchRatio: limits.search, thresholds: { ok: limits.driftOk, limit: limits.driftLimit } };
+    const coarse = previewSize(W, H, limits.analysisEdge);
+    if (coarse.width < 16 || coarse.height < 16) {
+      return { ...base, status: 'aligned', score: null, correlation: null, shift: { x: 0, y: 0 },
+        shiftRatio: { x: 0, y: 0 }, applied: false, flagged: false, warning: false, skipped: true, message: '' };
+    }
+    const flat = relightHasAlpha(source) ? flattenRelight(source, prep.matte ?? limits.matte) : source;
+    const region = relightModelRegion(model, prep);
+    const rx = Math.max(1, Math.ceil(limits.search * coarse.width)), ry = Math.max(1, Math.ceil(limits.search * coarse.height));
+    const first = searchShift(relightEdges(flat, null, coarse.width, coarse.height),
+      relightEdges(model, region, coarse.width, coarse.height), coarse.width, coarse.height, 0, 0, rx, ry);
+    const score = clamp(1 - first.ncc, 0, 2);
+    const flagged = score > limits.driftLimit || (first.edge && score > limits.driftOk);
+    let x = first.x * W / coarse.width, y = first.y * H / coarse.height, refined = false;
+    const fine = previewSize(W, H, limits.refineEdge);
+    if (!flagged && fine.width > coarse.width) {
+      const kx = fine.width / coarse.width, ky = fine.height / coarse.height;
+      const second = searchShift(relightEdges(flat, null, fine.width, fine.height),
+        relightEdges(model, region, fine.width, fine.height), fine.width, fine.height,
+        Math.round(first.dx * kx), Math.round(first.dy * ky), Math.ceil(kx) + 1, Math.ceil(ky) + 1);
+      x = second.x * W / fine.width;
+      y = second.y * H / fine.height;
+      refined = true;
+    }
+    const applied = !flagged && Math.hypot(x, y) >= limits.minShift;
+    return {
+      ...base, score, correlation: first.ncc, refined,
+      status: flagged ? 'drift' : applied ? 'corrected' : 'aligned',
+      shift: flagged ? { x: 0, y: 0 } : { x, y },
+      measuredShift: { x, y },
+      shiftRatio: { x: x / W, y: y / H },
+      applied, flagged, warning: !flagged && score > limits.driftOk,
+      message: flagged ? '角色可能有改动' : '',
+    };
+  }
+
+  // Low-resolution grid for the wide low-pass (sigma ≈ radius) used by the matte estimate and the light transfer.
+  function relightGrid(width, height, radius) {
+    const factor = Math.max(1, Math.floor(radius / 4));
+    const gw = Math.ceil(width / factor), gh = Math.ceil(height / factor);
+    const axis = (size, cells) => {
+      const low = new Int32Array(size), high = new Int32Array(size), mix = new Float32Array(size);
+      for (let i = 0; i < size; i += 1) {
+        const u = clamp((i + 0.5) / factor - 0.5, 0, cells - 1), k = Math.floor(u);
+        low[i] = k;
+        high[i] = Math.min(cells - 1, k + 1);
+        mix[i] = u - k;
+      }
+      return { low, high, mix };
+    };
+    return { factor, width: gw, height: gh, radius: Math.max(1, Math.round(radius / factor)), x: axis(width, gw), y: axis(height, gh) };
+  }
+
+  const gridSample = (plane, gw, x0, x1, fx, r0, r1, fy) => {
+    const top = plane[r0 + x0] + (plane[r0 + x1] - plane[r0 + x0]) * fx;
+    const bottom = plane[r1 + x0] + (plane[r1 + x1] - plane[r1 + x0]) * fx;
+    return top + (bottom - top) * fy;
+  };
+
+  // §3.6 step 4: alpha comes from the source; edge colours are un-mixed from the model's (locally estimated) backdrop.
+  function restoreRelightAlpha(model, source, { matte = relightLimits.matte } = {}) {
+    relightPixels(model, '打光结果');
+    relightPixels(source, '源图');
+    if (model.width !== source.width || model.height !== source.height) throw new Error('打光结果与源图尺寸不同。');
+    const { width, height } = source, m = model.data, s = source.data, floor = relightLimits.alphaFloor * 255;
+    const grid = relightGrid(width, height, Math.max(2, Math.round(0.03 * Math.min(width, height))));
+    const cells = grid.width * grid.height;
+    const planes = [0, 1, 2, 3].map(() => new Float32Array(cells));
+    const total = [0, 0, 0, 0];
+    for (let y = 0, o = 0; y < height; y += 1) {
+      const row = ((y / grid.factor) | 0) * grid.width;
+      for (let x = 0; x < width; x += 1, o += 4) {
+        // Only fully transparent pixels show the backdrop alone; edge pixels would bleed the character colour in.
+        if (s[o + 3]) continue;
+        const c = row + ((x / grid.factor) | 0);
+        for (let k = 0; k < 3; k += 1) {
+          planes[k][c] += m[o + k];
+          total[k] += m[o + k];
+        }
+        planes[3][c] += 1;
+        total[3] += 1;
+      }
+    }
+    const fallback = Array.isArray(matte) ? matte : [matte, matte, matte];
+    const global = total[3] > 0 ? total.slice(0, 3).map((value) => value / total[3]) : fallback;
+    const blurred = planes.map((plane) => boxBlur3(plane, grid.width, grid.height, grid.radius));
+    const localWeight = blurred[3];
+    for (let c = 0; c < cells; c += 1) {
+      const weight = localWeight[c], trust = clamp(weight / 0.05, 0, 1);
+      for (let k = 0; k < 3; k += 1) {
+        blurred[k][c] = weight > 1e-6 ? (blurred[k][c] / weight) * trust + global[k] * (1 - trust) : global[k];
+      }
+    }
+    const out = new Uint8ClampedArray(m.length), gw = grid.width;
+    const [br, bg, bb] = blurred;
+    for (let y = 0, o = 0; y < height; y += 1) {
+      const r0 = grid.y.low[y] * gw, r1 = grid.y.high[y] * gw, fy = grid.y.mix[y];
+      for (let x = 0; x < width; x += 1, o += 4) {
+        const alpha = s[o + 3];
+        out[o + 3] = alpha;
+        if (alpha === 255) {
+          out[o] = m[o]; out[o + 1] = m[o + 1]; out[o + 2] = m[o + 2];
+        } else if (alpha < floor) {
+          out[o] = s[o]; out[o + 1] = s[o + 1]; out[o + 2] = s[o + 2];
+        } else {
+          const a = alpha / 255, b = 1 - a, x0 = grid.x.low[x], x1 = grid.x.high[x], fx = grid.x.mix[x];
+          out[o] = (m[o] - b * gridSample(br, gw, x0, x1, fx, r0, r1, fy)) / a;
+          out[o + 1] = (m[o + 1] - b * gridSample(bg, gw, x0, x1, fx, r0, r1, fy)) / a;
+          out[o + 2] = (m[o + 2] - b * gridSample(bb, gw, x0, x1, fx, r0, r1, fy)) / a;
+        }
+      }
+    }
+    return { image: { width, height, data: out }, matte: global.map((value) => Math.round(value)) };
+  }
+
+  // §3.6 step 3: final = S × blur(M)/blur(S) per channel in linear light, ratio clamped to [0.15, 4];
+  // where the source is very dark at low frequency the ratio is unstable and the model colour fades in.
+  // A model that already carries alpha is taken as straight colour (e.g. the stored aligned model image).
+  function transferLighting(source, model, { strength = 1, keepAlpha = true, matte = relightLimits.matte, radius } = {}) {
+    relightPixels(source, '源图');
+    relightPixels(model, '打光结果');
+    if (model.width !== source.width || model.height !== source.height) throw new Error('打光结果与源图尺寸不同。');
+    const limits = relightLimits, { width, height } = source;
+    const sourceAlpha = relightHasAlpha(source), useAlpha = keepAlpha && sourceAlpha;
+    const s = sourceAlpha && !useAlpha ? flattenRelight(source, matte).data : source.data;
+    const m = useAlpha && !relightHasAlpha(model) ? restoreRelightAlpha(model, source, { matte }).image.data : model.data;
+    const power = Number.isFinite(strength) ? clamp(strength, 0, 2) : 1;
+    const blurRadius = Number.isFinite(radius) && radius > 0 ? radius : Math.max(2, Math.round(limits.blur * Math.min(width, height)));
+    const grid = relightGrid(width, height, blurRadius), gw = grid.width, cells = gw * grid.height;
+    const planes = Array.from({ length: 7 }, () => new Float32Array(cells));
+    const [sr, sg, sb, mr, mg, mb, weight] = planes;
+    for (let y = 0, o = 0; y < height; y += 1) {
+      const row = ((y / grid.factor) | 0) * gw;
+      for (let x = 0; x < width; x += 1, o += 4) {
+        const a = useAlpha ? s[o + 3] / 255 : 1;
+        if (!a) continue;
+        const c = row + ((x / grid.factor) | 0);
+        sr[c] += srgbLinear[s[o]] * a; sg[c] += srgbLinear[s[o + 1]] * a; sb[c] += srgbLinear[s[o + 2]] * a;
+        mr[c] += srgbLinear[m[o]] * a; mg[c] += srgbLinear[m[o + 1]] * a; mb[c] += srgbLinear[m[o + 2]] * a;
+        weight[c] += a;
+      }
+    }
+    const [bsr, bsg, bsb, bmr, bmg, bmb, bw] = planes.map((plane) => boxBlur3(plane, gw, grid.height, grid.radius));
+    const ratios = [new Float32Array(cells), new Float32Array(cells), new Float32Array(cells)], dark = new Float32Array(cells);
+    const eps = 1e-4, fade = Math.min(1, power);
+    const stats = { mean: [0, 0, 0], min: Infinity, max: 0, weight: 0, dark: 0 };
+    for (let c = 0; c < cells; c += 1) {
+      const pairs = [[bsr[c], bmr[c]], [bsg[c], bmg[c]], [bsb[c], bmb[c]]];
+      for (let k = 0; k < 3; k += 1) {
+        const ratio = clamp((pairs[k][1] + eps) / (pairs[k][0] + eps), limits.ratioMin, limits.ratioMax);
+        ratios[k][c] = power === 1 ? ratio : ratio ** power;
+      }
+      const w = bw[c];
+      if (w > 1e-6) {
+        const lowLight = (0.2126 * bsr[c] + 0.7152 * bsg[c] + 0.0722 * bsb[c]) / w;
+        dark[c] = (1 - relightSmooth(limits.darkLow, limits.darkHigh, lowLight)) * fade;
+        const lum = 0.2126 * ratios[0][c] + 0.7152 * ratios[1][c] + 0.0722 * ratios[2][c];
+        stats.min = Math.min(stats.min, lum);
+        stats.max = Math.max(stats.max, lum);
+        for (let k = 0; k < 3; k += 1) stats.mean[k] += ratios[k][c] * w;
+        stats.weight += w;
+        stats.dark += dark[c] * w;
+      }
+    }
+    const out = new Uint8ClampedArray(s.length), floor = limits.alphaFloor * 255;
+    const [rr, rg, rb] = ratios;
+    for (let y = 0, o = 0; y < height; y += 1) {
+      const r0 = grid.y.low[y] * gw, r1 = grid.y.high[y] * gw, fy = grid.y.mix[y];
+      for (let x = 0; x < width; x += 1, o += 4) {
+        const alpha = useAlpha ? s[o + 3] : 255;
+        if (!alpha) {
+          out[o] = s[o]; out[o + 1] = s[o + 1]; out[o + 2] = s[o + 2];
+          continue;
+        }
+        const x0 = grid.x.low[x], x1 = grid.x.high[x], fx = grid.x.mix[x];
+        const w = alpha < floor ? 0 : gridSample(dark, gw, x0, x1, fx, r0, r1, fy), keep = 1 - w;
+        out[o] = encodeLinear(srgbLinear[s[o]] * gridSample(rr, gw, x0, x1, fx, r0, r1, fy) * keep + srgbLinear[m[o]] * w);
+        out[o + 1] = encodeLinear(srgbLinear[s[o + 1]] * gridSample(rg, gw, x0, x1, fx, r0, r1, fy) * keep + srgbLinear[m[o + 1]] * w);
+        out[o + 2] = encodeLinear(srgbLinear[s[o + 2]] * gridSample(rb, gw, x0, x1, fx, r0, r1, fy) * keep + srgbLinear[m[o + 2]] * w);
+        out[o + 3] = alpha;
+      }
+    }
+    const total = stats.weight || 1;
+    return {
+      image: { width, height, data: out },
+      stats: {
+        radius: blurRadius, gridFactor: grid.factor, strength: power, alpha: useAlpha,
+        ratio: { mean: stats.mean.map((value) => value / total), min: stats.weight ? stats.min : 1, max: stats.weight ? stats.max : 1 },
+        darkFraction: stats.dark / total,
+      },
+    };
+  }
+
+  // Post-processing in steps so the async caller can yield (and notice cancellation) between them.
+  function* relightStages(source, model, prep, { compose = 'transfer', keepAlpha = true, strength = 1 } = {}) {
+    relightPixels(source, '源图');
+    relightPixels(model, '打光结果');
+    relightPrep(prep);
+    const timings = {};
+    let mark = relightNow();
+    const lap = (name) => { const now = relightNow(); timings[name] = now - mark; mark = now; };
+    const drift = measureRelightDrift(source, model, prep);
+    lap('drift');
+    yield 'drift';
+    const matte = prep.matte ?? relightLimits.matte;
+    if (drift.flagged) {
+      // The model moved or replaced the character: keep its picture as is (no transfer, no source alpha cut-out).
+      const restored = restoreRelightGeometry(model, prep);
+      lap('restore');
+      return { image: restored, model: restored, drift, mode: 'raw', alphaApplied: false, stats: { timings } };
+    }
+    const restored = restoreRelightGeometry(model, prep, { shift: drift.applied ? drift.shift : null });
+    lap('restore');
+    yield 'restore';
+    const applyAlpha = keepAlpha && relightHasAlpha(source);
+    let raw = restored, rawMatte = null;
+    if (applyAlpha) {
+      const recovered = restoreRelightAlpha(restored, source, { matte });
+      raw = recovered.image;
+      rawMatte = recovered.matte;
+      lap('alpha');
+      yield 'alpha';
+    }
+    let image = raw, transfer = null;
+    if (compose !== 'raw') {
+      const result = transferLighting(source, raw, { strength, keepAlpha, matte });
+      image = result.image;
+      transfer = result.stats;
+      lap('transfer');
+    }
+    return { image, model: raw, drift, mode: compose === 'raw' ? 'raw' : 'transfer', alphaApplied: applyAlpha,
+      stats: { timings, matte: rawMatte, transfer } };
+  }
+
+  function relightPostprocess(source, model, prep, options = {}) {
+    const started = relightNow();
+    const stages = relightStages(source, model, prep, options);
+    let step;
+    while (!(step = stages.next()).done) { /* run every stage synchronously */ }
+    step.value.stats.timings.total = relightNow() - started;
+    return step.value;
+  }
+
+  // Race any pending work against cancellation, so a stalled decode cannot keep the request alive.
+  function relightRace(work, signal) {
+    const pending = Promise.resolve(work);
+    if (!signal) return pending;
+    pending.catch(() => {});
+    if (signal.aborted) return Promise.reject(relightAbortError());
+    let onAbort;
+    const cancelled = new Promise((_, reject) => {
+      onAbort = () => reject(relightAbortError());
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return Promise.race([pending, cancelled]).finally(() => signal.removeEventListener('abort', onAbort));
+  }
+
+  // Let the page breathe between post-processing stages; a cancellation clears the pending tick at once.
+  function relightYield(signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(relightAbortError()); return; }
+      let timer;
+      const stop = () => { clearTimeout(timer); reject(relightAbortError()); };
+      timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, 0);
+      signal?.addEventListener('abort', stop, { once: true });
+      if (signal?.aborted) { signal.removeEventListener('abort', stop); stop(); }
+    });
+  }
+
+  async function requestRelight(url, body, { signal, timeoutMs }) {
+    const controller = new AbortController();
+    const forward = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', forward, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new DOMException('重新打光超时。', 'TimeoutError'));
+    }, timeoutMs);
+    try {
+      let response;
+      try {
+        response = await relightRace(fetch(url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+          mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+          signal: controller.signal,
+        }), controller.signal);
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+        throw new Error('无法连接本机打光服务，请确认本机预览服务正在运行后重试。', { cause: error });
+      }
+      if (!response.ok) {
+        const json = /^application\/json(?:;|$)/iu.test(response.headers.get('Content-Type') || '');
+        const result = json ? await relightRace(response.json().catch(() => null), controller.signal) : null;
+        throw new Error(relightErrorMessage(response.status, result?.error));
+      }
+      if (!/^image\/png(?:;|$)/iu.test(response.headers.get('Content-Type') || '')) throw new Error('打光接口没有返回 PNG。');
+      const image = await relightRace(readImageResponse(response, controller.signal), controller.signal);
+      if (!image.dataUrl.startsWith('data:image/png;')) throw new Error('打光接口没有返回 PNG。');
+      return image;
+    } catch (error) {
+      if (signal?.aborted) throw relightAbortError();
+      if (timedOut) throw new Error(`重新打光超时（超过 ${Math.ceil(timeoutMs / 1000)} 秒没有返回），可以重试。`);
+      throw layerError(error, '打光结果无法读取，请重试。');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', forward);
+    }
+  }
+
+  // §3.4: one POST /relight (one model call), then local post-processing. No retries.
+  // request = { source: { dataUrl, width?, height? }, lighting: { dataUrl } | null, prompt,
+  //             processing?: { denoise }, output?: { keepAlpha = true, compose = 'transfer' | 'raw', strength = 1 } }
+  async function relightImage(request, { signal, timeoutMs = relightLimits.timeoutMs } = {}) {
+    const started = relightNow();
+    if (signal?.aborted) throw relightAbortError();
+    const { source, lighting = null, prompt, processing, output } = request ?? {};
+    if (typeof source?.dataUrl !== 'string' || !previewRaster.test(source.dataUrl)) throw new Error('请选择有效的立绘图片。');
+    if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('光照描述不能为空。');
+    if (prompt.length > relightLimits.promptLimit) throw new Error(`光照描述不能超过 ${relightLimits.promptLimit} 个字符。`);
+    if (prompt.includes('\0')) throw new Error('光照描述包含无效字符。');
+    if (lighting != null && (typeof lighting.dataUrl !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/]/u.test(lighting.dataUrl))) {
+      throw new Error('光照参考图必须是 PNG 图片。');
+    }
+    if (processing?.denoise !== undefined && typeof processing.denoise !== 'boolean') throw new Error('降噪选项必须是开或关。');
+    const compose = output?.compose === 'raw' ? 'raw' : 'transfer';
+    const keepAlpha = output?.keepAlpha !== false;
+    const strength = Number.isFinite(output?.strength) ? clamp(output.strength, 0, 2) : 1;
+    const limit = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : relightLimits.timeoutMs;
+    const url = localCanvasUrl('/relight', '重新打光');
+    const timings = {};
+    try {
+      let mark = relightNow();
+      const lap = (name) => { const now = relightNow(); timings[name] = now - mark; mark = now; };
+      const decoded = await relightRace(imagePixels(source, { signal }), signal);
+      const original = { width: decoded.width, height: decoded.height, data: decoded.pixels };
+      const prepared = prepareRelightSource(original);
+      const { prep } = prepared;
+      lap('prepare');
+      const preparedDataUrl = await relightRace(pixelPng(prep.width, prep.height, prepared.image.data), signal);
+      lap('encodeSource');
+      const body = JSON.stringify({
+        version: relightLimits.version, source: { dataUrl: preparedDataUrl },
+        ...(lighting ? { lighting: { dataUrl: lighting.dataUrl } } : {}),
+        prompt, processing: { denoise: processing?.denoise === true },
+      });
+      const returned = await requestRelight(url, body, { signal, timeoutMs: limit });
+      lap('request');
+      const pixels = await relightRace(imagePixels(returned.dataUrl, { signal }), signal);
+      const model = { width: pixels.width, height: pixels.height, data: pixels.pixels };
+      lap('decodeModel');
+      const stages = relightStages(original, model, prep, { compose, keepAlpha, strength });
+      let step;
+      while (!(step = stages.next()).done) await relightYield(signal);
+      const post = step.value;
+      Object.assign(timings, post.stats.timings);
+      mark = relightNow();
+      await relightYield(signal);
+      const dataUrl = await relightRace(pixelPng(post.image.width, post.image.height, post.image.data), signal);
+      const modelDataUrl = post.model === post.image ? dataUrl
+        : await relightRace(pixelPng(post.model.width, post.model.height, post.model.data), signal);
+      lap('encodeResult');
+      timings.total = relightNow() - started;
+      return {
+        dataUrl, modelDataUrl, width: original.width, height: original.height,
+        mode: post.mode, transparency: post.alphaApplied ? 'source' : null,
+        drift: post.drift,
+        prepared: { dataUrl: preparedDataUrl, width: prep.width, height: prep.height, prep },
+        stats: { timings, model: { width: model.width, height: model.height }, matte: post.stats.matte, transfer: post.stats.transfer },
+      };
+    } catch (error) {
+      if (signal?.aborted) throw relightAbortError();
+      throw layerError(error, '重新打光失败，请重试。');
+    }
+  }
+
+  // Switch the composition without another model call: `model` is the aligned model image (modelDataUrl).
+  async function recomposeRelight({ source, model, output } = {}, { signal } = {}) {
+    try {
+      const [first, second] = await relightRace(Promise.all([imagePixels(source, { signal }), imagePixels(model, { signal })]), signal);
+      const original = { width: first.width, height: first.height, data: first.pixels };
+      const aligned = { width: second.width, height: second.height, data: second.pixels };
+      if (aligned.width !== original.width || aligned.height !== original.height) throw new Error('打光结果与源图尺寸不同。');
+      const compose = output?.compose === 'raw' ? 'raw' : 'transfer';
+      const keepAlpha = output?.keepAlpha !== false;
+      const strength = Number.isFinite(output?.strength) ? clamp(output.strength, 0, 2) : 1;
+      const applyAlpha = keepAlpha && relightHasAlpha(original);
+      const image = compose === 'raw'
+        ? (applyAlpha && !relightHasAlpha(aligned) ? restoreRelightAlpha(aligned, original).image : aligned)
+        : transferLighting(original, aligned, { strength, keepAlpha }).image;
+      return { dataUrl: await relightRace(pixelPng(image.width, image.height, image.data), signal), mode: compose,
+        transparency: applyAlpha ? 'source' : null };
+    } catch (error) {
+      if (signal?.aborted) throw relightAbortError();
+      throw layerError(error, '无法切换打光合成方式。');
+    }
+  }
+
   async function executeRequest(endpoint, job, signal) {
     const url = httpUrl(endpoint, null, '生成接口必须是完整的 HTTP 或 HTTPS 地址。');
     let body;
@@ -3963,5 +4614,7 @@
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
     cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
-    library, history, copyText, downloadJson, openStorage, readSeed, resolveImage, optimizePrompt });
+    library, history, copyText, downloadJson, openStorage, readSeed, resolveImage, optimizePrompt,
+    relightImage, recomposeRelight, relightLimits, relightErrorMessage, prepareRelightSource, restoreRelightGeometry,
+    measureRelightDrift, transferLighting, restoreRelightAlpha, relightPostprocess });
 })();

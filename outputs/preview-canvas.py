@@ -119,6 +119,23 @@ REFERENCE_TYPES = {
     "image/heic": "heic", "image/heif": "heif", "image/jxl": "jxl",
 }
 GENERATION_IMAGE_TYPES = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
+RELIGHT_SOURCE_SIDE = 2048
+RELIGHT_LIGHTING_SIDE = 1024
+RELIGHT_SOURCE_BYTES = MODEL_REFERENCE_BYTES
+RELIGHT_LIGHTING_BYTES = 5 * 1024 * 1024
+RELIGHT_REQUEST_BYTES = 4 * (ceil(RELIGHT_SOURCE_BYTES / 3) + ceil(RELIGHT_LIGHTING_BYTES / 3)) + MAX_REQUEST_BYTES
+RELIGHT_PREAMBLE_V1 = (
+    "重新打光任务。附件 1 是需要重新打光的角色立绘（若有纯灰色区域，那只是占位背景，保持同样的纯灰）。"
+    "{lighting}\n"
+    "以附件 1 为底图，只改变光照：明暗分布、高光、投影、反光、环境色与色温，使其符合下面的目标光照。\n"
+    "必须保持不变：角色身份、脸型与五官比例、表情、眼睛形状与颜色、发型与发色、服装款式、图案与固有色、"
+    "配饰、姿势、构图、取景与画幅、线稿、画风与上色方式、角色轮廓。"
+    "不要增加或删除任何物体，不要添加文字、水印或边框，不要改变背景里的内容。"
+)
+RELIGHT_LIGHTING_GUIDE = (
+    "附件 2 是光照参考：中性灰石膏头像与灰球在目标光照下的样子，只用来说明光从哪里来、多硬、多亮、什么颜色。"
+    "不要把石膏头、灰球或深色背景画进结果。"
+)
 DOCX_NAMESPACES = (
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
     "http://purl.oclc.org/ooxml/wordprocessingml/main",
@@ -2581,6 +2598,144 @@ def post_repaint(handler, query_string):
         handler.send_json({"error": "无法在本机读取重绘素材或保存结果，请检查磁盘空间。"}, 503)
 
 
+def save_relight_png(image, path, label, max_side, max_bytes):
+    data_url = image.get("dataUrl") if isinstance(image, dict) else None
+    if not isinstance(data_url, str) or not data_url:
+        raise MediaError(400, f"请提供{label}。")
+    header, _, payload = data_url.partition(",")
+    if header.lower() != "data:image/png;base64":
+        raise MediaError(415, f"{label}必须是内嵌 PNG 图片。")
+    if len(payload) > 4 * ceil(max_bytes / 3):
+        raise MediaError(413, f"{label}超过 {max_bytes // (1024 * 1024)} MiB，请缩小后重试。")
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except ValueError:
+        raise MediaError(400, f"{label}的 Base64 数据无效。") from None
+    if not raw:
+        raise MediaError(400, f"{label}为空。")
+    if len(raw) > max_bytes:
+        raise MediaError(413, f"{label}超过 {max_bytes // (1024 * 1024)} MiB，请缩小后重试。")
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise MediaError(415, f"{label}的实际内容必须是 PNG。")
+    if len(raw) < 45 or raw[8:16] != b"\0\0\0\rIHDR" or not raw.endswith(b"\0\0\0\0IEND\xaeB`\x82"):
+        raise MediaError(400, f"{label}的 PNG 数据已损坏。")
+    width, height = struct.unpack_from(">II", raw, 16)
+    if not width or not height:
+        raise MediaError(400, f"{label}的 PNG 尺寸无效。")
+    if max(width, height) > max_side:
+        raise MediaError(413, f"{label}的长边不能超过 {max_side} 像素。")
+    path.write_bytes(raw)
+    return width, height
+
+
+def format_relight_image(ffmpeg, source, width, height):
+    if source.stat().st_size > MAX_MEDIA_BYTES:
+        raise MediaError(413, "打光模型返回的图片超过 128 MiB。")
+    metadata = generation_bitmap(source)
+    if not metadata or metadata[0] not in GENERATION_IMAGE_TYPES:
+        raise MediaError(503, "打光模型未返回有效的图片，请检查 Magpie 后重试。")
+    image_format, model_width, model_height, _ = metadata
+    if max(model_width, model_height) > MODEL_MAX_SIDE or model_width * model_height > MODEL_MAX_PIXELS:
+        raise MediaError(413, "打光模型返回的图片尺寸超过限制。")
+    fit = f"scale={width}:{height}:flags=lanczos,setsar=1"
+    cross_product = model_height * width
+    if 100 * abs(model_width * height - cross_product) > 2 * cross_product:
+        fit = (
+            f"crop=w='min(iw,max(1,round(ih*{width}/{height})))':"
+            f"h='min(ih,max(1,round(iw*{height}/{width})))':exact=1,{fit}"
+        )
+    target = source.with_name("result.png")
+    command = repaint_image_input(ffmpeg, source, image_format)
+    error = (503, "无法将打光结果转换为原图尺寸的 PNG。")
+    repaint_ffmpeg(
+        [*command, "-xerror", "-map", "0:v:0", "-vf", fit, "-frames:v", "1", "-c:v", "png",
+         "-pix_fmt", "rgb24", "-map_metadata", "-1", "-threads", "2", "-f", "image2", "-update", "1", str(target)],
+        source.parent, target, error,
+    )
+    if (generation_bitmap(target) or ())[:3] != ("png", width, height):
+        raise MediaError(*error)
+    return target
+
+
+def relight_image(data, directory):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise MediaError(400, "重新打光任务的版本必须为整数 1。")
+    prompt = data.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip() or "\0" in prompt:
+        raise MediaError(400, "请填写有效的光照描述。")
+    if len(prompt) > MAX_PROMPT_LENGTH:
+        raise MediaError(413, "光照描述最多支持 12000 个字符。")
+    try:
+        prompt.encode("utf-8")
+    except UnicodeError:
+        raise MediaError(400, "光照描述包含无效字符。") from None
+    processing = data.get("processing", {})
+    if not isinstance(processing, dict) or type(processing.get("denoise", False)) is not bool:
+        raise MediaError(400, "自动降噪设置必须为布尔值。")
+
+    source = directory / "source.png"
+    width, height = save_relight_png(data.get("source"), source, "打光源图", RELIGHT_SOURCE_SIDE, RELIGHT_SOURCE_BYTES)
+    if max(width, height) > 3 * min(width, height):
+        raise MediaError(400, "打光源图的宽高比必须在 1:3 至 3:1 之间。")
+    references = [(source, "打光源图")]
+    if "lighting" in data:
+        lighting = directory / "lighting.png"
+        save_relight_png(data["lighting"], lighting, "光照参考图", RELIGHT_LIGHTING_SIDE, RELIGHT_LIGHTING_BYTES)
+        references.append((lighting, "光照参考图"))
+
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise MediaError(503, "本机未找到用于重新打光的 FFmpeg。")
+    for path, label in references:
+        command = generation_image_input(ffmpeg, path, "png")
+        if not run_converter(
+            [*command[:-2], "-err_detect", "crccheck+explode", *command[-2:], "-xerror", "-abort_on", "empty_output",
+             "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"],
+            20, directory,
+        ):
+            raise MediaError(400, f"{label}的 PNG 数据无法解码。")
+
+    guide = RELIGHT_LIGHTING_GUIDE if len(references) == 2 else ""
+    model_prompt = RELIGHT_PREAMBLE_V1.format(lighting=guide) + "\n\n" + prompt
+    generated = request_model_image(directory, model_prompt, width, height,
+                                    [str(path) for path, _ in references], background="opaque")
+    target = format_relight_image(ffmpeg, generated, width, height)
+    if processing.get("denoise", False):
+        target = denoise_generated_image(target, width, height, "image/png")
+    return target
+
+
+def post_relight(handler, query_string):
+    try:
+        if query_string:
+            raise MediaError(400, "重新打光接口无需查询参数。")
+        length = handler.read_media_length(RELIGHT_REQUEST_BYTES, "application/json")
+        if not GENERATION_SLOT.acquire(blocking=False):
+            raise MediaError(429, "已有图片正在生成，请等待当前任务完成后重试。")
+        try:
+            with TemporaryDirectory(prefix="relight-", dir=CACHE) as temporary:
+                directory = Path(temporary)
+                request = directory / "request.json"
+                handler.read_media_file(request, length)
+                try:
+                    data = json.loads(request.read_text(encoding="utf-8"))
+                except (ValueError, RecursionError):
+                    raise MediaError(400, "请从画布提交有效的重新打光任务。") from None
+                request.unlink()
+                target = relight_image(data, directory)
+                handler.send_media_file(target, "image/png")
+        finally:
+            GENERATION_SLOT.release()
+    except MediaError as error:
+        # Keep the v1 status set while using the shared model and upload error messages.
+        status = {408: 504, 502: 503}.get(error.status, error.status)
+        handler.send_json({"error": str(error)}, status)
+    except ConnectionError:
+        pass
+    except OSError:
+        handler.send_json({"error": "无法在本机读取打光素材或保存结果，请检查磁盘空间。"}, 503)
+
+
 def post_canvas_agent(handler, query_string, *, chat=False):
     try:
         if query_string:
@@ -3491,6 +3646,9 @@ class Preview(BaseHTTPRequestHandler):
             return
         if endpoint == "/repaint":
             post_repaint(self, query_string)
+            return
+        if endpoint == "/relight":
+            post_relight(self, query_string)
             return
         if endpoint == "/run-agent":
             post_canvas_agent(self, query_string)
