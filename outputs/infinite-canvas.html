@@ -831,6 +831,44 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   .rl-presets { display: flex; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity; }
   .rl-preset { flex: 0 0 64px; scroll-snap-align: start; }
 }
+
+/* 画风迁移 */
+.node.restyle { width: 280px; height: 260px; }
+.rs-slots { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); padding: var(--s2) var(--s2) 0; }
+.rs-slot { position: relative; min-height: 0; border-radius: var(--r-ctl); overflow: hidden; background: #0c0c0c; border: 1px solid var(--line); display: grid; place-items: center; font-size: var(--fs-sm); color: var(--quiet); }
+.rs-slot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.rs-slot small { position: absolute; left: var(--s1); bottom: var(--s1); padding: 2px 8px; border-radius: var(--r-pill); background: rgba(0, 0, 0, 0.72); color: var(--text); font-size: var(--fs-sm); }
+.rs-editor { position: fixed; inset: 0; z-index: 60; display: grid; grid-template-columns: minmax(0, 1fr) var(--ep-w); grid-template-rows: minmax(0, 1fr); background: var(--base); outline: none; }
+.rs-stage { position: relative; min-width: 0; min-height: 0; }
+.rs-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.rs-bar { position: absolute; top: var(--s3); left: var(--s3); display: flex; gap: var(--s2); align-items: center; padding: var(--s1); border-radius: var(--r-pill); max-width: calc(100% - 24px); }
+.rs-bar .button { min-height: 28px; padding: 0 var(--s3); }
+.rs-note { position: absolute; left: var(--s3); bottom: var(--s3); right: var(--s3); margin: 0; font-size: var(--fs-sm); color: var(--muted); pointer-events: none; }
+.rs-note.warn { color: var(--warn); }
+.rs-panel { display: flex; flex-direction: column; min-height: 0; background: #161616; border-left: 1px solid var(--line); }
+.rs-panel .button { min-height: 30px; padding: 0 var(--s3); }
+.rs-points { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s1); }
+.rs-points button { min-height: 30px; padding: 0 var(--s2); border-radius: var(--r-ctl); text-align: left; font-size: var(--fs-sm); color: var(--muted); border: 1px solid transparent; }
+.rs-points button:hover { background: var(--pill); }
+.rs-points button[aria-pressed="true"] { border-color: var(--line-hover); color: var(--text); }
+.rs-check { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); color: var(--muted); }
+.rs-check .seg { flex: none; }
+.rs-check > .button { min-width: 30px; padding: 0 var(--s2); }
+.rs-detect { line-height: 1.6; }
+.rs-detect b { color: #f5b301; font-weight: 600; }
+.rs-detect .link { background: none; border: 0; padding: 0; color: var(--accent, #1a9be6); text-decoration: underline; cursor: pointer; font: inherit; }
+.rs-check select { flex: 1; min-height: 30px; padding: 0 var(--s2); border-radius: var(--r-ctl); background: var(--pill); border: 1px solid var(--line); }
+.rs-metric { display: grid; grid-template-columns: 1fr auto 44px; gap: 2px var(--s2); align-items: center; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.rs-metric small { color: var(--quiet); }
+.rs-metric output { text-align: right; font-weight: 600; }
+.rs-metric input { grid-column: 1 / 3; width: 100%; accent-color: #fff; }
+.rs-panel input[type="range"] { accent-color: #fff; width: 100%; }
+.rs-metric button { text-align: right; color: var(--muted); }
+.rs-notes { width: 100%; resize: vertical; padding: var(--s2); border-radius: var(--r-ctl); background: var(--pill); border: 1px solid var(--line); font-size: var(--fs-sm); }
+@media (max-width: 720px) {
+  .rs-editor { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) var(--ep-h); }
+  .rs-panel { border-left: 0; border-top: 1px solid var(--line); }
+}
 </style>
 </head>
 <body>
@@ -986,6 +1024,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const repaintRole = '局部重绘';
   const layerRole = '图层拆分';
   const relightSourceRole = '打光源图';
+  const restyleTargetRole = '迁移目标图';
+  const restyleStyleRole = '迁移风格图';
   const ocrRole = '图片转文字';
   const visionImageRole = '识别参考图';
   const visionTextRole = '识别文本';
@@ -998,10 +1038,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const maxOutputSide = 8192;
   const maxOutputPixels = 32_000_000;
   const historyLimit = 50;
-  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组', relight: '打光' };
+  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组', relight: '打光', restyle: '画风迁移' };
   const nodePins = {
     reference: '#67dfd0', generate: '#5faef2', result: '#efa270', text: '#c7a5e8', vision: '#c7a5e8', agent: '#9fa9f0', layers: '#e6bd72',
-    relight: '#f3d67a',
+    relight: '#f3d67a', restyle: '#f29ac0',
   };
   const outgoingRoles = {
     reference: { generate: roles[0], text: ocrRole, vision: visionImageRole, agent: agentImageRole },
@@ -1212,7 +1252,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   function mediaCardSize(node) {
     if (node.type === 'generate') return { width: 296, height: 192 };
     if (node.type === 'vision') return { width: 312, height: 300 };
-    if (node.type === 'relight') return { width: 280, height: 260 };
+    if (node.type === 'relight' || node.type === 'restyle') return { width: 280, height: 260 };
     if (['text', 'agent'].includes(node.type)) return { width: 284, height: 176 };
     const maxWidth = node.type === 'result' ? 258 : 232;
     const placeholderHeight = node.type === 'result' ? 168 : 152;
@@ -1549,6 +1589,53 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     return {prompt,source:{dataUrl:source},mask:{dataUrl:mask}};
   }
 
+  // 画风迁移卡片参数（design-style-transfer.md §6）。关键点为归一化坐标；坏数据一律规范化。
+  const restyleMetricKeys = Object.freeze(['heads', 'legRatio', 'shoulder', 'faceWidth', 'eyeWidth', 'eyeHeight', 'eyeGap', 'eyePos', 'mouthPos']);
+  const restylePresetKeys = Object.freeze(['q3', 'moe5', 'std65', 'real75']);
+
+  function restylePoints(value) {
+    if (!isRecord(value)) return null;
+    const entries = Object.entries(value).slice(0, 40).filter(([key, p]) => /^[A-Za-z]{1,20}$/.test(key)
+      && Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+    if (!entries.length) return null;
+    return Object.fromEntries(entries.map(([key, p]) => [key, [Math.min(1, Math.max(0, p[0])), Math.min(1, Math.max(0, p[1]))]]));
+  }
+
+  // 用户手动调过的点名，重新识别时保留。
+  function restyleManual(value) {
+    return Array.isArray(value) ? [...new Set(value.filter((name) => typeof name === 'string' && /^[A-Za-z]{1,20}$/.test(name)))].slice(0, 40) : [];
+  }
+
+  // 自动识别给出的每点置信度（0–1），编辑器据此把没把握的点标黄。
+  function restyleConfidence(value) {
+    if (!isRecord(value)) return {};
+    return Object.fromEntries(Object.entries(value).slice(0, 40)
+      .filter(([key, c]) => /^[A-Za-z]{1,20}$/.test(key) && Number.isFinite(c))
+      .map(([key, c]) => [key, Math.round(Math.min(1, Math.max(0, c)) * 100) / 100]));
+  }
+
+  function normalizeRestyle(value) {
+    const source = isRecord(value) ? value : {};
+    const part = (key) => isRecord(source[key]) ? source[key] : {};
+    const overrides = Object.fromEntries(restyleMetricKeys
+      .filter((key) => Number.isFinite(part('overrides')[key]) && part('overrides')[key] > 0 && part('overrides')[key] <= 12)
+      .map((key) => [key, part('overrides')[key]]));
+    return {
+      points: { target: restylePoints(part('points').target), style: restylePoints(part('points').style) },
+      bodyUnmeasured: { target: part('bodyUnmeasured').target === true, style: part('bodyUnmeasured').style === true },
+      turned: { target: part('turned').target === true, style: part('turned').style === true },
+      manual: { target: restyleManual(part('manual').target), style: restyleManual(part('manual').style) },
+      confidence: { target: restyleConfidence(part('confidence').target), style: restyleConfidence(part('confidence').style) },
+      strength: Number.isFinite(source.strength) ? Math.min(1, Math.max(0, source.strength)) : 0.8,
+      preset: restylePresetKeys.includes(source.preset) ? source.preset : '',
+      overrides,
+      notes: Array.from(string(source.notes).replaceAll('\0', '')).slice(0, 2000).join(''),
+      detail: ['strict', 'balanced', 'loose'].includes(source.detail) ? source.detail : 'balanced',
+      wholeStyle: source.wholeStyle === true,
+      force: ['light', 'medium', 'strong'].includes(source.force) ? source.force : 'medium',
+    };
+  }
+
   function addNode(state, type, overrides = {}, interruptLayers = false) {
     if (!Object.hasOwn(nodeNames, type)) throw new Error('未知的节点类型');
 
@@ -1570,7 +1657,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       resolution: resolutions.includes(overrides.resolution) ? overrides.resolution : '1K',
       customWidth: overrides.customWidth ?? 1024,
       customHeight: overrides.customHeight ?? 1024,
-      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) || type === 'relight' ? 'ready' : 'waiting'),
+      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) || type === 'relight' || type === 'restyle' ? 'ready' : 'waiting'),
       error: string(overrides.error),
       job: type === 'relight' ? null : normalizeJob(overrides.job),
       example: overrides.example === true,
@@ -1609,6 +1696,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       // The card shows a live render, never an image of its own; its source is whatever feeds it.
       Object.assign(node, { dataUrl: '', width: 0, height: 0, sourceId: identifier(overrides.sourceId), relight: normalizeRelight(overrides.relight) });
     }
+    if (type === 'restyle') Object.assign(node, { dataUrl: '', width: 0, height: 0, job: null, restyle: normalizeRestyle(overrides.restyle) });
     state.nodes.push(node);
     return node;
   }
@@ -1628,7 +1716,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   }
 
   function rolesFrom(source, restoring = false) {
-    if (source.type === 'relight') return relightOutgoing;
+    if (source.type === 'relight' || source.type === 'restyle') return relightOutgoing;
     if (source.type === 'result') return canReference(source) || restoring ? outgoingRoles.reference : undefined;
     return outgoingRoles[source.type];
   }
@@ -1652,6 +1740,14 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (target.type === 'relight' && (canReference(source) || (restoring && source.type === 'result'))) {
       purpose = relightSourceRole;
     }
+    if (target.type === 'restyle' && (canReference(source) || (restoring && source.type === 'result'))) {
+      // 两个输入口：优先用指定的那个，否则目标图在前、风格图在后。
+      const used = state.edges.filter((edge) => edge.target === targetId).map((edge) => edge.role);
+      const wanted = role === restyleTargetRole || role === restyleStyleRole ? role : used.includes(restyleTargetRole) ? restyleStyleRole : restyleTargetRole;
+      if (used.includes(wanted)) throw new Error('画风迁移只接受一张目标图和一张风格图');
+      assertAcyclic(state, sourceId, targetId);
+      return { purpose: wanted };
+    }
     if (purpose === roles[0]) {
       purpose = role ?? purpose;
       if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
@@ -1664,6 +1760,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     } else if (!purpose) {
       if (target.type === 'relight') throw new Error('打光只接受一张参考图或已完成的结果作为图片来源');
       if (source.type === 'relight') throw new Error('打光只能输出到结果节点');
+      if (target.type === 'restyle') throw new Error('画风迁移只接受参考图或已完成的结果');
+      if (source.type === 'restyle') throw new Error('画风迁移只能输出到结果节点');
       throw new Error('参考图或已完成结果可以连到生图、文本、图像识别、Agent、图层组或打光，图像识别可以连到文本节点或 Agent，文本可以连到生图或 Agent，Agent 可以连到文本、生图或 Agent，生图节点可以连到结果节点');
     }
 
@@ -1997,7 +2095,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     }
     for (const edge of Array.isArray(source.edges) ? source.edges : []) {
       if (!edge) continue;
-      const role = roles.includes(edge.role) || edge.role===repaintRole ? edge.role : undefined;
+      const role = roles.includes(edge.role) || [repaintRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
       try {
         connectNodes(state, identifier(edge.source), identifier(edge.target), role, identifier(edge.id), true);
       } catch {
@@ -2222,6 +2320,62 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     return result;
   }
 
+  // 画风迁移卡片的两个输入（未连接为 null）。
+  function restyleSources(state, restyleId) {
+    const pick = (role) => {
+      const edge = state.edges.find((item) => item.target === restyleId && item.role === role);
+      return (edge && nodeById(state, edge.source)) || null;
+    };
+    return { target: pick(restyleTargetRole), style: pick(restyleStyleRole) };
+  }
+
+  // 在目标图右侧新建卡片并接上目标图，风格图可选。
+  function addRestyle(state, targetId, styleId = '') {
+    const target = nodeById(state, targetId);
+    if (!target || !canReference(target) || !hasImage(target)) throw new Error('请选择要迁移的目标图片。');
+    const node = addNode(state, 'restyle', downstreamPosition(state, target));
+    try {
+      connect(state, target.id, node.id, restyleTargetRole);
+      if (styleId) connect(state, styleId, node.id, restyleStyleRole);
+    } catch (error) {
+      removeNode(state, node.id);
+      throw error;
+    }
+    return node;
+  }
+
+  // 交换两张输入图；关键点与不可测标记跟着图走。
+  function swapRestyleSources(state, restyleId) {
+    const node = nodeById(state, restyleId);
+    if (node?.type !== 'restyle') return false;
+    const edges = state.edges.filter((edge) => edge.target === restyleId);
+    if (!edges.length) return false;
+    for (const edge of edges) edge.role = edge.role === restyleTargetRole ? restyleStyleRole : restyleTargetRole;
+    const params = normalizeRestyle(node.restyle);
+    node.restyle = {
+      ...params,
+      points: { target: params.points.style, style: params.points.target },
+      bodyUnmeasured: { target: params.bodyUnmeasured.style, style: params.bodyUnmeasured.target },
+      turned: { target: params.turned.style, style: params.turned.target },
+      manual: { target: params.manual.style, style: params.manual.target },
+      confidence: { target: params.confidence.style, style: params.confidence.target },
+    };
+    return true;
+  }
+
+  // 卡片下游结果：比例变形直接带图（0 次调用）；画风重绘带冻结的生图任务。
+  function makeRestyleResult(state, restyleId, image, job = null) {
+    const card = nodeById(state, restyleId);
+    if (card?.type !== 'restyle') throw new Error('请选择画风迁移卡片');
+    if (!job && !hasImage(image)) throw new Error('没有可输出的图片');
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, card), name: `${card.name}${job ? '结果' : '比例'}`,
+      dataUrl: job ? '' : image.dataUrl, width: job ? job.output.width : image.width, height: job ? job.output.height : image.height, job,
+    });
+    connect(state, card.id, result.id);
+    return result;
+  }
+
   function addLayerGroup(state, sourceId, plan) {
     const source = nodeById(state, sourceId);
     if (!source || !canReference(source) || !hasImage(source)) throw new Error('请选择要拆分的图片。');
@@ -2437,7 +2591,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
     dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, normalizeRelight, addRelight, relightOf, relightSource,
-    updateRelight, relightCheckpointKey, makeRelightResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
+    updateRelight, relightCheckpointKey, makeRelightResult, normalizeRestyle, addRestyle, restyleSources, swapRestyleSources, makeRestyleResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
     setPartLabel, addPart, renamePart, mergeParts, removePart,
@@ -3211,6 +3365,1658 @@ globalThis.CanvasRelightRender = Object.freeze({
 });
 })();
 
+/* 画风迁移 · 比例变形（design-style-transfer.md §3、§4）。纯函数，无 DOM，可在 Node 单测。
+ * 关键点一律是相对图片宽高的归一化坐标 [x, y]。 */
+var RestyleWarp = (() => {
+  'use strict';
+
+  // 「6 头身动漫立绘」模板：x 相对身高（以人物中线为 0），y 相对身高（头顶 0、脚底 1）。左右按画面方向。
+  const template = Object.freeze({
+    headTop: [0, 0], chin: [0, 0.167],
+    faceL: [-0.055, 0.105], faceR: [0.055, 0.105],
+    eyeLOut: [-0.045, 0.105], eyeLIn: [-0.014, 0.105], eyeLTop: [-0.03, 0.092], eyeLBottom: [-0.03, 0.118],
+    eyeROut: [0.045, 0.105], eyeRIn: [0.014, 0.105], eyeRTop: [0.03, 0.092], eyeRBottom: [0.03, 0.118],
+    mouth: [0, 0.14],
+    neck: [0, 0.19], shoulderL: [-0.1, 0.225], shoulderR: [0.1, 0.225],
+    hipL: [-0.065, 0.48], hipR: [0.065, 0.48],
+    kneeL: [-0.055, 0.72], kneeR: [0.055, 0.72],
+    footL: [-0.05, 1], footR: [0.05, 1],
+  });
+  const pointNames = Object.freeze(Object.keys(template));
+  const bodyPoints = Object.freeze(['shoulderL', 'shoulderR', 'hipL', 'hipR', 'kneeL', 'kneeR', 'footL', 'footR']);
+  const metricKeys = Object.freeze(['heads', 'legRatio', 'shoulder', 'faceWidth', 'eyeWidth', 'eyeHeight', 'eyeGap', 'eyePos', 'mouthPos']);
+  const bodyMetrics = Object.freeze(['heads', 'legRatio', 'shoulder']);
+  const limits = Object.freeze({
+    heads: [2, 9], legRatio: [0.45, 0.75], shoulder: [0.7, 2.6], faceWidth: [0.4, 1.2],
+    eyeWidth: [0.12, 0.45], eyeHeight: [0.04, 0.35], eyeGap: [0.1, 0.55], eyePos: [0.4, 0.8], mouthPos: [0.6, 0.95],
+  });
+  const presets = Object.freeze({ q3: 3, moe5: 5, std65: 6.5, real75: 7.5 });
+
+  const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+  const isPoint = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+
+  // 人物外接框：透明底按 alpha，否则按与四角中位色的差异。认不出来时返回整张图。
+  function silhouette(image) {
+    const { data, width, height } = image;
+    const corners = [[0, 0], [width - 1, 0], [0, height - 1], [width - 1, height - 1]]
+      .map(([x, y]) => { const i = (y * width + x) * 4; return [data[i], data[i + 1], data[i + 2], data[i + 3]]; });
+    const median = [0, 1, 2, 3].map((c) => corners.map((p) => p[c]).sort((a, b) => a - b)[1]);
+    const clear = median[3] < 32;
+    const rows = new Int32Array(height);
+    const columns = new Int32Array(width);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const solid = clear ? data[i + 3] > 32
+          : data[i + 3] > 32 && Math.abs(data[i] - median[0]) + Math.abs(data[i + 1] - median[1]) + Math.abs(data[i + 2] - median[2]) > 36;
+        if (solid) { rows[y]++; columns[x]++; }
+      }
+    }
+    const first = (list, floor) => list.findIndex((count) => count > floor);
+    const last = (list, floor) => { for (let i = list.length - 1; i >= 0; i--) if (list[i] > floor) return i; return -1; };
+    const top = first(rows, width * 0.004);
+    const bottom = last(rows, width * 0.004);
+    const left = first(columns, height * 0.004);
+    const right = last(columns, height * 0.004);
+    if (top < 0 || left < 0 || bottom - top < height * 0.2) return { x: 0, y: 0, width: 1, height: 1 };
+    return { x: left / width, y: top / height, width: (right - left + 1) / width, height: (bottom - top + 1) / height };
+  }
+
+  // 按模板在人物框里铺一组初始关键点。aspect = 图片宽 / 高。
+  function autoPoints(box, aspect) {
+    const full = box.width >= 0.999 && box.height >= 0.999;
+    const tall = full ? 0.9 : box.height;
+    const top = full ? 0.05 : box.y;
+    const middle = box.x + box.width / 2;
+    return Object.fromEntries(pointNames.map((name) => {
+      const [x, y] = template[name];
+      return [name, [clamp(middle + x * tall / aspect, 0, 1), clamp(top + y * tall, 0, 1)]];
+    }));
+  }
+
+  // 归一化坐标 → 以图片高为 1 的等比坐标。
+  function metricSpace(points, aspect) {
+    const out = {};
+    for (const name of pointNames) if (isPoint(points?.[name])) out[name] = [points[name][0] * aspect, points[name][1]];
+    return out;
+  }
+
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+  // §3.2 比例数值。缺点或身体不可测时对应项为 null。
+  function measure(points, aspect, options = {}) {
+    const p = metricSpace(points, aspect);
+    const out = Object.fromEntries(metricKeys.map((key) => [key, null]));
+    const has = (...names) => names.every((name) => p[name]);
+    if (!has('headTop', 'chin')) return out;
+    const head = p.chin[1] - p.headTop[1];
+    if (!(head > 0.005)) return out;
+    const face = has('faceL', 'faceR') ? dist(p.faceL, p.faceR) : 0;
+    if (face) out.faceWidth = face / head;
+    if (has('eyeLOut', 'eyeLIn', 'eyeROut', 'eyeRIn', 'eyeLTop', 'eyeLBottom', 'eyeRTop', 'eyeRBottom')) {
+      if (face) {
+        out.eyeWidth = (dist(p.eyeLOut, p.eyeLIn) + dist(p.eyeROut, p.eyeRIn)) / 2 / face;
+        out.eyeGap = dist(p.eyeLIn, p.eyeRIn) / face;
+      }
+      out.eyeHeight = (dist(p.eyeLTop, p.eyeLBottom) + dist(p.eyeRTop, p.eyeRBottom)) / 2 / head;
+      // 近侧眼宽 / 头高：斜脸时横向量被透视压缩，只有近侧眼还基本可信。
+      out.eyeSpan = Math.max(dist(p.eyeLOut, p.eyeLIn), dist(p.eyeROut, p.eyeRIn)) / head;
+      const centre = (p.eyeLTop[1] + p.eyeLBottom[1] + p.eyeRTop[1] + p.eyeRBottom[1]) / 4;
+      out.eyePos = (centre - p.headTop[1]) / head;
+    }
+    if (has('mouth')) out.mouthPos = (p.mouth[1] - p.headTop[1]) / head;
+    if (!options.bodyUnmeasured && has('neck', 'shoulderL', 'shoulderR', 'hipL', 'hipR', 'footL', 'footR')) {
+      const hip = mid(p.hipL, p.hipR);
+      const feet = mid(p.footL, p.footR);
+      const total = feet[1] - p.headTop[1];
+      const torso = hip[1] - p.neck[1];
+      const legs = feet[1] - hip[1];
+      if (total > head && torso > 0 && legs > 0) {
+        out.heads = total / head;
+        out.legRatio = legs / (torso + legs);
+        out.shoulder = dist(p.shoulderL, p.shoulderR) / head;
+      }
+    }
+    return out;
+  }
+
+  // 结果值 = 目标值向风格值插值 strength；预设只决定风格侧头身比；单项覆盖优先。
+  // styleTurned：风格图是斜脸，不用它的脸宽、眼距，眼睛大小改用近侧眼宽换算。
+  // 眼睛只做等比缩放（眼高跟随眼宽），眼型交给模型去画。
+  function blend(target, style, strength, options = {}) {
+    const t = clamp(Number.isFinite(strength) ? strength : 0, 0, 1);
+    const wanted = { ...style };
+    if (presets[options.preset]) wanted.heads = presets[options.preset];
+    if (options.styleTurned) {
+      wanted.faceWidth = null;
+      wanted.eyeGap = null;
+      wanted.eyeWidth = style?.eyeSpan && target?.faceWidth ? style.eyeSpan / target.faceWidth : null;
+    }
+    delete wanted.eyeHeight;
+    const out = Object.fromEntries(metricKeys.map((key) => {
+      const own = target?.[key] ?? null;
+      const forced = options.overrides?.[key];
+      if (Number.isFinite(forced)) return [key, clamp(forced, ...limits[key])];
+      if (own === null) return [key, null];
+      const goal = wanted[key] ?? null;
+      return [key, goal === null ? own : own + (clamp(goal, ...limits[key]) - own) * t];
+    }));
+    if (!Number.isFinite(options.overrides?.eyeHeight) && target?.eyeHeight && target.eyeWidth && target.faceWidth && out.eyeWidth && out.faceWidth) {
+      out.eyeHeight = clamp(target.eyeHeight * (out.eyeWidth * out.faceWidth) / (target.eyeWidth * target.faceWidth), ...limits.eyeHeight);
+    }
+    return out;
+  }
+
+  // §3.3 目标关键点：总高度与脚底不动，按新比例从上到下重排。返回归一化坐标。
+  function targetPoints(points, metrics, aspect) {
+    const p = metricSpace(points, aspect);
+    const out = {};
+    for (const name of Object.keys(p)) out[name] = p[name].slice();
+    const own = measure(points, aspect);
+    if (!p.headTop || !p.chin) return normalized(out, aspect);
+    const oldHead = p.chin[1] - p.headTop[1];
+    const feet = p.footL && p.footR ? mid(p.footL, p.footR) : null;
+    const body = own.heads !== null && feet;
+    const total = body ? feet[1] - p.headTop[1] : 0;
+    const head = body && metrics.heads ? total / metrics.heads : oldHead;
+    const scale = head / oldHead;
+    const axis = p.faceL && p.faceR ? (p.faceL[0] + p.faceR[0]) / 2 : p.chin[0];
+    const top = p.headTop[1];
+    // 头部整体等比缩放（以头顶中点为锚），五官再按各自比例摆放。
+    const headMap = (point) => [axis + (point[0] - axis) * scale, top + (point[1] - top) * scale];
+    for (const name of ['chin', 'faceL', 'faceR', 'mouth', 'headTop']) if (p[name]) out[name] = headMap(p[name]);
+    const face = p.faceL && p.faceR ? (metrics.faceWidth ?? own.faceWidth) * head : 0;
+    if (face) {
+      for (const [name, sign] of [['faceL', -1], ['faceR', 1]]) out[name] = [axis + sign * face / 2, out[name][1]];
+    }
+    if (p.mouth && metrics.mouthPos) out.mouth[1] = top + metrics.mouthPos * head;
+    if (face && own.eyeWidth !== null) {
+      const width = (metrics.eyeWidth ?? own.eyeWidth) * face;
+      const gap = (metrics.eyeGap ?? own.eyeGap) * face;
+      const height = (metrics.eyeHeight ?? own.eyeHeight) * head;
+      const centre = top + (metrics.eyePos ?? own.eyePos) * head;
+      for (const [side, sign] of [['L', -1], ['R', 1]]) {
+        const names = ['Out', 'In', 'Top', 'Bottom'].map((part) => 'eye' + side + part);
+        const [outer, inner, upper, lower] = names.map((name) => p[name]);
+        const oldCentre = [(outer[0] + inner[0]) / 2, (upper[1] + lower[1]) / 2];
+        const oldWidth = Math.abs(outer[0] - inner[0]) || 1;
+        const oldHeight = Math.abs(lower[1] - upper[1]) || 1;
+        const cx = axis + sign * (gap + width) / 2;
+        for (const name of names) {
+          out[name] = [cx + (p[name][0] - oldCentre[0]) / oldWidth * width, centre + (p[name][1] - oldCentre[1]) / oldHeight * height];
+        }
+      }
+    }
+    if (body) {
+      const neckGap = (p.neck[1] - p.chin[1]) / oldHead;
+      const neckY = out.chin[1] + neckGap * head;
+      const trunk = feet[1] - neckY;
+      const legRatio = metrics.legRatio ?? own.legRatio;
+      const hip = mid(p.hipL, p.hipR);
+      const hipY = feet[1] - trunk * legRatio;
+      const torsoScale = (hipY - neckY) / (hip[1] - p.neck[1]);
+      const legScale = (feet[1] - hipY) / (feet[1] - hip[1]);
+      const neckX = axis + (p.neck[0] - axis) * scale;
+      out.neck = [neckX, neckY];
+      const shoulderScale = (metrics.shoulder ?? own.shoulder) * head / dist(p.shoulderL, p.shoulderR);
+      for (const name of ['shoulderL', 'shoulderR']) {
+        out[name] = [neckX + (p[name][0] - p.neck[0]) * shoulderScale, neckY + (p[name][1] - p.neck[1]) * torsoScale];
+      }
+      const widthScale = Math.sqrt(Math.max(0.01, shoulderScale));
+      for (const name of ['hipL', 'hipR']) {
+        out[name] = [hip[0] + (p[name][0] - hip[0]) * widthScale, hipY + (p[name][1] - hip[1]) * torsoScale];
+      }
+      for (const name of ['kneeL', 'kneeR']) {
+        if (p[name]) out[name] = [hip[0] + (p[name][0] - hip[0]) * widthScale, hipY + (p[name][1] - hip[1]) * legScale];
+      }
+      out.footL = p.footL.slice();
+      out.footR = p.footR.slice();
+    }
+    return normalized(out, aspect);
+  }
+
+  function normalized(points, aspect) {
+    return Object.fromEntries(Object.entries(points).map(([name, p]) => [name, [p[0] / aspect, p[1]]]));
+  }
+
+  // 变形所需的控制点对（像素坐标）：关键点 + 跟随头部缩放的虚拟发顶点 + 固定的画布边框锚点。
+  function controls(source, target, size, box) {
+    const { width, height } = size;
+    const pixel = (p) => [p[0] * width, p[1] * height];
+    const from = [];
+    const to = [];
+    const add = (a, b) => { from.push(a); to.push(b); };
+    for (const name of pointNames) if (isPoint(source[name]) && isPoint(target[name])) add(pixel(source[name]), pixel(target[name]));
+    let pad = 0;
+    if (isPoint(source.headTop) && isPoint(source.chin)) {
+      const top = pixel(source.headTop);
+      const newTop = pixel(target.headTop);
+      const chin = pixel(source.chin);
+      const head = chin[1] - top[1];
+      const scale = (pixel(target.chin)[1] - newTop[1]) / (head || 1);
+      const place = (dx, dy) => add([top[0] + dx * head, top[1] + dy * head], [newTop[0] + dx * head * scale, newTop[1] + dy * head * scale]);
+      const above = box ? clamp((top[1] - box.y * height) / head, 0, 0.8) : 0.25;
+      for (const dx of [-0.75, 0, 0.75]) if (dx || above > 0.05) place(dx, -above);
+      for (const dx of [-0.75, 0.75]) place(dx, 0.5);
+      const reach = newTop[1] - above * head * scale;
+      if (reach < 0) pad = Math.min(Math.ceil(-reach), Math.round(height * 0.15));
+    }
+    for (const x of [0, width / 2, width]) {
+      for (const y of [-pad, height / 2, height]) {
+        if (x === width / 2 && y === height / 2) continue;
+        add([x, y === -pad ? 0 : y], [x, y]);
+      }
+    }
+    return { from, to, pad };
+  }
+
+  // MLS 相似变形（Schaefer 2006）在一点的取值：把 p 空间的 (x, y) 映到 q 空间。
+  function mls(p, q, x, y, out) {
+    let sw = 0, px = 0, py = 0, qx = 0, qy = 0;
+    const weights = mls.weights;
+    for (let i = 0; i < p.length; i++) {
+      const dx = p[i][0] - x;
+      const dy = p[i][1] - y;
+      const d = dx * dx + dy * dy;
+      if (d < 1e-6) { out[0] = q[i][0]; out[1] = q[i][1]; return out; }
+      const w = 1 / d;
+      weights[i] = w;
+      sw += w; px += w * p[i][0]; py += w * p[i][1]; qx += w * q[i][0]; qy += w * q[i][1];
+    }
+    px /= sw; py /= sw; qx /= sw; qy /= sw;
+    let mu = 0, a = 0, b = 0;
+    for (let i = 0; i < p.length; i++) {
+      const w = weights[i];
+      const ax = p[i][0] - px, ay = p[i][1] - py;
+      const bx = q[i][0] - qx, by = q[i][1] - qy;
+      mu += w * (ax * ax + ay * ay);
+      a += w * (ax * bx + ay * by);
+      b += w * (ax * by - ay * bx);
+    }
+    if (mu < 1e-9) { out[0] = x - px + qx; out[1] = y - py + qy; return out; }
+    const vx = x - px, vy = y - py;
+    out[0] = qx + (a * vx - b * vy) / mu;
+    out[1] = qy + (b * vx + a * vy) / mu;
+    return out;
+  }
+  mls.weights = new Float64Array(256);
+
+  // 反向映射网格：输出画布上每个网格节点该从源图哪个像素取色。
+  function buildGrid(control, size, step) {
+    const { from, to, pad } = control;
+    const width = size.width;
+    const height = size.height + pad;
+    const cell = step || Math.max(4, Math.ceil(Math.max(width, height) / 128));
+    const columns = Math.ceil(width / cell) + 1;
+    const rows = Math.ceil(height / cell) + 1;
+    const map = new Float32Array(columns * rows * 2);
+    const out = [0, 0];
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        mls(to, from, column * cell, row * cell - pad, out);
+        const i = (row * columns + column) * 2;
+        map[i] = out[0];
+        map[i + 1] = out[1];
+      }
+    }
+    return { map, columns, rows, cell, width, height, pad };
+  }
+
+  // 折叠检查：反向映射的局部面积比（雅可比行列式）。翻转或过度压缩都算折叠。
+  function foldCheck(grid) {
+    const { map, columns, rows, cell } = grid;
+    let min = Infinity, max = -Infinity;
+    for (let row = 0; row < rows - 1; row++) {
+      for (let column = 0; column < columns - 1; column++) {
+        const i = (row * columns + column) * 2;
+        const ax = map[i + 2] - map[i], ay = map[i + 3] - map[i + 1];
+        const bx = map[i + columns * 2] - map[i], by = map[i + columns * 2 + 1] - map[i + 1];
+        const area = (ax * by - ay * bx) / (cell * cell);
+        if (area < min) min = area;
+        if (area > max) max = area;
+      }
+    }
+    // 反向面积比 max 对应正向最强压缩 1/max。
+    return { folded: !(min > 0.05) || max > 1 / 0.35, minArea: min, maxArea: max };
+  }
+
+  // 按网格重采样（预乘 alpha 的双线性）。画布外：透明底保持透明，不透明底延伸边缘色。
+  function render(image, grid) {
+    const { data, width: sw, height: sh } = image;
+    const { map, columns, cell, width, height } = grid;
+    const out = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      const gy = y / cell;
+      const row = Math.floor(gy);
+      const fy = gy - row;
+      for (let x = 0; x < width; x++) {
+        const gx = x / cell;
+        const column = Math.floor(gx);
+        const fx = gx - column;
+        const i = (row * columns + column) * 2;
+        const j = i + columns * 2;
+        let sx = (map[i] * (1 - fx) + map[i + 2] * fx) * (1 - fy) + (map[j] * (1 - fx) + map[j + 2] * fx) * fy;
+        let sy = (map[i + 1] * (1 - fx) + map[i + 3] * fx) * (1 - fy) + (map[j + 1] * (1 - fx) + map[j + 3] * fx) * fy;
+        sx = sx < 0 ? 0 : sx > sw - 1 ? sw - 1 : sx;
+        sy = sy < 0 ? 0 : sy > sh - 1 ? sh - 1 : sy;
+        const x0 = sx | 0, y0 = sy | 0;
+        const x1 = x0 + 1 < sw ? x0 + 1 : x0;
+        const y1 = y0 + 1 < sh ? y0 + 1 : y0;
+        const tx = sx - x0, ty = sy - y0;
+        const a = (y0 * sw + x0) * 4, b = (y0 * sw + x1) * 4, c = (y1 * sw + x0) * 4, d = (y1 * sw + x1) * 4;
+        const wa = (1 - tx) * (1 - ty) * data[a + 3], wb = tx * (1 - ty) * data[b + 3];
+        const wc = (1 - tx) * ty * data[c + 3], wd = tx * ty * data[d + 3];
+        const alpha = wa + wb + wc + wd;
+        const o = (y * width + x) * 4;
+        if (alpha > 0) {
+          out[o] = (data[a] * wa + data[b] * wb + data[c] * wc + data[d] * wd) / alpha;
+          out[o + 1] = (data[a + 1] * wa + data[b + 1] * wb + data[c + 1] * wc + data[d + 1] * wd) / alpha;
+          out[o + 2] = (data[a + 2] * wa + data[b + 2] * wb + data[c + 2] * wc + data[d + 2] * wd) / alpha;
+          out[o + 3] = alpha;
+        }
+      }
+    }
+    return { data: out, width, height };
+  }
+
+  // 一步算出变形网格；折叠时二分降低强度。返回实际使用的强度与目标点。
+  function plan({ points, size, box, targetMetrics, styleMetrics, strength, preset, overrides, styleTurned }) {
+    const aspect = size.width / size.height;
+    const own = measure(points, aspect);
+    const attempt = (factor) => {
+      const forced = Object.fromEntries(Object.entries(overrides || {})
+        .filter(([key, value]) => Number.isFinite(value) && metricKeys.includes(key))
+        .map(([key, value]) => [key, own[key] === null ? value : own[key] + (value - own[key]) * factor]));
+      const metrics = blend(targetMetrics || own, styleMetrics || {}, strength * factor, { preset, overrides: forced, styleTurned });
+      const goal = targetPoints(points, metrics, aspect);
+      const grid = buildGrid(controls(points, goal, size, box), size);
+      return { metrics, points: goal, grid, factor, fold: foldCheck(grid) };
+    };
+    let best = attempt(1);
+    if (!best.fold.folded) return best;
+    let low = 0, high = 1;
+    best = attempt(0);
+    for (let i = 0; i < 6; i++) {
+      const middle = (low + high) / 2;
+      const candidate = attempt(middle);
+      if (candidate.fold.folded) high = middle;
+      else { low = middle; best = candidate; }
+    }
+    return best;
+  }
+
+  // §5.3 画风重绘提示词。references 顺序固定：比例图、角色原图、风格图、（可选）风格脸部。
+  const detailLines = {
+    strict: '服装纹样、纽扣与绑带的数量和走向、每个饰品的形状都要和角色原图一致。',
+    balanced: '主要结构和每件饰品都要保留，极细小的纹样可以按新画风适度概括。',
+    loose: '允许按新画风简化细节，但不能删掉或新增服装部件与饰品。',
+  };
+
+  // 画法描述里混进的表情、姿势短句会被模型照做，发送前去掉。
+  const contentWords = /半阖|半闭|眯|闭眼|张嘴|张口|微笑|笑容|表情|神态|姿势|姿态|侧身|歪头|回眸|构图/;
+  const cleanNotes = (notes) => String(notes || '').split(/(?<=[，；。,;])/).filter((part) => !contentWords.test(part)).join('').trim();
+
+  // 识别结果里的分级（N/5），以及「本图没有」一行。分级从文字里拿掉，改成明确的程度描述，避免模型把定性词往重了画。
+  const gradeKeys = { 线宽: 'lineWidth', 线色深度: 'lineDark', 反差: 'shadeContrast', 边缘硬度: 'shadeHard', 强度: 'highlight', 饱和度: 'saturation', 对比: 'contrast' };
+  function parseGrades(notes) {
+    const grades = {};
+    let absent = '';
+    const kept = [];
+    for (const line of String(notes || '').split(/\n+/)) {
+      const none = line.match(/^\s*本图没有[:：]\s*(.+)$/);
+      if (none) { absent = none[1].trim().replace(/[。.]$/, ''); continue; }
+      let text = line;
+      for (const [label, key] of Object.entries(gradeKeys)) {
+        const m = text.match(new RegExp(label + '\\s*([1-5])\\s*/\\s*5'));
+        if (m && !(key in grades)) grades[key] = Number(m[1]);
+      }
+      text = text.replace(/[。，,；;]?\s*(线宽|线色深度|反差|边缘硬度|强度|饱和度|对比|层数)\s*[0-9]+(\s*\/\s*5)?/g, '').replace(/^\s*[，,；;]+/, '');
+      if (text.trim()) kept.push(text.trim().replace(/([^。.])$/, '$1。'));
+    }
+    return { grades, absent, text: kept.join('') };
+  }
+
+  const gradeLines = {
+    lineWidth: ['线条极细，外轮廓也只是细线，不要加粗描边', '线条细，外轮廓只比内部线稍粗，不要加粗描边', '线条中等粗细', '外轮廓线较粗', '外轮廓线很粗'],
+    lineDark: ['线色很浅，接近所在颜色', '线色浅淡，不用纯黑', '线色是深色但不是纯黑', '线色较深', '线色接近纯黑'],
+    shadeContrast: ['阴影极浅，几乎只是轻微变暗', '阴影浅淡，与底色明暗差小', '阴影深浅适中', '阴影较深', '阴影很深、明暗反差大'],
+    shadeHard: ['阴影边缘完全柔和、渐变过渡', '阴影边缘柔和、有过渡', '阴影边缘软硬适中', '阴影边缘清晰', '阴影边缘锐利'],
+    highlight: ['几乎没有高光', '高光少而弱', '高光适中', '高光较明显', '高光强烈'],
+    saturation: ['整体低饱和', '整体饱和度偏低、偏粉彩', '饱和度适中', '饱和度较高', '饱和度很高'],
+    contrast: ['整体对比很柔和', '整体对比柔和', '整体对比适中', '整体对比较强', '整体对比强烈'],
+  };
+  const forceLines = {
+    light: '画法只轻度靠拢参考：保留 @角色原图 的大部分质感，只调整线条、阴影和高光的画法方向。',
+    medium: '画法向参考靠拢：线条粗细与颜色深浅、阴影反差与边缘软硬、高光强弱、饱和度都按参考的程度来，不要比参考更重，也不要只做调色。',
+    strong: '画法尽量贴近参考：线稿、上色、阴影、高光、眼睛与头发都按参考的方式重画，但线条与阴影的轻重仍以参考为准，不要更重。',
+  };
+
+  // 先画后变形：模型只换画法，构图与比例保持角色原图，出图后在本地按关键点变形。
+  // references 顺序固定：角色原图、（可选）画风脸部、画风局部、画风图。
+  function buildPrompt({ notes, detail, styleNames = ['画风图'], transparent, force = 'medium' }) {
+    const parsed = parseGrades(notes);
+    const clean = cleanNotes(parsed.text);
+    const levels = Object.entries(gradeLines).filter(([key]) => parsed.grades[key]).map(([key, list]) => list[parsed.grades[key] - 1]);
+    const sources = styleNames.map((name) => '@' + name).join(' 与 ');
+    const avoid = [...new Set([...parsed.absent.split(/[、，,；;]/),
+      (parsed.grades.lineWidth || 3) <= 2 || (parsed.grades.lineDark || 3) <= 2 ? '纯黑粗描边' : '',
+      (parsed.grades.shadeContrast || 3) <= 2 || (parsed.grades.shadeHard || 3) <= 2 ? '高反差硬边阴影' : ''].map((item) => item.trim()).filter(Boolean))].join('、');
+    return [
+      '任务：把 @角色原图 换一种画法重画。输出完整全身立绘，只有一个角色。',
+      '构图：画布比例、取景、人物在画面中的位置和大小、头身比、五官位置和大小都与 @角色原图 完全一致，逐处对齐，方便叠图比对；不要放大、缩小或移动人物。',
+      '姿势与表情：身体朝向、站姿、手脚位置、视线、眼睛睁开程度和嘴型全部与 @角色原图 一致。',
+      '角色内容：发型、发色、瞳色、服装、每件配饰和配色以 @角色原图 为准逐件保留，不增不减。' + (detailLines[detail] || detailLines.balanced),
+      '画法：把线稿、上色、阴影、高光、眼睛与头发的画法改成 ' + sources + ' 的风格。' + (forceLines[force] || forceLines.medium) +
+        (levels.length ? '程度：' + levels.join('；') + '。' : '') + (clean ? '画法要点：' + clean : ''),
+      '禁止：画风参考只提供画法，不要借用其中的发型、服装、耳朵、尾巴、光环、道具、姿势、表情、背景、构图和文字水印。' +
+        (avoid ? '不要出现：' + avoid + '。' : ''),
+      '呈现：日常、得体的立绘，服装按原图完整穿着，不突出身体部位。',
+      '背景：' + (transparent ? '透明背景。' : '纯白背景。'),
+    ].join('\n');
+  }
+
+  // 模型出图后人物可能整体平移或缩放：按两张图的人物框把关键点映射过去。
+  function remapPoints(points, from, to) {
+    if (!from || !to || !(from.width > 0) || !(from.height > 0)) return points;
+    return Object.fromEntries(Object.entries(points).filter(([, p]) => isPoint(p)).map(([name, [x, y]]) =>
+      [name, [clamp(to.x + (x - from.x) / from.width * to.width, 0, 1), clamp(to.y + (y - from.y) / from.height * to.height, 0, 1)]]));
+  }
+
+  // 风格图脸部裁切框（像素），取不到头部点时返回 null。
+  function faceBox(points, size) {
+    if (!isPoint(points?.headTop) || !isPoint(points?.chin)) return null;
+    const head = (points.chin[1] - points.headTop[1]) * size.height;
+    if (!(head > 8)) return null;
+    const cx = (points.faceL && points.faceR ? (points.faceL[0] + points.faceR[0]) / 2 : points.chin[0]) * size.width;
+    const side = head * 1.4;
+    const x = Math.round(clamp(cx - side / 2, 0, size.width - 1));
+    const y = Math.round(clamp(points.headTop[1] * size.height - head * 0.2, 0, size.height - 1));
+    return { x, y, width: Math.round(Math.min(side, size.width - x)), height: Math.round(Math.min(side, size.height - y)) };
+  }
+
+  // 下巴以下的一块上色样本，用来传达阴影与质感，又不带整体构图。
+  function patchBox(points, size) {
+    const face = faceBox(points, size);
+    if (!face) return null;
+    const y = Math.round(points.chin[1] * size.height);
+    const height = Math.min(face.height, size.height - y);
+    return height >= 16 ? { x: face.x, y, width: face.width, height } : null;
+  }
+
+  return Object.freeze({
+    buildPrompt, parseGrades, cleanNotes, remapPoints, faceBox, patchBox,
+    pointNames, bodyPoints, metricKeys, bodyMetrics, limits, presets,
+    silhouette, autoPoints, measure, blend, targetPoints, controls, buildGrid, foldCheck, render, plan,
+  });
+})();
+
+// 画风迁移关键点识别：本地图像分析（肤色、眼睛色块、轮廓）+ 本机 Vision 关节 + 可选 AI 关键点，融合成带置信度的初始点。
+// 坐标一律为 [0,1] 归一化、原点左上角，左右按画面左右。纯函数，可在 node 测试。
+const RestyleDetect = (() => {
+  const LIMIT = 640;
+  const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+  const isPoint = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1]];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+  const mul = (a, k) => [a[0] * k, a[1] * k];
+  const len = (a) => Math.hypot(a[0], a[1]);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+
+  // 缩到长边 640 以内（盒式平均），透明像素按背景处理。
+  function shrink(image) {
+    const { width, height, data } = image;
+    const k = Math.max(1, Math.max(width, height) / LIMIT);
+    const w = Math.max(1, Math.round(width / k)), h = Math.max(1, Math.round(height / k));
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.floor(y * height / h), y1 = Math.max(y0 + 1, Math.floor((y + 1) * height / h));
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.floor(x * width / w), x1 = Math.max(x0 + 1, Math.floor((x + 1) * width / w));
+        let r = 0, g = 0, b = 0, a = 0, n = 0;
+        for (let yy = y0; yy < y1; yy += 1) for (let xx = x0; xx < x1; xx += 1) {
+          const i = (yy * width + xx) * 4;
+          r += data[i]; g += data[i + 1]; b += data[i + 2]; a += data[i + 3]; n++;
+        }
+        const o = (y * w + x) * 4;
+        out[o] = r / n; out[o + 1] = g / n; out[o + 2] = b / n; out[o + 3] = a / n;
+      }
+    }
+    return { width: w, height: h, data: out };
+  }
+
+  // 每个像素的分类：0 背景，1 前景其他，2 皮肤，3 特征（深色或高饱和的非皮肤）。
+  function classify(img) {
+    const { width: w, height: h, data } = img;
+    const corners = [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]].map(([x, y]) => (y * w + x) * 4);
+    const median = [0, 1, 2, 3].map((c) => corners.map((i) => data[i + c]).sort((a, b) => a - b)[1]);
+    const clear = median[3] < 32;
+    const kind = new Uint8Array(w * h);
+    const lum = new Float32Array(w * h);
+    for (let p = 0; p < w * h; p++) {
+      const i = p * 4, r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+      const L = 0.299 * r + 0.587 * g + 0.114 * b;
+      lum[p] = L;
+      const back = clear ? a <= 32 : a <= 32 || Math.abs(r - median[0]) + Math.abs(g - median[1]) + Math.abs(b - median[2]) <= 30;
+      if (back) continue;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const s = max ? (max - min) / max : 0;
+      let hue = 0;
+      if (max > min) {
+        if (max === r) hue = ((g - b) / (max - min) + 6) % 6;
+        else if (max === g) hue = (b - r) / (max - min) + 2;
+        else hue = (r - g) / (max - min) + 4;
+        hue *= 60;
+      }
+      // 粉色、玫红衣物常被当成皮肤：偏品红的只在低饱和时算皮肤。
+      const skin = L > 145 && r >= g && r - b >= 8 && s >= 0.04 && s <= 0.45 && (hue <= 42 || (hue >= 345 && s <= 0.22));
+      kind[p] = skin ? 2 : (L < 150 || s > 0.3) ? 3 : 1;
+    }
+    return { kind, lum, w, h };
+  }
+
+  function components(mask, w, h, minArea) {
+    const label = new Int32Array(w * h).fill(-1);
+    const list = [];
+    const stack = [];
+    for (let start = 0; start < w * h; start++) {
+      if (!mask[start] || label[start] >= 0) continue;
+      const pixels = [];
+      label[start] = list.length;
+      stack.push(start);
+      while (stack.length) {
+        const p = stack.pop();
+        pixels.push(p);
+        const x = p % w, y = (p - x) / w;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const q = ny * w + nx;
+          if (mask[q] && label[q] < 0) { label[q] = list.length; stack.push(q); }
+        }
+      }
+      if (pixels.length < minArea) { list.push(null); continue; }
+      let sx = 0, sy = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
+      for (const p of pixels) {
+        const x = p % w, y = (p - x) / w;
+        sx += x; sy += y; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      }
+      list.push({ pixels, area: pixels.length, cx: sx / pixels.length, cy: sy / pixels.length, x0, y0, x1, y1 });
+    }
+    return list.filter(Boolean);
+  }
+
+  // 被皮肤围住的特征像素：下方有皮肤，且左或右有皮肤。眼睛、眉毛、嘴都会落在这里。
+  function enclosed(cls) {
+    const { kind, w, h } = cls;
+    const d = Math.max(3, Math.round(Math.max(w, h) * 0.012));
+    const out = new Uint8Array(w * h);
+    const skinAt = (x, y) => x >= 0 && y >= 0 && x < w && y < h && kind[y * w + x] === 2;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (kind[y * w + x] !== 3) continue;
+      let below = false, left = false, right = false;
+      for (let k = 1; k <= d && !below; k++) below = skinAt(x, y + k);
+      if (!below) continue;
+      for (let k = 1; k <= d * 2 && !(left && right); k++) { left = left || skinAt(x - k, y); right = right || skinAt(x + k, y); }
+      if (left || right) out[y * w + x] = 1;
+    }
+    return out;
+  }
+
+  // 沿线段采样皮肤比例。
+  function skinRatio(cls, a, b) {
+    const n = Math.max(4, Math.round(len(sub(b, a))));
+    let hit = 0;
+    for (let i = 0; i <= n; i++) {
+      const x = Math.round(a[0] + (b[0] - a[0]) * i / n), y = Math.round(a[1] + (b[1] - a[1]) * i / n);
+      if (x >= 0 && y >= 0 && x < cls.w && y < cls.h && cls.kind[y * cls.w + x] === 2) hit++;
+    }
+    return hit / (n + 1);
+  }
+
+  // 选眼睛：成对、大小相近、近水平、两眼之间与下方是皮肤；有 Vision/AI 提示时靠近提示的加分。
+  function findEyes(cls, blobs, hints) {
+    const { w, h, kind } = cls;
+    // 人物纵向范围：脸一般在人物上部，越往下越不可能。
+    let top = -1, bottom = -1;
+    for (let y = 0; y < h && top < 0; y++) { let n = 0; for (let x = 0; x < w; x++) if (kind[y * w + x]) n++; if (n > w * 0.01) top = y; }
+    for (let y = h - 1; y >= 0 && bottom < 0; y--) { let n = 0; for (let x = 0; x < w; x++) if (kind[y * w + x]) n++; if (n > w * 0.01) bottom = y; }
+    if (top < 0 || bottom <= top) { top = 0; bottom = h - 1; }
+    const diag = Math.hypot(w, h);
+    const usable = blobs.filter((b) => {
+      const bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1;
+      return b.area >= 6 && bw <= w * 0.25 && bh <= h * 0.12 && bw / bh <= 6 && bh / bw <= 3;
+    });
+    let best = null, second = null;
+    for (let i = 0; i < usable.length; i++) for (let j = i + 1; j < usable.length; j++) {
+      let a = usable[i], b = usable[j];
+      if (a.cx > b.cx) [a, b] = [b, a];
+      const dx = b.cx - a.cx, dy = b.cy - a.cy;
+      if (dx <= 0 || Math.abs(dy) > dx * 0.7) continue;
+      const wa = a.x1 - a.x0 + 1, wb = b.x1 - b.x0 + 1;
+      const mean = (wa + wb) / 2;
+      const gap = Math.hypot(dx, dy);
+      if (gap < mean * 1.1 || gap > mean * 5) continue;
+      const ratio = Math.min(a.area, b.area) / Math.max(a.area, b.area);
+      if (ratio < 0.18) continue;
+      const between = skinRatio(cls, [a.x1 + 1, a.cy], [b.x0 - 1, b.cy]);
+      if (between < 0.25) continue;
+      const down = [-dy / gap, dx / gap];
+      const reach = gap * 0.45;
+      const under = (skinRatio(cls, [a.cx, a.cy], add([a.cx, a.cy], mul(down, reach))) + skinRatio(cls, [b.cx, b.cy], add([b.cx, b.cy], mul(down, reach)))) / 2;
+      if (under < 0.3) continue;
+      // 脸颊：两眼下方 0.25D–0.75D、横向 ±0.6D 的区域应以皮肤为主。
+      let cheekSkin = 0, cheekN = 0;
+      const eyeMid = [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2];
+      const along = [dx / gap, dy / gap];
+      for (let t = 0.25; t <= 0.75; t += 0.1) for (let k = -0.6; k <= 0.6; k += 0.15) {
+        const q = add(eyeMid, add(mul(down, gap * t), mul(along, gap * k)));
+        const x = Math.round(q[0]), y = Math.round(q[1]);
+        cheekN++;
+        if (x >= 0 && y >= 0 && x < w && y < h && kind[y * w + x] === 2) cheekSkin++;
+      }
+      const cheek = cheekSkin / cheekN;
+      if (cheek < 0.35) continue;
+      // 眼睛通常比眉毛更厚：按色块高度加权。
+      const thick = Math.min(a.y1 - a.y0 + 1, b.y1 - b.y0 + 1) / (gap * 0.2);
+      let score = Math.sqrt(ratio) * between * under * cheek * cheek * Math.sqrt(Math.min(a.area, b.area)) * Math.min(1.5, thick);
+      const rel = ((a.cy + b.cy) / 2 - top) / (bottom - top);
+      score *= rel <= 0.3 ? 1 : Math.max(0.005, Math.exp(-(rel - 0.3) * 16));
+      if (hints) {
+        const center = [(a.cx + b.cx) / 2, (a.cy + b.cy) / 2];
+        const off = len(sub(center, [hints[0] * w, hints[1] * h])) / diag;
+        score *= off < 0.03 ? 3 : off < 0.08 ? 1.5 : 0.4;
+      }
+      const item = { a, b, score, gap };
+      if (!best || score > best.score) { if (best && best.a !== a && best.a !== b && best.b !== a && best.b !== b) second = best; else if (second && (second.a === a || second.a === b || second.b === a || second.b === b)) second = null; best = item; }
+      else if ((!second || score > second.score) && best.a !== a && best.a !== b && best.b !== a && best.b !== b) second = item;
+      if (findEyes.trace) findEyes.trace.push({ a: [a.cx / w, a.cy / h], b: [b.cx / w, b.cy / h], score, ratio, between, under, rel, cheek });
+    }
+    // 第二名（不共用色块）分数接近时，说明画面里有别的像脸的地方，把握降低。
+    if (best) best.margin = second ? best.score / second.score : 9;
+    return best;
+  }
+
+  // 「被皮肤围住」会切掉眼睛上半（上方是刘海），选定后把相连的特征像素补回来，范围限制在色块附近。
+  function grow(cls, blob) {
+    const { kind, w } = cls;
+    const bw = blob.x1 - blob.x0 + 1, bh = blob.y1 - blob.y0 + 1;
+    // 色块已经够高（眼睛一般高宽比 0.5 以上）就不补，免得连上刘海和眉毛。
+    if (bh >= bw * 0.5) return blob;
+    const x0 = Math.max(0, Math.floor(blob.x0 - bw * 0.05)), x1 = Math.min(w - 1, Math.ceil(blob.x1 + bw * 0.05));
+    const y0 = Math.max(0, Math.floor(blob.y1 - bw * 0.75)), y1 = blob.y1;
+    const seen = new Set(blob.pixels);
+    const stack = [...blob.pixels];
+    while (stack.length) {
+      const p = stack.pop();
+      const x = p % w, y = (p - x) / w;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < x0 || nx > x1 || ny < y0 || ny > y1) continue;
+        const q = ny * w + nx;
+        if (!seen.has(q) && kind[q] === 3) { seen.add(q); stack.push(q); }
+      }
+    }
+    const pixels = [...seen];
+    let sx = 0, sy = 0;
+    for (const p of pixels) { sx += p % w; sy += (p - p % w) / w; }
+    return { ...blob, pixels, cx: sx / pixels.length, cy: sy / pixels.length };
+  }
+
+  // 一只眼的四个点。色块常连着睫毛尾、发丝：先用中位数定中心，只在中心横带内取左右端（去掉两端 3% 的零散像素），
+  // 再在中段取最高/最低。
+  function eyePoints(blob, w, axis, center, cls = null) {
+    const down = [-axis[1], axis[0]];
+    const xs = blob.pixels.map((p) => p % w).sort((a, b) => a - b);
+    const ys = blob.pixels.map((p) => (p - p % w) / w).sort((a, b) => a - b);
+    const c = [xs[xs.length >> 1], ys[ys.length >> 1]];
+    const rows = blob.pixels.map((p) => { const x = p % w, y = (p - x) / w; const v = sub([x, y], c); return [dot(v, axis), dot(v, down), x, y]; });
+    const spread = rows.map((r) => Math.abs(r[1])).sort((a, b) => a - b);
+    const band = Math.max(2, spread[Math.floor(spread.length * 0.8)] * 1.2);
+    const core = rows.filter((r) => Math.abs(r[1]) <= band).sort((a, b) => a[0] - b[0]);
+    const cut = Math.floor(core.length * 0.03);
+    const loR = core[cut] || rows[0], hiR = core[core.length - 1 - cut] || rows[rows.length - 1];
+    const lo = loR[0], hi = hiR[0];
+    let loP = [loR[2], loR[3]], hiP = [hiR[2], hiR[3]];
+    let top = Infinity, bottom = -Infinity, topP = c, bottomP = c;
+    for (const [t, sd, x, y] of rows) {
+      if (t < lo + (hi - lo) * 0.25 || t > hi - (hi - lo) * 0.25 || Math.abs(sd) > band * 1.6) continue;
+      if (sd < top) { top = sd; topP = [x, y]; }
+      if (sd > bottom) { bottom = sd; bottomP = [x, y]; }
+    }
+    // 上眼睑上方没有皮肤，会被「被皮肤围住」切掉：从最高点沿列往上补连续的特征像素。
+    if (cls) {
+      let x = topP[0], y = topP[1], k = 0;
+      const cap = (hi - lo) * 0.45;
+      while (k < cap && y - 1 >= 0 && cls.kind[(y - 1) * w + x] === 3) { y--; k++; }
+      // 一直连到上限多半是连上了刘海，放弃补。
+      if (k < cap) topP = [x, y];
+    }
+    const outerIsLo = dot(sub(c, center), axis) < 0;
+    return { out: outerIsLo ? loP : hiP, in: outerIsLo ? hiP : loP, top: topP, bottom: bottomP, center: c, width: hi - lo };
+  }
+
+  // 沿方向找第一处离开皮肤（轮廓线或换成别的东西）的位置。
+  // 轮廓线缩图后会变淡，所以亮度明显低于起点附近的皮肤也算离开。
+  function march(cls, from, dir, start, end, step = 1) {
+    const { kind, lum, w, h } = cls;
+    let run = 0, base = 0, n = 0;
+    for (let t = start; t <= end; t += step) {
+      const x = Math.round(from[0] + dir[0] * t), y = Math.round(from[1] + dir[1] * t);
+      if (x < 0 || y < 0 || x >= w || y >= h) return t;
+      const p = y * w + x;
+      const skin = kind[p] === 2 && (n < 2 || lum[p] > base / n - 22);
+      if (skin && run === 0) { base += lum[p]; n++; }
+      run = skin ? 0 : run + 1;
+      if (run >= 2) return t - step;
+    }
+    return null;
+  }
+
+  function detectFace(cls, hints) {
+    const { w, h } = cls;
+    const blobs = components(enclosed(cls), w, h, 4);
+    const pair = findEyes(cls, blobs, hints);
+    if (!pair) return null;
+    const med = (blob) => {
+      const xs = blob.pixels.map((p) => p % w).sort((a, b) => a - b), ys = blob.pixels.map((p) => (p - p % w) / w).sort((a, b) => a - b);
+      return [xs[xs.length >> 1], ys[ys.length >> 1]];
+    };
+    const ca = med(pair.a), cb = med(pair.b);
+    const axis = mul(sub(cb, ca), 1 / Math.max(1e-6, len(sub(cb, ca))));
+    const down = [-axis[1], axis[0]];
+    const center = mid(ca, cb);
+    const L = eyePoints(grow(cls, pair.a), w, axis, center, cls), R = eyePoints(grow(cls, pair.b), w, axis, center, cls);
+    const D = len(sub(cb, ca));
+    // 嘴：中线附近 0.3D–0.8D 内离眼睛最近的特征色块（更下面的多半是项圈或领口）。
+    let mouth = null;
+    for (const b of blobs) {
+      if (b === pair.a || b === pair.b) continue;
+      const v = sub([b.cx, b.cy], center);
+      const t = dot(v, down), side = Math.abs(dot(v, axis));
+      if (t < D * 0.3 || t > D * 0.8 || side > D * 0.3 || (b.x1 - b.x0) > D * 0.7) continue;
+      if (!mouth || t < mouth.t) mouth = { t, at: [b.cx, b.cy], bottom: t + (b.y1 - b.y0) / 2 };
+    }
+    // 下巴：从嘴下方（或 0.55D）沿中线找皮肤结束处，限制在 0.6D–1.35D。
+    const from = mouth ? Math.max(mouth.bottom + 2, D * 0.55) : D * 0.55;
+    let chinT = march(cls, center, down, from, D * 1.35);
+    const chinFound = chinT !== null && chinT >= D * 0.6;
+    if (!chinFound) chinT = D * 0.85;
+    const chin = add(center, mul(down, chinT));
+    const mouthPoint = mouth ? mouth.at : add(center, mul(down, chinT * 0.68));
+    const headTop = sub(center, mul(down, chinT * 1.15));
+    // 脸宽：眼睛下方 0.35 个眼到下巴距离处，向两侧找皮肤边界。
+    const cheek = add(center, mul(down, chinT * 0.35));
+    const reachL = dot(sub(center, L.out), axis) + D * 0.5, reachR = dot(sub(R.out, center), axis) + D * 0.5;
+    const tl = march(cls, cheek, mul(axis, -1), 0, reachL), tr = march(cls, cheek, axis, 0, reachR);
+    const faceL = tl !== null && tl > D * 0.35 ? sub(cheek, mul(axis, tl)) : sub(L.out, mul(axis, D * 0.05));
+    const faceR = tr !== null && tr > D * 0.35 ? add(cheek, mul(axis, tr)) : add(R.out, mul(axis, D * 0.05));
+    const sure = pair.margin >= 1.6 || Boolean(hints);
+    const conf = sure ? clamp(0.55 + pair.score / (pair.score + 8) * 0.35, 0.6, 0.9) : 0.4;
+    const ratio = Math.min(L.width, R.width) / Math.max(L.width, R.width);
+    const faceMid = (dot(sub(faceL, center), axis) + dot(sub(faceR, center), axis)) / 2;
+    const faceWidth = dot(sub(faceR, faceL), axis);
+    return {
+      sure,
+      turned: ratio < 0.62 || Math.abs(faceMid) > faceWidth * 0.2,
+      chinT, axis, down, center, D,
+      points: {
+        headTop: [headTop, 0.45, 'estimate'], chin: [chin, chinFound ? 0.7 : 0.4, chinFound ? 'edge' : 'estimate'],
+        faceL: [faceL, tl !== null ? 0.6 : 0.35, tl !== null ? 'edge' : 'estimate'],
+        faceR: [faceR, tr !== null ? 0.6 : 0.35, tr !== null ? 'edge' : 'estimate'],
+        eyeLOut: [L.out, conf, 'eye'], eyeLIn: [L.in, conf, 'eye'], eyeLTop: [L.top, conf, 'eye'], eyeLBottom: [L.bottom, conf, 'eye'],
+        eyeROut: [R.out, conf, 'eye'], eyeRIn: [R.in, conf, 'eye'], eyeRTop: [R.top, conf, 'eye'], eyeRBottom: [R.bottom, conf, 'eye'],
+        mouth: [mouthPoint, mouth ? 0.6 : 0.35, mouth ? 'eye' : 'estimate'],
+      },
+    };
+  }
+
+  // 脚：人物最下方的前景，按列分成左右两块，各取最低点上方 0.6 个头高。
+  function findFeet(cls, centerX, headH) {
+    const { kind, w, h } = cls;
+    const x0 = Math.max(0, Math.round(centerX - headH * 2.5)), x1 = Math.min(w - 1, Math.round(centerX + headH * 2.5));
+    const lowest = new Int32Array(x1 - x0 + 1).fill(-1);
+    for (let x = x0; x <= x1; x++) for (let y = h - 1; y >= 0; y--) if (kind[y * w + x]) { lowest[x - x0] = y; break; }
+    const bottom = Math.max(...lowest);
+    if (bottom < 0) return null;
+    const band = bottom - headH * 0.6;
+    const runs = [];
+    let run = null;
+    for (let i = 0; i < lowest.length; i++) {
+      if (lowest[i] >= band) { if (!run) run = { a: i, b: i, low: lowest[i], lowX: i }; run.b = i; if (lowest[i] > run.low) { run.low = lowest[i]; run.lowX = i; } }
+      else if (run) { runs.push(run); run = null; }
+    }
+    if (run) runs.push(run);
+    const wide = runs.filter((r) => r.b - r.a >= headH * 0.12).sort((p, q) => q.b - q.a - (p.b - p.a)).slice(0, 2).sort((p, q) => p.a - q.a);
+    if (wide.length === 2) return wide.map((r) => [x0 + (r.a + r.b) / 2, r.low - headH * 0.6]);
+    if (wide.length === 1 && wide[0].b - wide[0].a > headH * 0.6) {
+      const r = wide[0], m = (r.a + r.b) / 2;
+      return [[x0 + (r.a + m) / 2, r.low - headH * 0.6], [x0 + (m + r.b) / 2, r.low - headH * 0.6]];
+    }
+    return null;
+  }
+
+  // Vision 关节（画面左右）：低于 0.3 置信度的不用。
+  function visionJoints(vision) {
+    const body = vision?.bodies?.[0]?.points;
+    if (!body) return {};
+    const get = (name) => { const p = body[name]; return Array.isArray(p) && p[2] >= 0.3 ? [p[0], p[1], p[2]] : null; };
+    const pair = (a, b) => {
+      const p = get(a), q = get(b);
+      if (!p || !q) return [p, q].filter(Boolean).length ? { single: p || q } : null;
+      return p[0] <= q[0] ? { L: p, R: q } : { L: q, R: p };
+    };
+    return {
+      eyes: pair('left_eye_joint', 'right_eye_joint'),
+      neck: get('neck_1_joint'),
+      shoulder: pair('left_shoulder_1_joint', 'right_shoulder_1_joint'),
+      hip: pair('left_upLeg_joint', 'right_upLeg_joint'),
+      knee: pair('left_leg_joint', 'right_leg_joint'),
+      foot: pair('left_foot_joint', 'right_foot_joint'),
+      crossed: (() => {
+        const k = pair('left_leg_joint', 'right_leg_joint'), f = pair('left_foot_joint', 'right_foot_joint');
+        const kl = get('left_leg_joint'), fl = get('left_foot_joint');
+        if (!k?.L || !f?.L || !kl || !fl) return false;
+        // 主体左膝在画面左侧、左脚却在右侧（或反过来）＝两腿交叉。
+        return (k.L[0] === kl[0]) !== (f.L[0] === fl[0]);
+      })(),
+    };
+  }
+
+  // 主入口。image 为原图 ImageData 形状；vision 为 /keypoints 结果；ai 为 /describe-image?mode=points 结果。
+  // 返回 { points, confidence, source, pose: standing|other|unknown, turned, found }。
+  function detect(image, { vision = null, ai = null } = {}) {
+    const img = shrink(image);
+    const cls = classify(img);
+    const { w, h } = cls;
+    const toPx = (p) => [p[0] * w, p[1] * h];
+    const joints = visionJoints(vision);
+    const aiPoints = ai?.points || {};
+    const aiEye = isPoint(aiPoints.eyeLOut) && isPoint(aiPoints.eyeROut) ? mid(aiPoints.eyeLOut, aiPoints.eyeROut)
+      : isPoint(aiPoints.eyeLIn) && isPoint(aiPoints.eyeRIn) ? mid(aiPoints.eyeLIn, aiPoints.eyeRIn) : null;
+    const visEye = joints.eyes?.L && joints.eyes?.R ? mid(joints.eyes.L, joints.eyes.R) : null;
+    const face = detectFace(cls, aiEye || visEye);
+    const out = {}, confidence = {}, source = {};
+    const put = (name, px, conf, src) => {
+      if (!isPoint(px)) return;
+      out[name] = [clamp(px[0] / w, 0, 1), clamp(px[1] / h, 0, 1)];
+      confidence[name] = Math.round(conf * 100) / 100;
+      source[name] = src;
+    };
+    const useAI = (name, floor = 0.55) => {
+      if (!isPoint(aiPoints[name])) return false;
+      if (confidence[name] >= floor) return false;
+      put(name, toPx(aiPoints[name]), 0.6, 'ai');
+      return true;
+    };
+
+    if (face) for (const [name, [p, c, s]] of Object.entries(face.points)) put(name, p, c, s);
+    // AI 的眼睛离本地色块太远时，说明本地选错了脸，整组改用 AI。
+    const faceNames = ['headTop', 'chin', 'faceL', 'faceR', 'eyeLOut', 'eyeLIn', 'eyeLTop', 'eyeLBottom', 'eyeROut', 'eyeRIn', 'eyeRTop', 'eyeRBottom', 'mouth'];
+    // 用眼角和下巴推算缺的头顶、脸缘、嘴（与本地识别同一套比例），置信度低。
+    function fillFace() {
+      const at = (name) => out[name] && toPx(out[name]);
+      const eL = at('eyeLOut') && at('eyeLIn') ? mid(at('eyeLOut'), at('eyeLIn')) : at('eyeLOut') || at('eyeLIn');
+      const eR = at('eyeROut') && at('eyeRIn') ? mid(at('eyeROut'), at('eyeRIn')) : at('eyeROut') || at('eyeRIn');
+      if (!eL || !eR) return;
+      const center = mid(eL, eR), D = len(sub(eR, eL));
+      if (!(D > 0)) return;
+      const axis = mul(sub(eR, eL), 1 / D);
+      let down = [-axis[1], axis[0]];
+      const chin = at('chin');
+      if (chin && dot(sub(chin, center), down) < 0) down = mul(down, -1);
+      const chinT = chin ? Math.max(D * 0.5, dot(sub(chin, center), down)) : D * 0.85;
+      if (!chin) put('chin', add(center, mul(down, chinT)), 0.3, 'estimate');
+      if (!out.headTop) put('headTop', sub(center, mul(down, chinT * 1.15)), 0.35, 'estimate');
+      if (!out.mouth) put('mouth', add(center, mul(down, chinT * 0.68)), 0.3, 'estimate');
+      const cheek = add(center, mul(down, chinT * 0.35));
+      const fl = at('faceL'), fr = at('faceR');
+      if (!fl && fr) put('faceL', sub(cheek, mul(axis, dot(sub(fr, cheek), axis))), 0.3, 'estimate');
+      else if (!fl) put('faceL', sub(toPx(out.eyeLOut || out.eyeLIn), mul(axis, D * 0.05)), 0.3, 'estimate');
+      if (!fr && fl) put('faceR', add(cheek, mul(axis, dot(sub(cheek, fl), axis))), 0.3, 'estimate');
+      else if (!fr) put('faceR', add(toPx(out.eyeROut || out.eyeRIn), mul(axis, D * 0.05)), 0.3, 'estimate');
+    }
+    const wrongFace = face && aiEye && len(sub(face.center, toPx(aiEye))) > face.D * 1.2;
+    if (wrongFace || (!face && aiEye)) {
+      // 本地选错了脸（或没找到）：本地的五官点全部作废，用 AI；AI 缺的点按 AI 的眼睛和下巴推算。
+      for (const name of faceNames) { delete out[name]; delete confidence[name]; delete source[name]; }
+      for (const name of faceNames) if (isPoint(aiPoints[name])) put(name, toPx(aiPoints[name]), 0.6, 'ai');
+      fillFace();
+    } else if (face && aiEye) {
+      // 同一张脸：眼睛用本地色块（与 AI 相差不超过 0.25D 时），轮廓类的点本地只是推算，改用 AI。
+      for (const name of faceNames) {
+        if (!isPoint(aiPoints[name])) continue;
+        const local = out[name] && toPx(out[name]);
+        const keep = source[name] === 'eye' && local && len(sub(local, toPx(aiPoints[name]))) <= face.D * 0.25;
+        if (!keep) put(name, toPx(aiPoints[name]), source[name] === 'eye' ? 0.55 : 0.65, 'ai');
+      }
+    } else {
+      for (const name of faceNames) useAI(name, 0.99);
+    }
+    if (!out.chin || !out.headTop) {
+      return { points: out, confidence, source, pose: ai?.pose || 'unknown', turned: Boolean(ai?.turned), found: false, sure: false };
+    }
+
+    const top = toPx(out.headTop), chin = toPx(out.chin);
+    const headH = len(sub(chin, top));
+    const down = face ? face.down : [0, 1];
+    // 颈：Vision 优先，其次 AI，否则下巴下方 0.35 个头高。
+    if (joints.neck) put('neck', toPx(joints.neck), joints.neck[2], 'vision');
+    else if (isPoint(aiPoints.neck)) put('neck', toPx(aiPoints.neck), 0.55, 'ai');
+    else put('neck', add(chin, mul([0, 1], headH * 0.35)), 0.3, 'estimate');
+    const neck = toPx(out.neck);
+
+    const feet = findFeet(cls, neck[0], headH);
+    const fromPair = (key, nameL, nameR) => {
+      const j = joints[key];
+      if (j?.L && j?.R) { put(nameL, toPx(j.L), j.L[2], 'vision'); put(nameR, toPx(j.R), j.R[2], 'vision'); return true; }
+      return false;
+    };
+    const have = { shoulder: fromPair('shoulder', 'shoulderL', 'shoulderR'), hip: fromPair('hip', 'hipL', 'hipR'),
+      knee: fromPair('knee', 'kneeL', 'kneeR'), foot: fromPair('foot', 'footL', 'footR') };
+    for (const [key, l, r] of [['shoulder', 'shoulderL', 'shoulderR'], ['hip', 'hipL', 'hipR'], ['knee', 'kneeL', 'kneeR'], ['foot', 'footL', 'footR']]) {
+      if (have[key]) continue;
+      if (isPoint(aiPoints[l]) && isPoint(aiPoints[r])) { put(l, toPx(aiPoints[l]), 0.55, 'ai'); put(r, toPx(aiPoints[r]), 0.55, 'ai'); have[key] = 'ai'; }
+    }
+    if (!have.foot && feet) { put('footL', feet[0], 0.5, 'edge'); put('footR', feet[1], 0.5, 'edge'); have.foot = 'edge'; }
+    if (!have.shoulder) {
+      const y = chin[1] + headH * 0.5;
+      put('shoulderL', [neck[0] - headH * 0.65, y], 0.25, 'estimate');
+      put('shoulderR', [neck[0] + headH * 0.65, y], 0.25, 'estimate');
+    }
+    if (have.foot) {
+      const fL = toPx(out.footL), fR = toPx(out.footR);
+      const feetY = (fL[1] + fR[1]) / 2;
+      if (!have.hip) {
+        const y = top[1] + (feetY - top[1]) * 0.49;
+        const cx = (neck[0] + (fL[0] + fR[0]) / 2) / 2;
+        put('hipL', [cx - headH * 0.5, y], 0.3, 'estimate');
+        put('hipR', [cx + headH * 0.5, y], 0.3, 'estimate');
+      }
+      if (!have.knee) {
+        const hL = toPx(out.hipL), hR = toPx(out.hipR);
+        put('kneeL', mid(hL, fL), 0.3, 'estimate');
+        put('kneeR', mid(hR, fR), 0.3, 'estimate');
+      }
+    }
+
+    // 姿势：AI 判断优先；否则只在证据充分时下结论。
+    let pose = ai?.pose === 'standing' || ai?.pose === 'other' ? ai.pose : 'unknown';
+    if (pose === 'unknown' && joints.crossed) pose = 'other';
+    if (pose === 'unknown' && face?.sure) {
+      if (out.footL && out.hipL) {
+        const fL = toPx(out.footL), fR = toPx(out.footR), hL = toPx(out.hipL), hR = toPx(out.hipR);
+        const feetMid = mid(fL, fR), hipMid = mid(hL, hR);
+        const tall = (feetMid[1] - top[1]) / headH;
+        const lean = Math.abs(Math.atan2(hipMid[0] - neck[0], hipMid[1] - neck[1])) * 180 / Math.PI;
+        if (tall < 2.2 || tall > 10 || lean > 25 || feetMid[1] < hipMid[1]) pose = 'other';
+        else if ((have.foot === true || have.foot === 'ai') && (have.hip === true || have.hip === 'ai')) pose = 'standing';
+        else if (have.foot === 'edge' && Math.abs(feetMid[0] - top[0]) < headH * 0.8) pose = 'standing';
+      } else pose = 'other';
+    }
+    const turned = typeof ai?.turned === 'boolean' ? ai.turned || Boolean(face?.turned) : Boolean(face?.turned);
+    return { points: out, confidence, source, pose, turned, found: Boolean(face), sure: Boolean(face?.sure) || Boolean(aiEye) };
+  }
+
+  // 重新识别时保留用户手动调过的点。
+  function mergeKeep(previous, detected, manual = []) {
+    const keep = new Set(manual);
+    const points = { ...detected.points };
+    for (const name of keep) if (isPoint(previous?.[name])) points[name] = previous[name];
+    return points;
+  }
+
+  return Object.freeze({ detect, mergeKeep, shrink, classify, visionJoints });
+})();
+if (typeof module !== 'undefined') module.exports = RestyleDetect;
+
+/* 画风迁移编辑器：标关键点、调比例、预览变形（0 次调用）。只经回调与画布交互。 */
+var RestyleEditor = (() => {
+  'use strict';
+
+  const labels = {
+    headTop: '头顶（不含发饰）', chin: '下巴', faceL: '左脸缘', faceR: '右脸缘',
+    eyeLOut: '左眼外角', eyeLIn: '左眼内角', eyeLTop: '左眼上缘', eyeLBottom: '左眼下缘',
+    eyeROut: '右眼外角', eyeRIn: '右眼内角', eyeRTop: '右眼上缘', eyeRBottom: '右眼下缘',
+    mouth: '嘴', neck: '颈根', shoulderL: '左肩', shoulderR: '右肩', hipL: '左胯', hipR: '右胯',
+    kneeL: '左膝', kneeR: '右膝', footL: '左脚底', footR: '右脚底',
+  };
+  const metricInfo = {
+    heads: ['头身比', 0.1], legRatio: ['腿占下身', 0.01], shoulder: ['肩宽/头', 0.02], faceWidth: ['脸宽/头', 0.01],
+    eyeWidth: ['眼宽/脸', 0.005], eyeHeight: ['眼高/头', 0.005], eyeGap: ['眼距/脸', 0.005], eyePos: ['眼位', 0.005], mouthPos: ['嘴位', 0.005],
+  };
+  const presetNames = { '': '按风格图', q3: 'Q 版 3 头身', moe5: '萌系 5 头身', std65: '标准 6.5 头身', real75: '写实 7.5 头身' };
+  const lines = [['headTop', 'chin'], ['faceL', 'faceR'], ['eyeLOut', 'eyeLIn'], ['eyeLTop', 'eyeLBottom'], ['eyeROut', 'eyeRIn'], ['eyeRTop', 'eyeRBottom'],
+    ['neck', 'shoulderL'], ['neck', 'shoulderR'], ['shoulderL', 'hipL'], ['shoulderR', 'hipR'], ['hipL', 'hipR'], ['hipL', 'kneeL'], ['hipR', 'kneeR'], ['kneeL', 'footL'], ['kneeR', 'footR']];
+  const previewSide = 900;
+
+  const esc = (text) => String(text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  function canvasOf(width, height) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+
+  async function load(dataUrl) {
+    const element = new Image();
+    element.src = dataUrl;
+    await element.decode();
+    const full = canvasOf(element.naturalWidth, element.naturalHeight);
+    const context = full.getContext('2d', { willReadFrequently: true });
+    context.drawImage(element, 0, 0);
+    const scale = Math.min(1, previewSide / Math.max(full.width, full.height));
+    const small = canvasOf(Math.max(1, Math.round(full.width * scale)), Math.max(1, Math.round(full.height * scale)));
+    const smallContext = small.getContext('2d', { willReadFrequently: true });
+    smallContext.drawImage(full, 0, 0, small.width, small.height);
+    const pixels = smallContext.getImageData(0, 0, small.width, small.height);
+    return { full, small, pixels, box: RestyleWarp.silhouette(pixels), aspect: full.width / full.height };
+  }
+
+  // options: { name, params, target:{name,dataUrl}|null, style:{name,dataUrl}|null,
+  //            onKeypoints(dataUrl) -> Vision 结果|null（0 次调用）, onDetectAI(dataUrl) -> AI 关键点|null（1 次调用，内部先确认）,
+  //            onChange(params), onSwap() -> {params,target,style}, onOutput({dataUrl,width,height}), onClose() }
+  function open(options) {
+    let params = structuredClone(options.params);
+    let sources = { target: options.target, style: options.style };
+    let images = { target: null, style: null };
+    let view = 'target';
+    let selectedPoint = 'headTop';
+    let split = 0.5;
+    let zoom = null; // null = 适应窗口
+    let drag = null;
+    let holding = false;
+    let warped = null;
+    let frame = 0;
+    let closed = false;
+    let groupMode = false;
+    const detecting = { target: false, style: false };
+    const info = { target: null, style: null }; // 最近一次识别：{ found, sure, pose, ai }
+    const previous = document.activeElement;
+
+    const root = document.createElement('div');
+    root.className = 'rs-editor';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-label', '画风迁移编辑器');
+    root.tabIndex = -1;
+    root.innerHTML = '<div class="rs-stage"><canvas></canvas><div class="rs-bar glass"><div class="seg" data-views></div>' +
+      '<button type="button" class="button" data-fit>适应</button></div><p class="rs-note" role="status"></p></div>' +
+      '<aside class="rs-panel"><header class="ep-head"><div class="ep-title"><strong>比例迁移</strong><span class="ep-sub">' + esc(options.name) + ' · 0 次调用</span></div></header>' +
+      '<div class="ep-body"></div><footer class="ep-foot"><button type="button" class="button" data-close>完成</button>' +
+      '<button type="button" class="button generate-button" data-output>输出比例图</button></footer></aside>';
+    document.body.appendChild(root);
+    const canvas = root.querySelector('canvas');
+    const context = canvas.getContext('2d');
+    const stage = root.querySelector('.rs-stage');
+    const body = root.querySelector('.ep-body');
+    const note = root.querySelector('.rs-note');
+    const outputButton = root.querySelector('[data-output]');
+
+    const role = () => view === 'style' ? 'style' : 'target';
+    const pointsOf = (key) => images[key] ? params.points[key] || RestyleWarp.autoPoints(images[key].box, images[key].aspect) : null;
+    const metricsOf = (key) => images[key] ? RestyleWarp.measure(pointsOf(key), images[key].aspect, { bodyUnmeasured: params.bodyUnmeasured[key] }) : null;
+    const changed = () => { warped = null; options.onChange(structuredClone(params)); };
+    const markManual = (key, names) => {
+      params.manual[key] = [...new Set([...(params.manual[key] || []), ...names])];
+      for (const name of names) delete params.confidence[key]?.[name];
+    };
+
+    // 自动识别：本地图像分析 + 本机 Vision（0 次调用），可选叠加 AI 关键点。手动调过的点保留，除非 all。
+    async function detect(key, { ai = null, all = false, first = false } = {}) {
+      const image = images[key];
+      if (!image || detecting[key]) return;
+      detecting[key] = true;
+      if (role() === key) { renderPanel(); draw(); }
+      const vision = options.onKeypoints ? await options.onKeypoints(sources[key].dataUrl).catch(() => null) : null;
+      if (closed || images[key] !== image) { detecting[key] = false; return; }
+      const result = RestyleDetect.detect(image.pixels, { vision, ai });
+      const template = RestyleWarp.autoPoints(image.box, image.aspect);
+      const filled = { ...template, ...result.points };
+      const keep = all ? [] : (params.manual[key] || []);
+      params.points[key] = RestyleDetect.mergeKeep(params.points[key], { points: filled }, keep);
+      params.manual[key] = keep.slice();
+      params.confidence[key] = Object.fromEntries(RestyleWarp.pointNames.filter((name) => !keep.includes(name))
+        .map((name) => [name, result.confidence[name] ?? 0.2]));
+      // 有把握（或用了 AI）时，姿势与斜脸一并按识别结果更新；用户之后仍可手动改勾选。
+      if (first || ai || result.sure) {
+        if (result.pose === 'other') params.bodyUnmeasured[key] = true;
+        else if (result.pose === 'standing') params.bodyUnmeasured[key] = false;
+        if (ai || result.sure) params.turned[key] = result.turned;
+      }
+      info[key] = { found: result.found, sure: result.sure, pose: result.pose, ai: Boolean(ai) };
+      detecting[key] = false;
+      changed();
+      renderPanel();
+      draw();
+    }
+
+    async function detectAI() {
+      const key = role();
+      if (!images[key] || !options.onDetectAI || detecting[key]) return;
+      const button = body.querySelector('[data-ai]');
+      if (button) { button.disabled = true; button.textContent = '识别中…'; }
+      try {
+        const ai = await options.onDetectAI(sources[key].dataUrl);
+        if (closed) return;
+        if (ai) await detect(key, { ai });
+        else renderPanel();
+      } catch (error) {
+        if (!closed) { note.textContent = error?.message || 'AI 识别失败，请重试'; renderPanel(); }
+      }
+    }
+
+    // 五官整体：平移或绕中心缩放。
+    const faceNames = ['headTop', 'chin', 'faceL', 'faceR', 'eyeLOut', 'eyeLIn', 'eyeLTop', 'eyeLBottom', 'eyeROut', 'eyeRIn', 'eyeRTop', 'eyeRBottom', 'mouth'];
+    function moveFace(from, dx, dy, scale = 1) {
+      const key = role();
+      const points = { ...pointsOf(key) };
+      const names = faceNames.filter((name) => from[name]);
+      const cx = names.reduce((sum, name) => sum + from[name][0], 0) / names.length;
+      const cy = names.reduce((sum, name) => sum + from[name][1], 0) / names.length;
+      for (const name of names) {
+        points[name] = [Math.min(1, Math.max(0, cx + (from[name][0] - cx) * scale + dx)), Math.min(1, Math.max(0, cy + (from[name][1] - cy) * scale + dy))];
+      }
+      params.points[key] = points;
+      markManual(key, names);
+      changed();
+    }
+
+    function planFor(image, size) {
+      return RestyleWarp.plan({
+        points: pointsOf('target'), size, box: image.box,
+        targetMetrics: metricsOf('target'), styleMetrics: metricsOf('style') || {},
+        strength: params.strength, preset: params.preset, overrides: params.overrides, styleTurned: params.turned.style,
+      });
+    }
+
+    function preview() {
+      if (warped || !images.target) return warped;
+      const image = images.target;
+      const plan = planFor(image, { width: image.small.width, height: image.small.height });
+      const out = RestyleWarp.render(image.pixels, plan.grid);
+      const result = canvasOf(out.width, out.height);
+      result.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
+      warped = { canvas: result, plan };
+      return warped;
+    }
+
+    // 舞台上图片的位置（CSS 像素）。
+    function placement(width, height) {
+      const area = stage.getBoundingClientRect();
+      const fit = Math.min((area.width - 48) / width, (area.height - 96) / height);
+      const scale = fit * (zoom?.scale || 1);
+      return { scale, x: (area.width - width * scale) / 2 + (zoom?.x || 0), y: (area.height - height * scale) / 2 + 24 + (zoom?.y || 0) };
+    }
+
+    const shownSource = () => images[role()];
+
+    function draw() {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (closed) return;
+        const area = stage.getBoundingClientRect();
+        const ratio = window.devicePixelRatio || 1;
+        canvas.width = Math.max(1, Math.round(area.width * ratio));
+        canvas.height = Math.max(1, Math.round(area.height * ratio));
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+        const image = shownSource();
+        if (!image) return;
+        const editing = view === 'target' || view === 'style';
+        const place = placement(image.small.width, image.small.height);
+        const width = image.small.width * place.scale;
+        const height = image.small.height * place.scale;
+        const result = editing ? null : preview();
+        const resultTop = result ? place.y - result.plan.grid.pad * place.scale : 0;
+        const paintResult = () => context.drawImage(result.canvas, place.x, resultTop, result.canvas.width * place.scale, result.canvas.height * place.scale);
+        if (editing || holding || !result) context.drawImage(image.small, place.x, place.y, width, height);
+        else if (view === 'warp') paintResult();
+        else {
+          const at = area.width * split;
+          context.save(); context.beginPath(); context.rect(0, 0, at, area.height); context.clip();
+          context.drawImage(image.small, place.x, place.y, width, height); context.restore();
+          context.save(); context.beginPath(); context.rect(at, 0, area.width - at, area.height); context.clip();
+          paintResult(); context.restore();
+          context.fillStyle = '#fff'; context.fillRect(at - 1, 0, 2, area.height);
+        }
+        if (editing) drawPoints(place, width, height);
+        status(result);
+      });
+    }
+
+    function drawPoints(place, width, height) {
+      const points = pointsOf(role());
+      const at = (name) => [place.x + points[name][0] * width, place.y + points[name][1] * height];
+      const hidden = params.bodyUnmeasured[role()] ? new Set(RestyleWarp.bodyPoints) : new Set();
+      context.lineWidth = 1.5;
+      context.strokeStyle = 'rgba(26,155,230,0.9)';
+      for (const [a, b] of lines) {
+        if (!points[a] || !points[b] || hidden.has(a) || hidden.has(b)) continue;
+        context.beginPath(); context.moveTo(...at(a)); context.lineTo(...at(b)); context.stroke();
+      }
+      if (groupMode) {
+        const names = faceNames.filter((name) => points[name]);
+        const xs = names.map((name) => at(name)[0]), ys = names.map((name) => at(name)[1]);
+        context.save();
+        context.setLineDash([5, 4]);
+        context.strokeStyle = 'rgba(255,255,255,0.85)';
+        context.strokeRect(Math.min(...xs) - 10, Math.min(...ys) - 10, Math.max(...xs) - Math.min(...xs) + 20, Math.max(...ys) - Math.min(...ys) + 20);
+        context.restore();
+      }
+      const confidence = params.confidence[role()] || {};
+      for (const name of RestyleWarp.pointNames) {
+        if (!points[name] || hidden.has(name)) continue;
+        context.beginPath();
+        context.arc(...at(name), name === selectedPoint ? 6 : 3.5, 0, Math.PI * 2);
+        const unsure = !params.manual[role()]?.includes(name) && name in confidence && confidence[name] < 0.5;
+        context.fillStyle = name === selectedPoint ? '#fff' : unsure ? '#f5b301' : '#1a9be6';
+        context.fill();
+        context.strokeStyle = '#111';
+        context.stroke();
+      }
+    }
+
+    function status(result) {
+      let text = '';
+      if (view === 'target' || view === 'style') {
+        text = detecting[role()] ? '正在识别关键点…' : groupMode ? '拖动任一五官点整体移动 · − / = 缩放五官' : '拖动圆点对准部位 · 当前：' + labels[selectedPoint];
+        const unsure = Object.entries(params.confidence[role()] || {}).filter(([name, c]) => c < 0.5 && !params.manual[role()]?.includes(name)
+          && !(params.bodyUnmeasured[role()] && RestyleWarp.bodyPoints.includes(name))).length;
+        if (!detecting[role()] && unsure) text += ' · ' + unsure + ' 个黄点把握不大，请校准';
+      }
+      else if (result && result.plan.factor < 0.99) text = '比例差太大，已自动降到 ' + Math.round(result.plan.factor * 100) + '%';
+      else if (!params.points.target) text = '目标图关键点还没校准，预览仅供参考';
+      note.textContent = text;
+      note.classList.toggle('warn', Boolean(result && result.plan.factor < 0.99));
+    }
+
+    function renderViews() {
+      const items = [['target', '目标图'], ['style', '风格图'], ['warp', '变形预览'], ['compare', '对比']];
+      root.querySelector('[data-views]').innerHTML = items.map(([key, label]) =>
+        '<button type="button" data-view="' + key + '" aria-pressed="' + (view === key) + '"' + (key === 'style' && !images.style ? ' disabled title="还没有连接风格图"' : '') + '>' + label + '</button>').join('');
+    }
+
+    const number = (value, step) => value === null || value === undefined ? '—' : value.toFixed(step >= 0.1 ? 1 : 2);
+
+    function renderPanel() {
+      renderViews();
+      outputButton.disabled = !images.target;
+      const editing = view === 'target' || view === 'style';
+      if (editing) {
+        const points = pointsOf(role()) || {};
+        body.innerHTML = '<section class="ep-sec"><h4>' + (role() === 'target' ? '目标图' : '风格图') + ' · ' + esc(sources[role()]?.name || '未连接') + '</h4>' +
+          '<div class="ep-tools"><button type="button" class="button" data-auto' + (detecting[role()] ? ' disabled' : '') + '>重新识别</button>' +
+          '<button type="button" class="button" data-ai' + (options.onDetectAI && !detecting[role()] ? '' : ' disabled') + '>AI 识别（1 次调用）</button>' +
+          '<button type="button" class="button" data-mirror>按左侧对称右侧</button>' +
+          '<button type="button" class="button" data-swap>互换两张图</button></div>' + detectHint() +
+          '<div class="rs-check">拖动<div class="seg"><button type="button" data-group="0" aria-pressed="' + !groupMode + '">单点</button>' +
+          '<button type="button" data-group="1" aria-pressed="' + groupMode + '">五官整体</button></div>' +
+          (groupMode ? '<button type="button" class="button" data-scale="0.96" title="缩小五官（−）">−</button><button type="button" class="button" data-scale="1.04" title="放大五官（=）">＋</button>' : '') + '</div>' +
+          '<label class="rs-check"><input type="checkbox" data-unmeasured' + (params.bodyUnmeasured[role()] ? ' checked' : '') + '>身体不可测（跪坐、半身等）</label>' +
+          '<label class="rs-check"><input type="checkbox" data-turned' + (params.turned[role()] ? ' checked' : '') + '>斜脸（脸宽、眼距不参与迁移，眼睛大小按近侧眼换算）</label></section>' +
+          '<section class="ep-sec"><h4>关键点</h4><div class="rs-points">' + RestyleWarp.pointNames
+            .filter((name) => points[name] && !(params.bodyUnmeasured[role()] && RestyleWarp.bodyPoints.includes(name)))
+            .map((name) => '<button type="button" data-point="' + name + '" aria-pressed="' + (name === selectedPoint) + '">' + labels[name] + '</button>').join('') + '</div></section>';
+        return;
+      }
+      const own = metricsOf('target') || {};
+      const style = metricsOf('style') || {};
+      const result = preview()?.plan.metrics || {};
+      body.innerHTML = '<section class="ep-sec"><h4>总强度 <output data-strength-out>' + Math.round(params.strength * 100) + '%</output></h4>' +
+        '<input type="range" min="0" max="1" step="0.01" value="' + params.strength + '" data-strength aria-label="总强度">' +
+        '<label class="rs-check">头身比来源<select data-preset>' + Object.entries(presetNames)
+          .map(([key, label]) => '<option value="' + key + '"' + (params.preset === key ? ' selected' : '') + '>' + label + '</option>').join('') + '</select></label>' +
+        (images.style ? '' : '<p class="ep-hint">还没有风格图：用上面的预设或下面的滑条。</p>') + '</section>' +
+        '<section class="ep-sec"><h4>逐项（目标 / 风格 → 结果）</h4>' + Object.entries(metricInfo).map(([key, [label, step]]) => {
+          const value = result[key];
+          const [low, high] = RestyleWarp.limits[key];
+          const off = own[key] === null || own[key] === undefined;
+          return '<div class="rs-metric"><span>' + label + '</span><small>' + number(own[key], step) + ' / ' + number(style[key], step) + '</small>' +
+            '<output data-out="' + key + '">' + number(value, step) + '</output>' +
+            '<input type="range" min="' + low + '" max="' + high + '" step="' + step + '" value="' + (value ?? low) + '" data-metric="' + key + '"' + (off ? ' disabled' : '') + ' aria-label="' + label + '">' +
+            (key in params.overrides ? '<button type="button" data-reset="' + key + '" title="恢复自动">↺</button>' : '<i></i>') + '</div>';
+        }).join('') + '</section>' + styleSection();
+    }
+
+    function detectHint() {
+      const key = role();
+      const last = info[key];
+      const manual = (params.manual[key] || []).length;
+      const parts = [];
+      if (detecting[key]) parts.push('正在识别…');
+      else if (last && (!last.found || !last.sure) && !last.ai) parts.push('<b>本地识别没把握找到脸，建议用 AI 识别（1 次调用）。</b>');
+      if (last && !detecting[key]) parts.push('姿势：' + ({ standing: '站立', other: '非站立（已勾选身体不可测）', unknown: '未判断' }[last.pose] || '未判断') + (last.ai ? ' · 已用 AI 校正' : ''));
+      if (manual) parts.push('手动调过 ' + manual + ' 个点，重新识别会保留 · <button type="button" class="link" data-auto-all>连同手动点一起重算</button>');
+      return parts.length ? '<p class="ep-hint rs-detect">' + parts.join('<br>') + '</p>' : '';
+    }
+
+    function styleSection() {
+      const details = { strict: '严格', balanced: '平衡', loose: '宽松' };
+      return '<section class="ep-sec"><h4>画风重绘（每张 1 次生图调用，出图后按上面的比例在本地变形）</h4>' +
+        '<textarea class="rs-notes" data-notes rows="5" maxlength="2000" placeholder="画法要点：线稿、上色、阴影、眼睛画法…（可留空）">' + esc(params.notes) + '</textarea>' +
+        '<div class="ep-tools"><button type="button" class="button" data-describe' + (images.style && options.onDescribe ? '' : ' disabled') + '>识别画风（1 次调用）</button></div>' +
+        '<div class="rs-check">细节保留<div class="seg">' + Object.entries(details).map(([key, label]) =>
+          '<button type="button" data-detail="' + key + '" aria-pressed="' + (params.detail === key) + '">' + label + '</button>').join('') + '</div></div>' +
+        '<div class="rs-check">画风力度<div class="seg">' + Object.entries({ light: '轻', medium: '中', strong: '强' }).map(([key, label]) =>
+          '<button type="button" data-force="' + key + '" aria-pressed="' + (params.force === key) + '">' + label + '</button>').join('') + '</div></div>' +
+        '<label class="rs-check"><input type="checkbox" data-whole' + (params.wholeStyle ? ' checked' : '') + '>同时发整张风格图（姿势、表情可能被带过来）</label>' +
+        '<button type="button" class="button generate-button" data-redraw' + (images.target && images.style && options.onGenerate ? '' : ' disabled') +
+        (images.style ? '' : ' title="先连接风格图"') + '>画风重绘…</button></section>';
+    }
+
+    function refreshOutputs() {
+      const result = preview()?.plan.metrics || {};
+      for (const element of body.querySelectorAll('[data-out]')) {
+        element.textContent = number(result[element.dataset.out], metricInfo[element.dataset.out][1]);
+      }
+    }
+
+    function setView(next) {
+      if (next === 'style' && !images.style) return;
+      view = next;
+      if (view === 'target' || view === 'style') {
+        const points = pointsOf(role());
+        if (points && !points[selectedPoint]) selectedPoint = 'headTop';
+      }
+      renderPanel();
+      draw();
+    }
+
+    function setPoint(name, x, y) {
+      const key = role();
+      const points = { ...pointsOf(key) };
+      points[name] = [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))];
+      params.points[key] = points;
+      markManual(key, [name]);
+      changed();
+    }
+
+    async function loadSources() {
+      note.textContent = '正在读取图片…';
+      for (const key of ['target', 'style']) {
+        try { images[key] = sources[key] ? await load(sources[key].dataUrl) : null; }
+        catch { images[key] = null; }
+      }
+      if (closed) return;
+      warped = null;
+      renderPanel();
+      draw();
+      if (!images.target) note.textContent = '没有可用的目标图，请先连接一张位图。';
+      for (const key of ['target', 'style']) if (images[key] && !params.points[key]) detect(key, { first: true });
+    }
+
+    async function describe() {
+      const button = body.querySelector('[data-describe]');
+      button.disabled = true;
+      button.textContent = '识别中…';
+      try {
+        const text = await options.onDescribe(sources.style.dataUrl);
+        if (closed) return;
+        if (text) { params.notes = text.slice(0, 2000); changed(); }
+      } catch (error) {
+        if (!closed) note.textContent = error?.message || '识别失败，请重试';
+      }
+      if (!closed && view !== 'target' && view !== 'style') renderPanel();
+    }
+
+    async function output(redraw = false) {
+      if (!images.target) return;
+      outputButton.disabled = true;
+      note.textContent = redraw ? '正在准备参考图…' : '正在按原分辨率生成…';
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const image = images.target;
+      const size = { width: image.full.width, height: image.full.height };
+      // 先把自动铺的点写进卡片，输出和卡片保持一致。
+      params.points.target = pointsOf('target');
+      if (images.style) params.points.style = pointsOf('style');
+      options.onChange(structuredClone(params));
+      if (!redraw) {
+        const plan = planFor(image, size);
+        const pixels = image.full.getContext('2d').getImageData(0, 0, size.width, size.height);
+        const out = RestyleWarp.render(pixels, plan.grid);
+        const result = canvasOf(out.width, out.height);
+        result.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
+        close();
+        options.onOutput({ dataUrl: result.toDataURL('image/png'), width: out.width, height: out.height });
+        return;
+      }
+      // 重绘（先画后变形）：角色原图 + 风格图的脸部与上色局部（整图可选）；出图后由 finish() 在本地按同一组参数变形。
+      const reference = (name, role, source, area) => {
+        const crop = area || { x: 0, y: 0, width: source.width, height: source.height };
+        const scale = Math.min(1, 2048 / Math.max(crop.width, crop.height));
+        const small = canvasOf(Math.max(1, Math.round(crop.width * scale)), Math.max(1, Math.round(crop.height * scale)));
+        small.getContext('2d').drawImage(source, crop.x, crop.y, crop.width, crop.height, 0, 0, small.width, small.height);
+        return { name, role, dataUrl: small.toDataURL('image/png'), width: small.width, height: small.height };
+      };
+      const style = images.style.full;
+      const face = RestyleWarp.faceBox(pointsOf('style'), style);
+      const patch = RestyleWarp.patchBox(pointsOf('style'), style);
+      const styles = [...(face ? [reference('画风脸部', '画风参考', style, face)] : []),
+        ...(patch ? [reference('画风局部', '画风参考', style, patch)] : [])];
+      if (params.wholeStyle || !styles.length) styles.push(reference('画风图', '画风参考', style));
+      const references = [reference('角色原图', '角色参考', image.full), ...styles];
+      const prompt = RestyleWarp.buildPrompt({ notes: params.notes, detail: params.detail, force: params.force, styleNames: styles.map((item) => item.name) });
+      const warp = { points: pointsOf('target'), box: image.box, targetMetrics: metricsOf('target'), styleMetrics: metricsOf('style') || {},
+        strength: params.strength, preset: params.preset, overrides: { ...params.overrides }, styleTurned: params.turned.style };
+      close();
+      options.onGenerate({ prompt, references, width: size.width, height: size.height, warp });
+    }
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      root.remove();
+      previous?.focus?.();
+      options.onClose();
+    }
+
+    root.addEventListener('click', (event) => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const data = button.dataset;
+      if (data.view) return setView(data.view);
+      if (data.point) { selectedPoint = data.point; renderPanel(); draw(); return; }
+      if ('describe' in data) return describe();
+      if ('redraw' in data) return output(true);
+      if (data.detail) params.detail = data.detail;
+      else if (data.force) params.force = data.force;
+      else if (data.reset) delete params.overrides[data.reset];
+      else if ('auto' in data) return detect(role());
+      else if ('autoAll' in data) return detect(role(), { all: true });
+      else if ('ai' in data) return detectAI();
+      else if (data.group) { groupMode = data.group === '1'; renderPanel(); draw(); return; }
+      else if (data.scale) { moveFace(pointsOf(role()), 0, 0, Number(data.scale)); draw(); return; }
+      else if ('mirror' in data) {
+        const points = { ...pointsOf(role()) };
+        const axis = (points.headTop[0] + points.chin[0]) / 2;
+        for (const [left, right] of [['faceL', 'faceR'], ['eyeLOut', 'eyeROut'], ['eyeLIn', 'eyeRIn'], ['eyeLTop', 'eyeRTop'], ['eyeLBottom', 'eyeRBottom'],
+          ['shoulderL', 'shoulderR'], ['hipL', 'hipR'], ['kneeL', 'kneeR'], ['footL', 'footR']]) {
+          points[right] = [Math.min(1, Math.max(0, 2 * axis - points[left][0])), points[left][1]];
+        }
+        params.points[role()] = points;
+        markManual(role(), ['faceR', 'eyeROut', 'eyeRIn', 'eyeRTop', 'eyeRBottom', 'shoulderR', 'hipR', 'kneeR', 'footR']);
+      } else if ('swap' in data) {
+        const next = options.onSwap();
+        if (!next) return;
+        params = structuredClone(next.params);
+        sources = { target: next.target, style: next.style };
+        [info.target, info.style] = [info.style, info.target];
+        view = 'target';
+        loadSources();
+        return;
+      } else if ('fit' in data) { zoom = null; draw(); return; }
+      else if ('close' in data) return close();
+      else if ('output' in data) return output();
+      else return;
+      changed();
+      renderPanel();
+      draw();
+    });
+
+    root.addEventListener('input', (event) => {
+      const target = event.target;
+      if ('strength' in target.dataset) {
+        params.strength = Number(target.value);
+        body.querySelector('[data-strength-out]').textContent = Math.round(params.strength * 100) + '%';
+      } else if (target.dataset.metric) params.overrides[target.dataset.metric] = Number(target.value);
+      else if ('notes' in target.dataset) { params.notes = target.value; options.onChange(structuredClone(params)); return; }
+      else return;
+      changed();
+      refreshOutputs();
+      draw();
+    });
+
+    root.addEventListener('change', (event) => {
+      const target = event.target;
+      if ('whole' in target.dataset) params.wholeStyle = target.checked;
+      else if ('unmeasured' in target.dataset) params.bodyUnmeasured[role()] = target.checked;
+      else if ('turned' in target.dataset) params.turned[role()] = target.checked;
+      else if ('preset' in target.dataset) { params.preset = target.value; delete params.overrides.heads; }
+      else if (!('strength' in target.dataset || target.dataset.metric)) return;
+      if (!('strength' in target.dataset || target.dataset.metric)) changed();
+      renderPanel();
+      draw();
+    });
+
+    const local = (event) => {
+      const area = stage.getBoundingClientRect();
+      return [event.clientX - area.left, event.clientY - area.top];
+    };
+
+    canvas.addEventListener('pointerdown', (event) => {
+      const image = shownSource();
+      if (!image) return;
+      root.focus();
+      const [x, y] = local(event);
+      canvas.setPointerCapture(event.pointerId);
+      if (view === 'compare' && Math.abs(x - stage.clientWidth * split) < 24) { drag = { kind: 'split' }; return; }
+      if (view === 'target' || view === 'style') {
+        const place = placement(image.small.width, image.small.height);
+        const points = pointsOf(role());
+        let best = null;
+        let reach = event.pointerType === 'touch' ? 24 : 12;
+        for (const name of RestyleWarp.pointNames) {
+          if (!points[name] || (params.bodyUnmeasured[role()] && RestyleWarp.bodyPoints.includes(name))) continue;
+          const d = Math.hypot(place.x + points[name][0] * image.small.width * place.scale - x, place.y + points[name][1] * image.small.height * place.scale - y);
+          // 重叠时优先当前选中的点。
+          if (d < reach || (d <= reach && name === selectedPoint)) { best = name; reach = d; }
+        }
+        if (best && groupMode && faceNames.includes(best)) { selectedPoint = best; drag = { kind: 'group', x, y, from: { ...points } }; draw(); return; }
+        if (best) { selectedPoint = best; drag = { kind: 'point', name: best }; renderPanel(); draw(); return; }
+      }
+      drag = { kind: 'pan', x, y, from: { scale: zoom?.scale || 1, x: zoom?.x || 0, y: zoom?.y || 0 } };
+    });
+
+    canvas.addEventListener('pointermove', (event) => {
+      if (!drag) return;
+      const [x, y] = local(event);
+      if (drag.kind === 'split') split = Math.min(1, Math.max(0, x / stage.clientWidth));
+      else if (drag.kind === 'pan') zoom = { scale: drag.from.scale, x: drag.from.x + x - drag.x, y: drag.from.y + y - drag.y };
+      else if (drag.kind === 'group') {
+        const image = shownSource();
+        const place = placement(image.small.width, image.small.height);
+        moveFace(drag.from, (x - drag.x) / (image.small.width * place.scale), (y - drag.y) / (image.small.height * place.scale));
+      } else {
+        const image = shownSource();
+        const place = placement(image.small.width, image.small.height);
+        setPoint(drag.name, (x - place.x) / (image.small.width * place.scale), (y - place.y) / (image.small.height * place.scale));
+      }
+      draw();
+    });
+
+    // 松手后刷新面板，让「手动调过 N 个点」及时出现。
+    const endDrag = () => { const moved = drag && (drag.kind === 'point' || drag.kind === 'group'); drag = null; if (moved) renderPanel(); };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+
+    canvas.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      const image = shownSource();
+      if (!image) return;
+      const [x, y] = local(event);
+      const before = placement(image.small.width, image.small.height);
+      const scale = Math.min(12, Math.max(0.5, (zoom?.scale || 1) * Math.exp(-event.deltaY * 0.0015)));
+      zoom = { scale, x: zoom?.x || 0, y: zoom?.y || 0 };
+      const after = placement(image.small.width, image.small.height);
+      const k = after.scale / before.scale;
+      zoom.x += x - (x - before.x) * k - after.x;
+      zoom.y += y - (y - before.y) * k - after.y;
+      draw();
+    }, { passive: false });
+
+    // 编辑器打开时，按键不传给画布。
+    root.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.isComposing) return;
+      const typing = event.target.matches('input, select, textarea');
+      if (event.key === 'Escape') { event.preventDefault(); return close(); }
+      if (typing) return;
+      const editing = view === 'target' || view === 'style';
+      const views = { 1: 'target', 2: 'style', 3: 'warp', 4: 'compare' };
+      if (views[event.key]) { event.preventDefault(); setView(views[event.key]); }
+      else if (event.key === '0') { zoom = null; draw(); }
+      else if (event.key === '\\') { holding = true; draw(); }
+      else if (editing && shownSource() && groupMode && (event.key === '-' || event.key === '=')) {
+        event.preventDefault();
+        moveFace(pointsOf(role()), 0, 0, event.key === '=' ? 1.02 : 0.98);
+        draw();
+      } else if (editing && shownSource() && groupMode && event.key.startsWith('Arrow')) {
+        event.preventDefault();
+        const image = shownSource();
+        const unit = event.shiftKey ? 10 : 1;
+        moveFace(pointsOf(role()), (event.key === 'ArrowLeft' ? -unit : event.key === 'ArrowRight' ? unit : 0) / image.full.width,
+          (event.key === 'ArrowUp' ? -unit : event.key === 'ArrowDown' ? unit : 0) / image.full.height);
+        draw();
+      } else if (editing && shownSource() && event.key.startsWith('Arrow')) {
+        event.preventDefault();
+        const image = shownSource();
+        const p = pointsOf(role())[selectedPoint];
+        const unit = event.shiftKey ? 10 : 1;
+        const dx = event.key === 'ArrowLeft' ? -unit : event.key === 'ArrowRight' ? unit : 0;
+        const dy = event.key === 'ArrowUp' ? -unit : event.key === 'ArrowDown' ? unit : 0;
+        setPoint(selectedPoint, p[0] + dx / image.full.width, p[1] + dy / image.full.height);
+        draw();
+      } else if (editing && shownSource() && (event.key === '[' || event.key === ']')) {
+        const names = RestyleWarp.pointNames.filter((name) => !(params.bodyUnmeasured[role()] && RestyleWarp.bodyPoints.includes(name)));
+        selectedPoint = names[(names.indexOf(selectedPoint) + (event.key === ']' ? 1 : names.length - 1)) % names.length];
+        renderPanel();
+        draw();
+      }
+    });
+    root.addEventListener('keyup', (event) => { if (event.key === '\\') { holding = false; draw(); } });
+    for (const type of ['paste', 'drop', 'dragover', 'contextmenu']) {
+      root.addEventListener(type, (event) => { if (event.target.matches('textarea')) { event.stopPropagation(); return; } event.preventDefault(); event.stopPropagation(); });
+    }
+
+    const observer = new ResizeObserver(() => draw());
+    observer.observe(stage);
+    renderPanel();
+    root.focus();
+    loadSources();
+    return { close };
+  }
+
+  // 出图后的本地变形：对齐人物框后按任务里冻结的参数变形。返回新图，模型原图放在 rawDataUrl。
+  async function finish(warp, image) {
+    if (!warp?.points || !image?.dataUrl) return image;
+    const loaded = await load(image.dataUrl);
+    const size = { width: loaded.full.width, height: loaded.full.height };
+    const points = RestyleWarp.remapPoints(warp.points, warp.box, loaded.box);
+    const plan = RestyleWarp.plan({ ...warp, points, size, box: loaded.box });
+    const pixels = loaded.full.getContext('2d').getImageData(0, 0, size.width, size.height);
+    const out = RestyleWarp.render(pixels, plan.grid);
+    const canvas = canvasOf(out.width, out.height);
+    canvas.getContext('2d').putImageData(new ImageData(out.data, out.width, out.height), 0, 0);
+    return { ...image, dataUrl: canvas.toDataURL('image/png'), width: out.width, height: out.height, rawDataUrl: image.dataUrl };
+  }
+
+  return Object.freeze({ open, finish });
+})();
+
 (() => {
   'use strict';
 
@@ -3482,9 +5288,9 @@ globalThis.CanvasRelightRender = Object.freeze({
     return readLocalText(response);
   }
 
-  async function describeImage(dataUrl, { signal } = {}) {
+  async function describeImage(dataUrl, { signal, mode } = {}) {
     const blob = await textInputBitmap(dataUrl, 64 * 1024 * 1024);
-    const response = await postLocalText('/describe-image', blob, { signal, service: '图像识别', timeoutMs: 210_000 });
+    const response = await postLocalText(mode === 'style' ? '/describe-image?mode=style' : '/describe-image', blob, { signal, service: '图像识别', timeoutMs: 210_000 });
     if (!response.ok) {
       const result = await response.json().catch(() => null);
       throw new Error(typeof result?.error === 'string' ? result.error : '图像识别服务暂时不可用。');
@@ -3492,6 +5298,29 @@ globalThis.CanvasRelightRender = Object.freeze({
     const text = (await readLocalText(response)).trim();
     if (!text) throw new Error('图像识别未返回描述，请重试。');
     return text;
+  }
+
+  // 画风迁移关键点：本机 Vision 人体关节（0 次调用）。服务不可用时返回 null，由前端本地识别兜底。
+  async function bodyKeypoints(dataUrl, { signal } = {}) {
+    try {
+      const blob = await textInputBitmap(dataUrl, 64 * 1024 * 1024);
+      const response = await postLocalText('/keypoints', blob, { signal, service: '关键点识别', timeoutMs: 60_000 });
+      if (!response.ok) return null;
+      const result = await readLocalJson(response);
+      return result && Array.isArray(result.bodies) ? result : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // 画风迁移关键点：视觉模型直接给出头、五官、身体各点（1 次调用）。
+  async function detectPoints(dataUrl, { signal } = {}) {
+    const blob = await textInputBitmap(dataUrl, 64 * 1024 * 1024);
+    const response = await postLocalText('/describe-image?mode=points', blob, { signal, service: '关键点识别', timeoutMs: 210_000 });
+    const result = await readLocalJson(response).catch(() => null);
+    if (!response.ok) throw new Error(typeof result?.error === 'string' ? result.error : '关键点识别服务暂时不可用。');
+    if (!result || typeof result.points !== 'object' || result.points === null) throw new Error('关键点识别没有返回有效结果，请重试。');
+    return result;
   }
 
   async function agentModels() {
@@ -7909,7 +9738,7 @@ globalThis.CanvasRelightRender = Object.freeze({
     return { prompt: polishLocally(source), mode: 'local' };
   }
 
-  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, agentModels, runAgent, agentChat, repaintImage, readDocument, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
+  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
     cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
@@ -8912,8 +10741,8 @@ globalThis.CanvasRelightRender = Object.freeze({
   const formatTitles = {'png-transparent':'透明 PNG','png-opaque':'不透明 PNG','svg':'SVG'};
   const transparencyTitles = {native:'原生透明 PNG',matte:'本地去底 PNG'};
   const correctionFields = [['saturation','饱和度'],['brightness','明度'],['contrast','对比度']];
-  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent'],layers:['图层组','layers','layers'],relight:['打光','relight','relight']};
-  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点',relight:'打光卡片'};
+  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent'],layers:['图层组','layers','layers'],relight:['打光','relight','relight'],restyle:['画风迁移','swap','restyle']};
+  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点',relight:'打光卡片',restyle:'画风迁移卡片'};
 
   const jobsInFlight = new Map();
   const optimizingPrompts = new Set();
@@ -9444,6 +11273,7 @@ globalThis.CanvasRelightRender = Object.freeze({
       tools = (image ? floatTool('preview','preview','预览',id) : '') +
         (canRepaint(node) ? floatTool('edit','repaint-open','局部重绘',id) : '') +
         (canRelight(node) ? floatTool('relight','relight-open','重新打光（按住 ⌥ 点击总是新建一张）',id) : '') +
+        (canRestyle(node) ? floatTool('swap','restyle-new','画风迁移（以此图为目标）',id) : '') +
         (canRecompose(node) ? floatTool('swap','relight-compose',composeToggleLabel(node),id) : '') +
         (image ? floatTool('download','download-result','下载',id) : '') +
         (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
@@ -9454,6 +11284,8 @@ globalThis.CanvasRelightRender = Object.freeze({
         (maskKernel() && node.labelMap && !layerRuns.has(node.id) ? floatTool('edit','layer-edit-mask','编辑蒙版',id) : '') + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='relight') {
       tools = (relightRuns.has(id) ? floatTool('stop','relight-cancel','取消打光',id) : floatTool('spark','relight-generate','生成重新打光',id)) + floatTool('copy','node-copy','复制',id);
+    } else if (node.type==='restyle') {
+      tools = floatTool('expand','restyle-open','打开比例编辑器（双击）',id) + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='generate') {
       tools = floatTool('spark','optimize-prompt','优化提示词',id) + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='vision') {
@@ -9508,8 +11340,8 @@ globalThis.CanvasRelightRender = Object.freeze({
   }
 
   function port(node,direction) {
-    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口'};
-    const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口',relight:'打光结果输出端口'};
+    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口',restyle:'画风迁移输入端口（目标图、风格图）'};
+    const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口',relight:'打光结果输出端口',restyle:'比例图输出端口'};
     const label = direction === 'in' ? inputs[node.type] : outputs[node.type] || '输出端口';
     return '<button type="button" class="port ' + direction + '" data-port="' + direction + '" aria-label="' + esc(node.name + ' ' + label) + '" aria-haspopup="menu" title="' +
       (direction==='out' ? '引用该节点生成' : '添加上游') + '（也可拖出连线；聚焦后按 Enter 打开菜单）">' + icon('plus') + '</button>';
@@ -9655,6 +11487,10 @@ globalThis.CanvasRelightRender = Object.freeze({
       const source = G.relightSource(state,node.id);
       return common.concat(source?.id || '',source?.name || '',relightRunText(node),relightRuns.has(node.id));
     }
+    if (node.type==='restyle') {
+      const {target,style} = G.restyleSources(state,node.id);
+      return common.concat(target?.id || '',target?.name || '',target?.dataUrl?.length || 0,style?.id || '',style?.name || '',style?.dataUrl?.length || 0,JSON.stringify([node.restyle?.strength,node.restyle?.preset]));
+    }
     return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),
       node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id),node.relightCheck?.mode || '',node.relightCheck?.drift ?? '',Boolean(node.rawDataUrl));
   }
@@ -9722,6 +11558,8 @@ globalThis.CanvasRelightRender = Object.freeze({
       content = layersCard(node);
     } else if (node.type==='relight') {
       content = relightCardHtml(node);
+    } else if (node.type==='restyle') {
+      content = restyleCardHtml(node);
     } else {
       const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
       const meta = failure ? '失败：' + failure : node.status === 'running' ? '生成中' : shownSize(node.width,node.height);
@@ -10313,7 +12151,7 @@ globalThis.CanvasRelightRender = Object.freeze({
     placeMenu(anchor,'<div class="menu-title">上传</div>' + row('upload','上传','upload','图片 / PSD / 视频 / 文档') +
       '<div class="menu-title">新增节点</div>' + row('new-text','文字','document') + row('new','图片生成','image') +
       row('new-vision','图像识别','scan') + row('new-agent','Agent 节点','network') +
-      '<div class="menu-title">辅助工具</div>' + row('focus-edit-any','图片编辑器（局部重绘）','edit') + row('relight-open','重新打光','relight','先选中图片'),{kind:'new-node',side:'right'});
+      '<div class="menu-title">辅助工具</div>' + row('focus-edit-any','图片编辑器（局部重绘）','edit') + row('relight-open','重新打光','relight','先选中图片') + row('restyle-new','画风迁移','swap','先选中目标图'),{kind:'new-node',side:'right'});
   }
 
   function openWireMenu(wire,event,point) {
@@ -10415,6 +12253,8 @@ globalThis.CanvasRelightRender = Object.freeze({
       (image ? row('new-vision-from','连接图像识别','scan') : '') +
       (canSplitNode(node) ? row('layer-split','图层拆分','layers') : '') +
       (canRelight(node) ? row('relight-open','重新打光','relight') : '') +
+      (canRestyle(node) ? row('restyle-new','画风迁移','swap') : '') +
+      (node.type==='restyle' ? row('restyle-open','打开比例编辑器','expand') : '') +
       (canRecompose(node) ? row('relight-compose',composeToggleLabel(node),'swap','0 次调用') : '') +
       (node.type==='relight' ? (relightRuns.has(node.id) ? row('relight-cancel','取消打光','stop') : row('relight-generate','生成重新打光','spark')) : '') +
       (node.type==='layers' ? row('layer-view','图层视图','layers','双击') : '');
@@ -11065,11 +12905,11 @@ globalThis.CanvasRelightRender = Object.freeze({
   // 应用内确认（替代 window.confirm：桌面应用等宿主可能屏蔽原生对话框并直接返回 false）。
   // 「取消」、关闭按钮、Esc 都算否。
   let pendingConfirm = null;
-  function askConfirm(title,text,okLabel) {
+  function askConfirm(title,text,okLabel,mark='trash') {
     answerConfirm(false);
     return new Promise((resolve) => {
       showDialog(title,'<p>' + esc(text) + '</p><div class="inline-actions"><button type="button" class="button generate-button" data-action="confirm-ok">' +
-        icon('trash') + esc(okLabel) + '</button>' + button(null,'close-dialog','取消') + '</div>');
+        icon(mark) + esc(okLabel) + '</button>' + button(null,'close-dialog','取消') + '</div>');
       pendingConfirm = resolve;
       $('#dialog [data-action="confirm-ok"]')?.focus();
     });
@@ -11092,14 +12932,15 @@ globalThis.CanvasRelightRender = Object.freeze({
     } catch { /* history is best effort */ }
   }
 
-  async function generate(node, retryResult) {
+  async function generate(node, retryResult, prepared) {
     if (!node || jobsInFlight.has(node.id)) return;
-    const job = retryResult?.job ?? G.buildJob(state,node.id);
+    const job = retryResult?.job ?? prepared ?? G.buildJob(state,node.id);
     if (!job.references.length && !job.textReferences?.length && !Object.values(job.fields).some((value) => value.trim())) throw new Error('请先填写提示词或连接参考素材');
-    const count = retryResult ? 1 : variantsOf(node);
-    const confirmed = count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
+    const count = retryResult || prepared ? 1 : variantsOf(node);
+    // 画风重绘每次都确认。
+    const confirmed = prepared || node.type==='restyle' ? await askConfirm('画风重绘','将调用 1 次本机生图模型（' + job.references.length + ' 张参考图），可能消耗积分。','调用 1 次','spark') : count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
     if (!confirmed || lookup(node.id)!==node || jobsInFlight.has(node.id)) return;
-    const results = retryResult ? [retryResult] : step(() => Array.from({length:count},() => G.makeResult(state,node.id,job)));
+    const results = retryResult ? [retryResult] : step(() => Array.from({length:count},() => prepared ? G.makeRestyleResult(state,node.id,null,job) : G.makeResult(state,node.id,job)));
     const target = generationTarget();
     const controller = new AbortController();
     const resultIds = results.map((item) => item.id);
@@ -11126,6 +12967,7 @@ globalThis.CanvasRelightRender = Object.freeze({
       if (lookup(result.id)!==result) return;
       Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,svgSource:G.normalizeSvgSource(image.svgSource),
         transparency:image.transparency || '',media:null,status:'ready',error:''});
+      if (image.rawDataUrl) result.rawDataUrl = image.rawDataUrl;
       done++;
       recordHistory(result,job);
       renderGraph();
@@ -11149,7 +12991,11 @@ globalThis.CanvasRelightRender = Object.freeze({
       } else {
         for (const result of results) {
           if (controller.signal.aborted) break;
-          try { apply(result,await R.execute(target,job,{signal:controller.signal})); }
+          try {
+            const image = await R.execute(target,job,{signal:controller.signal});
+            // 画风迁移：模型只换画法，比例在本地变形（0 次调用）。
+            apply(result,job.restyleWarp ? await RestyleEditor.finish(job.restyleWarp,image) : image);
+          }
           catch (error) { fail(result,error); }
         }
       }
@@ -13723,6 +15569,9 @@ globalThis.CanvasRelightRender = Object.freeze({
       case 'le-next': return layerEditor && layerEditor.step<3 && setEditorStep(layerEditor.step+1);
       case 'le-back': return layerEditor && layerEditor.step>1 && setEditorStep(layerEditor.step-1);
       case 'le-confirm': return confirmEditor();
+      // ---- 画风迁移 ----
+      case 'restyle-new': return newRestyle(node || lookup(selected?.id));
+      case 'restyle-open': return openRestyle(node);
       // ---- 重新打光 ----
       case 'relight-open': return openRelight(node || lookup(selected?.id),event.altKey);
       case 'relight-generate': return relightGenerate(node?.type==='relight' ? node : relightCard());
@@ -14048,6 +15897,97 @@ globalThis.CanvasRelightRender = Object.freeze({
       case 'undo': return applyHistory(-1);
       case 'redo': return applyHistory(1);
     }
+  }
+
+  // ================= 画风迁移 · 比例（design-style-transfer.md，M1：0 次调用） =================
+  const canRestyle = (node) => ['reference','result'].includes(node?.type) && canRepaint(node);
+  let restyleEditor = null;
+
+  function restyleInputs(card) {
+    const {target,style} = G.restyleSources(state,card.id);
+    const usable = (node) => node && canSeeImage(node) ? {name:node.name,dataUrl:node.dataUrl} : null;
+    return {target:usable(target),style:usable(style)};
+  }
+
+  function restyleCardHtml(node) {
+    const id = esc(node.id);
+    const sources = G.restyleSources(state,node.id);
+    const slot = (source,label) => '<div class="rs-slot">' + (source && canSeeImage(source) ? '<img alt="" data-image-node="' + esc(source.id) + '">' : '<span>连接' + label + '</span>') + '<small>' + label + '</small></div>';
+    const params = G.normalizeRestyle(node.restyle);
+    return '<div class="rl-card"><div class="rs-slots">' + slot(sources.target,'目标图') + slot(sources.style,'风格图') + '</div>' +
+      '<footer class="rl-cardfoot"><span>比例强度 ' + Math.round(params.strength*100) + '% · 0 次调用</span>' +
+      '<button type="button" data-action="restyle-open" data-id="' + id + '">打开</button></footer></div>';
+  }
+
+  // 选中两张图时，先选中的是目标图。
+  function newRestyle(node) {
+    if (node?.type==='restyle') return openRestyle(node);
+    if (!canRestyle(node)) return toast('请先选中一张已就绪的图片作为目标图，再点「画风迁移」');
+    let card;
+    try { card = step(() => G.addRestyle(state,node.id)); }
+    catch (error) { return report(error); }
+    setSelection('node',card.id);
+    toast('把风格图连到这张卡片，再点「打开」调比例（⌘Z 可撤销）');
+  }
+
+  function openRestyle(card) {
+    if (restyleEditor || card?.type!=='restyle') return;
+    const inputs = restyleInputs(card);
+    if (!inputs.target) return toast('请先把目标图连到这张卡片');
+    const id = card.id;
+    const key = 'restyle:' + id;
+    let written = false;
+    history.seal();
+    restyleEditor = RestyleEditor.open({
+      name:card.name, params:G.normalizeRestyle(card.restyle), ...inputs,
+      onDescribe:localGenerationEndpoint ? async (dataUrl) => {
+        if (!await askConfirm('识别画风','将调用 1 次图像识别模型，只描述画法，不描述画面内容。','识别','scan')) return '';
+        return R.describeImage(dataUrl,{mode:'style'});
+      } : null,
+      onKeypoints:localGenerationEndpoint ? (dataUrl) => R.bodyKeypoints(dataUrl) : null,
+      onDetectAI:localGenerationEndpoint ? async (dataUrl) => {
+        if (!await askConfirm('AI 识别关键点','将调用 1 次图像识别模型，找出头顶、五官和身体关键点的位置，并判断姿势与是否斜脸。手动调过的点会保留。','识别','scan')) return null;
+        return R.detectPoints(dataUrl);
+      } : null,
+      onGenerate:({prompt,references,width,height,warp}) => {
+        const node = lookup(id);
+        if (!node) return;
+        const scale = Math.min(1,2048/Math.max(width,height));
+        const job = {version:1,id:'restyle_' + Date.now().toString(36),nodeId:id,nodeName:node.name,variants:1,fields:{subject:''},
+          output:{width:Math.round(width*scale),height:Math.round(height*scale),format:'png',background:'opaque'},references,prompt,restyleWarp:warp};
+        generate(node,null,job).catch(report);
+      },
+      onChange(params) {
+        const node = lookup(id);
+        const next = G.normalizeRestyle(params);
+        if (!node || JSON.stringify(next)===JSON.stringify(node.restyle)) return;
+        history.record(state,key);
+        written = true;
+        node.restyle = next;
+        persist();
+      },
+      onSwap() {
+        const node = lookup(id);
+        if (!node) return null;
+        history.record(state,key);
+        if (!G.swapRestyleSources(state,id)) return null;
+        written = true;
+        persist();
+        return {params:G.normalizeRestyle(node.restyle),...restyleInputs(node)};
+      },
+      onOutput(image) {
+        let result;
+        try { result = step(() => G.makeRestyleResult(state,id,image)); }
+        catch (error) { return report(error); }
+        setSelection('node',result.id);
+        toast('已输出比例图（0 次调用）');
+      },
+      onClose() {
+        restyleEditor = null;
+        history.seal();
+        if (written) renderGraph();
+      },
+    });
   }
 
   // ================= 重新打光（design-relight.md §1、§3；F4 打光卡片与检查器、F6 生成流程） =================
@@ -15450,6 +17390,7 @@ globalThis.CanvasRelightRender = Object.freeze({
       setSelection('node',event.target.dataset.node);
       if (target?.type==='text') startNoteEdit(target);
       else if (target?.type==='layers') openLayerView(target);
+      else if (target?.type==='restyle') openRestyle(target);
       else if (target?.type==='generate') focusPrompt();
     }
   });
@@ -15735,6 +17676,7 @@ globalThis.CanvasRelightRender = Object.freeze({
         event.preventDefault();
         openLayerView(node);
       } else if (event.target.closest('.node-header')) rename(node);
+      else if (node?.type==='restyle' && !event.target.closest('button,[data-action]')) openRestyle(node);
       else if (node?.type==='vision') {
         const hit = event.target.closest(nodeSelector) ? event.target : document.elementFromPoint(event.clientX,event.clientY);
         if (hit?.closest('.node-card') && !hit.closest('button,[data-action]')) openVisionDialog(node);

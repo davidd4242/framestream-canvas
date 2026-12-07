@@ -15,6 +15,8 @@
   const repaintRole = '局部重绘';
   const layerRole = '图层拆分';
   const relightSourceRole = '打光源图';
+  const restyleTargetRole = '迁移目标图';
+  const restyleStyleRole = '迁移风格图';
   const ocrRole = '图片转文字';
   const visionImageRole = '识别参考图';
   const visionTextRole = '识别文本';
@@ -27,10 +29,10 @@
   const maxOutputSide = 8192;
   const maxOutputPixels = 32_000_000;
   const historyLimit = 50;
-  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组', relight: '打光' };
+  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组', relight: '打光', restyle: '画风迁移' };
   const nodePins = {
     reference: '#67dfd0', generate: '#5faef2', result: '#efa270', text: '#c7a5e8', vision: '#c7a5e8', agent: '#9fa9f0', layers: '#e6bd72',
-    relight: '#f3d67a',
+    relight: '#f3d67a', restyle: '#f29ac0',
   };
   const outgoingRoles = {
     reference: { generate: roles[0], text: ocrRole, vision: visionImageRole, agent: agentImageRole },
@@ -241,7 +243,7 @@
   function mediaCardSize(node) {
     if (node.type === 'generate') return { width: 296, height: 192 };
     if (node.type === 'vision') return { width: 312, height: 300 };
-    if (node.type === 'relight') return { width: 280, height: 260 };
+    if (node.type === 'relight' || node.type === 'restyle') return { width: 280, height: 260 };
     if (['text', 'agent'].includes(node.type)) return { width: 284, height: 176 };
     const maxWidth = node.type === 'result' ? 258 : 232;
     const placeholderHeight = node.type === 'result' ? 168 : 152;
@@ -578,6 +580,53 @@
     return {prompt,source:{dataUrl:source},mask:{dataUrl:mask}};
   }
 
+  // 画风迁移卡片参数（design-style-transfer.md §6）。关键点为归一化坐标；坏数据一律规范化。
+  const restyleMetricKeys = Object.freeze(['heads', 'legRatio', 'shoulder', 'faceWidth', 'eyeWidth', 'eyeHeight', 'eyeGap', 'eyePos', 'mouthPos']);
+  const restylePresetKeys = Object.freeze(['q3', 'moe5', 'std65', 'real75']);
+
+  function restylePoints(value) {
+    if (!isRecord(value)) return null;
+    const entries = Object.entries(value).slice(0, 40).filter(([key, p]) => /^[A-Za-z]{1,20}$/.test(key)
+      && Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+    if (!entries.length) return null;
+    return Object.fromEntries(entries.map(([key, p]) => [key, [Math.min(1, Math.max(0, p[0])), Math.min(1, Math.max(0, p[1]))]]));
+  }
+
+  // 用户手动调过的点名，重新识别时保留。
+  function restyleManual(value) {
+    return Array.isArray(value) ? [...new Set(value.filter((name) => typeof name === 'string' && /^[A-Za-z]{1,20}$/.test(name)))].slice(0, 40) : [];
+  }
+
+  // 自动识别给出的每点置信度（0–1），编辑器据此把没把握的点标黄。
+  function restyleConfidence(value) {
+    if (!isRecord(value)) return {};
+    return Object.fromEntries(Object.entries(value).slice(0, 40)
+      .filter(([key, c]) => /^[A-Za-z]{1,20}$/.test(key) && Number.isFinite(c))
+      .map(([key, c]) => [key, Math.round(Math.min(1, Math.max(0, c)) * 100) / 100]));
+  }
+
+  function normalizeRestyle(value) {
+    const source = isRecord(value) ? value : {};
+    const part = (key) => isRecord(source[key]) ? source[key] : {};
+    const overrides = Object.fromEntries(restyleMetricKeys
+      .filter((key) => Number.isFinite(part('overrides')[key]) && part('overrides')[key] > 0 && part('overrides')[key] <= 12)
+      .map((key) => [key, part('overrides')[key]]));
+    return {
+      points: { target: restylePoints(part('points').target), style: restylePoints(part('points').style) },
+      bodyUnmeasured: { target: part('bodyUnmeasured').target === true, style: part('bodyUnmeasured').style === true },
+      turned: { target: part('turned').target === true, style: part('turned').style === true },
+      manual: { target: restyleManual(part('manual').target), style: restyleManual(part('manual').style) },
+      confidence: { target: restyleConfidence(part('confidence').target), style: restyleConfidence(part('confidence').style) },
+      strength: Number.isFinite(source.strength) ? Math.min(1, Math.max(0, source.strength)) : 0.8,
+      preset: restylePresetKeys.includes(source.preset) ? source.preset : '',
+      overrides,
+      notes: Array.from(string(source.notes).replaceAll('\0', '')).slice(0, 2000).join(''),
+      detail: ['strict', 'balanced', 'loose'].includes(source.detail) ? source.detail : 'balanced',
+      wholeStyle: source.wholeStyle === true,
+      force: ['light', 'medium', 'strong'].includes(source.force) ? source.force : 'medium',
+    };
+  }
+
   function addNode(state, type, overrides = {}, interruptLayers = false) {
     if (!Object.hasOwn(nodeNames, type)) throw new Error('未知的节点类型');
 
@@ -599,7 +648,7 @@
       resolution: resolutions.includes(overrides.resolution) ? overrides.resolution : '1K',
       customWidth: overrides.customWidth ?? 1024,
       customHeight: overrides.customHeight ?? 1024,
-      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) || type === 'relight' ? 'ready' : 'waiting'),
+      status: statuses.includes(overrides.status) ? overrides.status : (hasImage({ dataUrl }) || type === 'relight' || type === 'restyle' ? 'ready' : 'waiting'),
       error: string(overrides.error),
       job: type === 'relight' ? null : normalizeJob(overrides.job),
       example: overrides.example === true,
@@ -638,6 +687,7 @@
       // The card shows a live render, never an image of its own; its source is whatever feeds it.
       Object.assign(node, { dataUrl: '', width: 0, height: 0, sourceId: identifier(overrides.sourceId), relight: normalizeRelight(overrides.relight) });
     }
+    if (type === 'restyle') Object.assign(node, { dataUrl: '', width: 0, height: 0, job: null, restyle: normalizeRestyle(overrides.restyle) });
     state.nodes.push(node);
     return node;
   }
@@ -657,7 +707,7 @@
   }
 
   function rolesFrom(source, restoring = false) {
-    if (source.type === 'relight') return relightOutgoing;
+    if (source.type === 'relight' || source.type === 'restyle') return relightOutgoing;
     if (source.type === 'result') return canReference(source) || restoring ? outgoingRoles.reference : undefined;
     return outgoingRoles[source.type];
   }
@@ -681,6 +731,14 @@
     if (target.type === 'relight' && (canReference(source) || (restoring && source.type === 'result'))) {
       purpose = relightSourceRole;
     }
+    if (target.type === 'restyle' && (canReference(source) || (restoring && source.type === 'result'))) {
+      // 两个输入口：优先用指定的那个，否则目标图在前、风格图在后。
+      const used = state.edges.filter((edge) => edge.target === targetId).map((edge) => edge.role);
+      const wanted = role === restyleTargetRole || role === restyleStyleRole ? role : used.includes(restyleTargetRole) ? restyleStyleRole : restyleTargetRole;
+      if (used.includes(wanted)) throw new Error('画风迁移只接受一张目标图和一张风格图');
+      assertAcyclic(state, sourceId, targetId);
+      return { purpose: wanted };
+    }
     if (purpose === roles[0]) {
       purpose = role ?? purpose;
       if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
@@ -693,6 +751,8 @@
     } else if (!purpose) {
       if (target.type === 'relight') throw new Error('打光只接受一张参考图或已完成的结果作为图片来源');
       if (source.type === 'relight') throw new Error('打光只能输出到结果节点');
+      if (target.type === 'restyle') throw new Error('画风迁移只接受参考图或已完成的结果');
+      if (source.type === 'restyle') throw new Error('画风迁移只能输出到结果节点');
       throw new Error('参考图或已完成结果可以连到生图、文本、图像识别、Agent、图层组或打光，图像识别可以连到文本节点或 Agent，文本可以连到生图或 Agent，Agent 可以连到文本、生图或 Agent，生图节点可以连到结果节点');
     }
 
@@ -1026,7 +1086,7 @@
     }
     for (const edge of Array.isArray(source.edges) ? source.edges : []) {
       if (!edge) continue;
-      const role = roles.includes(edge.role) || edge.role===repaintRole ? edge.role : undefined;
+      const role = roles.includes(edge.role) || [repaintRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
       try {
         connectNodes(state, identifier(edge.source), identifier(edge.target), role, identifier(edge.id), true);
       } catch {
@@ -1251,6 +1311,62 @@
     return result;
   }
 
+  // 画风迁移卡片的两个输入（未连接为 null）。
+  function restyleSources(state, restyleId) {
+    const pick = (role) => {
+      const edge = state.edges.find((item) => item.target === restyleId && item.role === role);
+      return (edge && nodeById(state, edge.source)) || null;
+    };
+    return { target: pick(restyleTargetRole), style: pick(restyleStyleRole) };
+  }
+
+  // 在目标图右侧新建卡片并接上目标图，风格图可选。
+  function addRestyle(state, targetId, styleId = '') {
+    const target = nodeById(state, targetId);
+    if (!target || !canReference(target) || !hasImage(target)) throw new Error('请选择要迁移的目标图片。');
+    const node = addNode(state, 'restyle', downstreamPosition(state, target));
+    try {
+      connect(state, target.id, node.id, restyleTargetRole);
+      if (styleId) connect(state, styleId, node.id, restyleStyleRole);
+    } catch (error) {
+      removeNode(state, node.id);
+      throw error;
+    }
+    return node;
+  }
+
+  // 交换两张输入图；关键点与不可测标记跟着图走。
+  function swapRestyleSources(state, restyleId) {
+    const node = nodeById(state, restyleId);
+    if (node?.type !== 'restyle') return false;
+    const edges = state.edges.filter((edge) => edge.target === restyleId);
+    if (!edges.length) return false;
+    for (const edge of edges) edge.role = edge.role === restyleTargetRole ? restyleStyleRole : restyleTargetRole;
+    const params = normalizeRestyle(node.restyle);
+    node.restyle = {
+      ...params,
+      points: { target: params.points.style, style: params.points.target },
+      bodyUnmeasured: { target: params.bodyUnmeasured.style, style: params.bodyUnmeasured.target },
+      turned: { target: params.turned.style, style: params.turned.target },
+      manual: { target: params.manual.style, style: params.manual.target },
+      confidence: { target: params.confidence.style, style: params.confidence.target },
+    };
+    return true;
+  }
+
+  // 卡片下游结果：比例变形直接带图（0 次调用）；画风重绘带冻结的生图任务。
+  function makeRestyleResult(state, restyleId, image, job = null) {
+    const card = nodeById(state, restyleId);
+    if (card?.type !== 'restyle') throw new Error('请选择画风迁移卡片');
+    if (!job && !hasImage(image)) throw new Error('没有可输出的图片');
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, card), name: `${card.name}${job ? '结果' : '比例'}`,
+      dataUrl: job ? '' : image.dataUrl, width: job ? job.output.width : image.width, height: job ? job.output.height : image.height, job,
+    });
+    connect(state, card.id, result.id);
+    return result;
+  }
+
   function addLayerGroup(state, sourceId, plan) {
     const source = nodeById(state, sourceId);
     if (!source || !canReference(source) || !hasImage(source)) throw new Error('请选择要拆分的图片。');
@@ -1466,7 +1582,7 @@
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
     dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, normalizeRelight, addRelight, relightOf, relightSource,
-    updateRelight, relightCheckpointKey, makeRelightResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
+    updateRelight, relightCheckpointKey, makeRelightResult, normalizeRestyle, addRestyle, restyleSources, swapRestyleSources, makeRestyleResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
     setPartLabel, addPart, renamePart, mergeParts, removePart,

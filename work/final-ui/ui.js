@@ -73,8 +73,8 @@
   const formatTitles = {'png-transparent':'透明 PNG','png-opaque':'不透明 PNG','svg':'SVG'};
   const transparencyTitles = {native:'原生透明 PNG',matte:'本地去底 PNG'};
   const correctionFields = [['saturation','饱和度'],['brightness','明度'],['contrast','对比度']];
-  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent'],layers:['图层组','layers','layers'],relight:['打光','relight','relight']};
-  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点',relight:'打光卡片'};
+  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent'],layers:['图层组','layers','layers'],relight:['打光','relight','relight'],restyle:['画风迁移','swap','restyle']};
+  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点',relight:'打光卡片',restyle:'画风迁移卡片'};
 
   const jobsInFlight = new Map();
   const optimizingPrompts = new Set();
@@ -605,6 +605,7 @@
       tools = (image ? floatTool('preview','preview','预览',id) : '') +
         (canRepaint(node) ? floatTool('edit','repaint-open','局部重绘',id) : '') +
         (canRelight(node) ? floatTool('relight','relight-open','重新打光（按住 ⌥ 点击总是新建一张）',id) : '') +
+        (canRestyle(node) ? floatTool('swap','restyle-new','画风迁移（以此图为目标）',id) : '') +
         (canRecompose(node) ? floatTool('swap','relight-compose',composeToggleLabel(node),id) : '') +
         (image ? floatTool('download','download-result','下载',id) : '') +
         (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
@@ -615,6 +616,8 @@
         (maskKernel() && node.labelMap && !layerRuns.has(node.id) ? floatTool('edit','layer-edit-mask','编辑蒙版',id) : '') + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='relight') {
       tools = (relightRuns.has(id) ? floatTool('stop','relight-cancel','取消打光',id) : floatTool('spark','relight-generate','生成重新打光',id)) + floatTool('copy','node-copy','复制',id);
+    } else if (node.type==='restyle') {
+      tools = floatTool('expand','restyle-open','打开比例编辑器（双击）',id) + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='generate') {
       tools = floatTool('spark','optimize-prompt','优化提示词',id) + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='vision') {
@@ -669,8 +672,8 @@
   }
 
   function port(node,direction) {
-    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口'};
-    const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口',relight:'打光结果输出端口'};
+    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口',restyle:'画风迁移输入端口（目标图、风格图）'};
+    const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口',relight:'打光结果输出端口',restyle:'比例图输出端口'};
     const label = direction === 'in' ? inputs[node.type] : outputs[node.type] || '输出端口';
     return '<button type="button" class="port ' + direction + '" data-port="' + direction + '" aria-label="' + esc(node.name + ' ' + label) + '" aria-haspopup="menu" title="' +
       (direction==='out' ? '引用该节点生成' : '添加上游') + '（也可拖出连线；聚焦后按 Enter 打开菜单）">' + icon('plus') + '</button>';
@@ -816,6 +819,10 @@
       const source = G.relightSource(state,node.id);
       return common.concat(source?.id || '',source?.name || '',relightRunText(node),relightRuns.has(node.id));
     }
+    if (node.type==='restyle') {
+      const {target,style} = G.restyleSources(state,node.id);
+      return common.concat(target?.id || '',target?.name || '',target?.dataUrl?.length || 0,style?.id || '',style?.name || '',style?.dataUrl?.length || 0,JSON.stringify([node.restyle?.strength,node.restyle?.preset]));
+    }
     return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),
       node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id),node.relightCheck?.mode || '',node.relightCheck?.drift ?? '',Boolean(node.rawDataUrl));
   }
@@ -883,6 +890,8 @@
       content = layersCard(node);
     } else if (node.type==='relight') {
       content = relightCardHtml(node);
+    } else if (node.type==='restyle') {
+      content = restyleCardHtml(node);
     } else {
       const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
       const meta = failure ? '失败：' + failure : node.status === 'running' ? '生成中' : shownSize(node.width,node.height);
@@ -1474,7 +1483,7 @@
     placeMenu(anchor,'<div class="menu-title">上传</div>' + row('upload','上传','upload','图片 / PSD / 视频 / 文档') +
       '<div class="menu-title">新增节点</div>' + row('new-text','文字','document') + row('new','图片生成','image') +
       row('new-vision','图像识别','scan') + row('new-agent','Agent 节点','network') +
-      '<div class="menu-title">辅助工具</div>' + row('focus-edit-any','图片编辑器（局部重绘）','edit') + row('relight-open','重新打光','relight','先选中图片'),{kind:'new-node',side:'right'});
+      '<div class="menu-title">辅助工具</div>' + row('focus-edit-any','图片编辑器（局部重绘）','edit') + row('relight-open','重新打光','relight','先选中图片') + row('restyle-new','画风迁移','swap','先选中目标图'),{kind:'new-node',side:'right'});
   }
 
   function openWireMenu(wire,event,point) {
@@ -1576,6 +1585,8 @@
       (image ? row('new-vision-from','连接图像识别','scan') : '') +
       (canSplitNode(node) ? row('layer-split','图层拆分','layers') : '') +
       (canRelight(node) ? row('relight-open','重新打光','relight') : '') +
+      (canRestyle(node) ? row('restyle-new','画风迁移','swap') : '') +
+      (node.type==='restyle' ? row('restyle-open','打开比例编辑器','expand') : '') +
       (canRecompose(node) ? row('relight-compose',composeToggleLabel(node),'swap','0 次调用') : '') +
       (node.type==='relight' ? (relightRuns.has(node.id) ? row('relight-cancel','取消打光','stop') : row('relight-generate','生成重新打光','spark')) : '') +
       (node.type==='layers' ? row('layer-view','图层视图','layers','双击') : '');
@@ -2226,11 +2237,11 @@
   // 应用内确认（替代 window.confirm：桌面应用等宿主可能屏蔽原生对话框并直接返回 false）。
   // 「取消」、关闭按钮、Esc 都算否。
   let pendingConfirm = null;
-  function askConfirm(title,text,okLabel) {
+  function askConfirm(title,text,okLabel,mark='trash') {
     answerConfirm(false);
     return new Promise((resolve) => {
       showDialog(title,'<p>' + esc(text) + '</p><div class="inline-actions"><button type="button" class="button generate-button" data-action="confirm-ok">' +
-        icon('trash') + esc(okLabel) + '</button>' + button(null,'close-dialog','取消') + '</div>');
+        icon(mark) + esc(okLabel) + '</button>' + button(null,'close-dialog','取消') + '</div>');
       pendingConfirm = resolve;
       $('#dialog [data-action="confirm-ok"]')?.focus();
     });
@@ -2253,14 +2264,15 @@
     } catch { /* history is best effort */ }
   }
 
-  async function generate(node, retryResult) {
+  async function generate(node, retryResult, prepared) {
     if (!node || jobsInFlight.has(node.id)) return;
-    const job = retryResult?.job ?? G.buildJob(state,node.id);
+    const job = retryResult?.job ?? prepared ?? G.buildJob(state,node.id);
     if (!job.references.length && !job.textReferences?.length && !Object.values(job.fields).some((value) => value.trim())) throw new Error('请先填写提示词或连接参考素材');
-    const count = retryResult ? 1 : variantsOf(node);
-    const confirmed = count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
+    const count = retryResult || prepared ? 1 : variantsOf(node);
+    // 画风重绘每次都确认。
+    const confirmed = prepared || node.type==='restyle' ? await askConfirm('画风重绘','将调用 1 次本机生图模型（' + job.references.length + ' 张参考图），可能消耗积分。','调用 1 次','spark') : count>1 || needsGenerationConfirm() ? await confirmGeneration(count) : true;
     if (!confirmed || lookup(node.id)!==node || jobsInFlight.has(node.id)) return;
-    const results = retryResult ? [retryResult] : step(() => Array.from({length:count},() => G.makeResult(state,node.id,job)));
+    const results = retryResult ? [retryResult] : step(() => Array.from({length:count},() => prepared ? G.makeRestyleResult(state,node.id,null,job) : G.makeResult(state,node.id,job)));
     const target = generationTarget();
     const controller = new AbortController();
     const resultIds = results.map((item) => item.id);
@@ -2287,6 +2299,7 @@
       if (lookup(result.id)!==result) return;
       Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,svgSource:G.normalizeSvgSource(image.svgSource),
         transparency:image.transparency || '',media:null,status:'ready',error:''});
+      if (image.rawDataUrl) result.rawDataUrl = image.rawDataUrl;
       done++;
       recordHistory(result,job);
       renderGraph();
@@ -2310,7 +2323,11 @@
       } else {
         for (const result of results) {
           if (controller.signal.aborted) break;
-          try { apply(result,await R.execute(target,job,{signal:controller.signal})); }
+          try {
+            const image = await R.execute(target,job,{signal:controller.signal});
+            // 画风迁移：模型只换画法，比例在本地变形（0 次调用）。
+            apply(result,job.restyleWarp ? await RestyleEditor.finish(job.restyleWarp,image) : image);
+          }
           catch (error) { fail(result,error); }
         }
       }
@@ -4884,6 +4901,9 @@
       case 'le-next': return layerEditor && layerEditor.step<3 && setEditorStep(layerEditor.step+1);
       case 'le-back': return layerEditor && layerEditor.step>1 && setEditorStep(layerEditor.step-1);
       case 'le-confirm': return confirmEditor();
+      // ---- 画风迁移 ----
+      case 'restyle-new': return newRestyle(node || lookup(selected?.id));
+      case 'restyle-open': return openRestyle(node);
       // ---- 重新打光 ----
       case 'relight-open': return openRelight(node || lookup(selected?.id),event.altKey);
       case 'relight-generate': return relightGenerate(node?.type==='relight' ? node : relightCard());
@@ -5209,6 +5229,97 @@
       case 'undo': return applyHistory(-1);
       case 'redo': return applyHistory(1);
     }
+  }
+
+  // ================= 画风迁移 · 比例（design-style-transfer.md，M1：0 次调用） =================
+  const canRestyle = (node) => ['reference','result'].includes(node?.type) && canRepaint(node);
+  let restyleEditor = null;
+
+  function restyleInputs(card) {
+    const {target,style} = G.restyleSources(state,card.id);
+    const usable = (node) => node && canSeeImage(node) ? {name:node.name,dataUrl:node.dataUrl} : null;
+    return {target:usable(target),style:usable(style)};
+  }
+
+  function restyleCardHtml(node) {
+    const id = esc(node.id);
+    const sources = G.restyleSources(state,node.id);
+    const slot = (source,label) => '<div class="rs-slot">' + (source && canSeeImage(source) ? '<img alt="" data-image-node="' + esc(source.id) + '">' : '<span>连接' + label + '</span>') + '<small>' + label + '</small></div>';
+    const params = G.normalizeRestyle(node.restyle);
+    return '<div class="rl-card"><div class="rs-slots">' + slot(sources.target,'目标图') + slot(sources.style,'风格图') + '</div>' +
+      '<footer class="rl-cardfoot"><span>比例强度 ' + Math.round(params.strength*100) + '% · 0 次调用</span>' +
+      '<button type="button" data-action="restyle-open" data-id="' + id + '">打开</button></footer></div>';
+  }
+
+  // 选中两张图时，先选中的是目标图。
+  function newRestyle(node) {
+    if (node?.type==='restyle') return openRestyle(node);
+    if (!canRestyle(node)) return toast('请先选中一张已就绪的图片作为目标图，再点「画风迁移」');
+    let card;
+    try { card = step(() => G.addRestyle(state,node.id)); }
+    catch (error) { return report(error); }
+    setSelection('node',card.id);
+    toast('把风格图连到这张卡片，再点「打开」调比例（⌘Z 可撤销）');
+  }
+
+  function openRestyle(card) {
+    if (restyleEditor || card?.type!=='restyle') return;
+    const inputs = restyleInputs(card);
+    if (!inputs.target) return toast('请先把目标图连到这张卡片');
+    const id = card.id;
+    const key = 'restyle:' + id;
+    let written = false;
+    history.seal();
+    restyleEditor = RestyleEditor.open({
+      name:card.name, params:G.normalizeRestyle(card.restyle), ...inputs,
+      onDescribe:localGenerationEndpoint ? async (dataUrl) => {
+        if (!await askConfirm('识别画风','将调用 1 次图像识别模型，只描述画法，不描述画面内容。','识别','scan')) return '';
+        return R.describeImage(dataUrl,{mode:'style'});
+      } : null,
+      onKeypoints:localGenerationEndpoint ? (dataUrl) => R.bodyKeypoints(dataUrl) : null,
+      onDetectAI:localGenerationEndpoint ? async (dataUrl) => {
+        if (!await askConfirm('AI 识别关键点','将调用 1 次图像识别模型，找出头顶、五官和身体关键点的位置，并判断姿势与是否斜脸。手动调过的点会保留。','识别','scan')) return null;
+        return R.detectPoints(dataUrl);
+      } : null,
+      onGenerate:({prompt,references,width,height,warp}) => {
+        const node = lookup(id);
+        if (!node) return;
+        const scale = Math.min(1,2048/Math.max(width,height));
+        const job = {version:1,id:'restyle_' + Date.now().toString(36),nodeId:id,nodeName:node.name,variants:1,fields:{subject:''},
+          output:{width:Math.round(width*scale),height:Math.round(height*scale),format:'png',background:'opaque'},references,prompt,restyleWarp:warp};
+        generate(node,null,job).catch(report);
+      },
+      onChange(params) {
+        const node = lookup(id);
+        const next = G.normalizeRestyle(params);
+        if (!node || JSON.stringify(next)===JSON.stringify(node.restyle)) return;
+        history.record(state,key);
+        written = true;
+        node.restyle = next;
+        persist();
+      },
+      onSwap() {
+        const node = lookup(id);
+        if (!node) return null;
+        history.record(state,key);
+        if (!G.swapRestyleSources(state,id)) return null;
+        written = true;
+        persist();
+        return {params:G.normalizeRestyle(node.restyle),...restyleInputs(node)};
+      },
+      onOutput(image) {
+        let result;
+        try { result = step(() => G.makeRestyleResult(state,id,image)); }
+        catch (error) { return report(error); }
+        setSelection('node',result.id);
+        toast('已输出比例图（0 次调用）');
+      },
+      onClose() {
+        restyleEditor = null;
+        history.seal();
+        if (written) renderGraph();
+      },
+    });
   }
 
   // ================= 重新打光（design-relight.md §1、§3；F4 打光卡片与检查器、F6 生成流程） =================
@@ -6611,6 +6722,7 @@
       setSelection('node',event.target.dataset.node);
       if (target?.type==='text') startNoteEdit(target);
       else if (target?.type==='layers') openLayerView(target);
+      else if (target?.type==='restyle') openRestyle(target);
       else if (target?.type==='generate') focusPrompt();
     }
   });
@@ -6896,6 +7008,7 @@
         event.preventDefault();
         openLayerView(node);
       } else if (event.target.closest('.node-header')) rename(node);
+      else if (node?.type==='restyle' && !event.target.closest('button,[data-action]')) openRestyle(node);
       else if (node?.type==='vision') {
         const hit = event.target.closest(nodeSelector) ? event.target : document.elementFromPoint(event.clientX,event.clientY);
         if (hit?.closest('.node-card') && !hit.closest('button,[data-action]')) openVisionDialog(node);

@@ -82,10 +82,10 @@ class DescribeImageTests(unittest.TestCase):
 
         self.http.return_value.getresponse.side_effect = getresponse
 
-    def describe(self):
-        headers = (b"POST /describe-image HTTP/1.1\r\nHost: 127.0.0.1:9\r\n"
-                   b"Origin: http://127.0.0.1:9\r\nContent-Type: application/octet-stream\r\n"
-                   b"Content-Length: %d\r\n\r\n" % len(PNG))
+    def describe(self, query="", *, host="127.0.0.1:9", origin="http://127.0.0.1:9"):
+        headers = (f"POST /describe-image{query} HTTP/1.1\r\nHost: {host}\r\n"
+                   f"Origin: {origin}\r\nContent-Type: application/octet-stream\r\n"
+                   f"Content-Length: {len(PNG)}\r\n\r\n").encode("ascii")
         connection = Mock()
         connection.makefile.return_value = BytesIO(headers + PNG)
         received = bytearray()
@@ -116,6 +116,102 @@ class DescribeImageTests(unittest.TestCase):
             with self.subTest(parameter_keyword=keyword):
                 self.assertIn(keyword, parameter_requirements)
 
+    def test_empty_query_still_uses_the_detailed_prompt(self):
+        self.model_replies_with("整体：暖色插画。")
+        self.assertEqual(self.describe("?"), (200, {"text": "整体：暖色插画。"}))
+        body = self.http.return_value.request.call_args.args[2]
+        self.assertEqual(json.loads(body)["params"]["arguments"]["prompt"], CONFIG["DESCRIBE_IMAGE_PROMPT"])
+
+    def test_style_mode_sends_a_technique_only_prompt(self):
+        text = "线稿：用细的同色系深色线。线宽 2/5，线色深度 2/5\n本图没有：纯黑粗描边。"
+        self.model_replies_with(text)
+        self.assertEqual(self.describe("?mode=style"), (200, {"text": text}))
+        body = self.http.return_value.request.call_args.args[2]
+        params = json.loads(body)["params"]
+        self.assertEqual(params["name"], "analyze_image")
+        prompt = params["arguments"]["prompt"]
+        self.assertEqual(prompt, CONFIG["DESCRIBE_STYLE_PROMPT"])
+        self.assertNotEqual(prompt, CONFIG["DESCRIBE_IMAGE_PROMPT"])
+        forbidden_content = prompt.split("禁止描述任何画面内容", 1)[1].split("。", 1)[0]
+        for keyword in ("人物身份", "发型款式", "服装", "动物耳", "尾巴", "光环", "姿势", "道具", "背景物", "文字", "水印"):
+            with self.subTest(forbidden=keyword):
+                self.assertIn(keyword, forbidden_content)
+        self.assertEqual([line.split("：")[0] for line in prompt.splitlines() if "：<" in line],
+                         ["线稿", "阴影", "高光", "配色", "皮肤", "眼睛", "头发", "质感", "本图没有"])
+        for keyword in ("线宽 N/5", "线色深度 N/5", "反差 N/5", "边缘硬度 N/5", "层数 N", "强度 N/5",
+                        "饱和度 N/5", "对比 N/5", "3/5", "白底常见商业二次元立绘", "忽略背景色",
+                        "纯黑、深灰、深棕、同色系深色、彩色线", "本图没有", "无法判断", "纯文本", "不超过 1200 字"):
+            with self.subTest(required=keyword):
+                self.assertIn(keyword, prompt)
+
+    def describe_points(self, text):
+        with patch.dict(CONFIG, {"MagpieVisionClient": Mock()}) as config:
+            factory = config["MagpieVisionClient"]
+            client = factory.return_value
+            client.call.return_value = ({"text": text}, "")
+            response = self.describe("?mode=points")
+            factory.assert_called_once()
+            client.connect.assert_called_once_with()
+            client.call.assert_called_once_with("analyze_image", {
+                "image": str(factory.call_args.args[0] / "model-input.png"),
+                "prompt": CONFIG["DESCRIBE_POINTS_PROMPT"],
+            })
+        self.http.assert_not_called()
+        return response
+
+    def test_points_mode_returns_normalized_points_without_text(self):
+        names = (
+            "headTop", "chin", "faceL", "faceR", "eyeLOut", "eyeLIn", "eyeLTop", "eyeLBottom",
+            "eyeROut", "eyeRIn", "eyeRTop", "eyeRBottom", "mouth", "neck", "shoulderL", "shoulderR",
+            "hipL", "hipR", "kneeL", "kneeR", "footL", "footR",
+        )
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, CONFIG["DESCRIBE_POINTS_PROMPT"])
+        payload = {"points": {"headTop": [0.4, 0.1], "footR": [1.2, -0.1], "chin": None},
+                   "pose": "standing", "turned": True, "bodyVisible": True}
+        expected = payload | {"points": dict.fromkeys(names) | payload["points"] | {"footR": [1, 0]}}
+        for text in (json.dumps(payload), f" \n```json\n{json.dumps(payload)}\n``` \n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.describe_points(text), (200, expected))
+
+    def test_points_mode_discards_invalid_points_and_flags(self):
+        text = json.dumps({
+            "points": {"headTop": ["0.4", 0.1], "chin": [float("nan"), 0.2], "faceL": [0.1, 0.2, 0.3],
+                       "faceR": [True, 0.2], "mouth": [0.3, float("inf")], "unknown": [0.4, 0.5]},
+            "pose": "sitting", "turned": "true", "bodyVisible": 1,
+        })
+        status, result = self.describe_points(text)
+        self.assertEqual(status, 200)
+        self.assertEqual(result, {"points": dict.fromkeys(CONFIG["DESCRIBE_POINT_NAMES"]),
+                                  "pose": "other", "turned": False, "bodyVisible": False})
+
+    def test_points_mode_rejects_invalid_model_json(self):
+        for text in ("我无法识别关键点。", "[]", '{"points": []}', '{"points":'):
+            with self.subTest(text=text):
+                status, result = self.describe_points(text)
+                self.assertEqual(status, 502)
+                self.assertIn("未返回有效的关键点", result["error"])
+
+    def test_rejects_invalid_or_repeated_modes_before_calling_the_model(self):
+        for query in ("?mode=landmarks", "?mode=STYLE", "?mode=", "?mode", "?mode=style&mode=style",
+                      "?mode=style&mode=", "?mode=&mode=style", "?mode=style&%6Dode=style", "?mode=style&other=1",
+                      "?mode=points&mode=style", "?mode=points&mode=points", "?mode=points&", "?other=1"):
+            with self.subTest(query=query):
+                self.assertEqual(self.describe(query),
+                                 (400, {"error": "图片识别仅支持单个 mode=style 或 mode=points 查询参数。"}))
+        self.http.assert_not_called()
+
+    def test_style_mode_reuses_host_origin_validation_and_the_description_slot(self):
+        for headers in ({"host": "localhost:9"}, {"origin": "http://localhost:9"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.describe("?mode=style", **headers),
+                                 (403, {"error": "此接口仅供当前本机画布使用。"}))
+        with CONFIG["DESCRIBE_IMAGE_SLOT"]:
+            self.assertEqual(self.describe("?mode=style"),
+                             (429, {"error": "已有图片正在识别，请等待当前识别完成后重试。"}))
+        self.http.assert_not_called()
+
     def test_accepts_long_descriptions_through_the_limit(self):
         self.assertEqual(CONFIG["DESCRIBE_IMAGE_TEXT_LIMIT"], 24000)
         for sse in (True, False):
@@ -127,12 +223,13 @@ class DescribeImageTests(unittest.TestCase):
                     self.assertEqual(self.describe(), (200, {"text": text}))
 
     def test_returns_502_above_the_limit(self):
-        for sse in (True, False):
-            with self.subTest(sse=sse):
-                self.model_replies_with("蓝" * 24001, sse=sse)
-                status, result = self.describe()
-                self.assertEqual(status, 502)
-                self.assertIn("未返回有效描述", result["error"])
+        for query in ("", "?mode=style"):
+            for sse in (True, False):
+                with self.subTest(query=query, sse=sse):
+                    self.model_replies_with("蓝" * 24001, sse=sse)
+                    status, result = self.describe(query)
+                    self.assertEqual(status, 502)
+                    self.assertIn("未返回有效描述", result["error"])
 
     def test_uses_180_second_socket_timeout_and_accepts_sse_after_120_seconds(self):
         self.assertEqual(CONFIG["DESCRIBE_IMAGE_TIMEOUT"], 180)
@@ -152,13 +249,14 @@ class DescribeImageTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in self.timer.call_args_list], [180, 175, 175])
 
     def test_returns_504_at_the_deadline_or_on_socket_timeout(self):
-        for sse in (True, False):
-            for socket_timeout in (False, True):
-                with self.subTest(sse=sse, socket_timeout=socket_timeout):
-                    self.model_replies_with("光影：侧光。", sse=sse, elapsed=180, socket_timeout=socket_timeout)
-                    status, result = self.describe()
-                    self.assertEqual(status, 504)
-                    self.assertIn("超时", result["error"])
+        for query in ("", "?mode=style"):
+            for sse in (True, False):
+                for socket_timeout in (False, True):
+                    with self.subTest(query=query, sse=sse, socket_timeout=socket_timeout):
+                        self.model_replies_with("光影：侧光。", sse=sse, elapsed=180, socket_timeout=socket_timeout)
+                        status, result = self.describe(query)
+                        self.assertEqual(status, 504)
+                        self.assertIn("超时", result["error"])
 
 
 if __name__ == "__main__":

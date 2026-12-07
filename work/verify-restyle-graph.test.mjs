@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const G = new Function(readFileSync(new URL('./graph.js', import.meta.url), 'utf8') + '\nreturn CanvasGraph;')();
+const png = 'data:image/png;base64,iVBORw0KGgo=';
+const board = () => {
+  const state = G.create({});
+  const a = G.addNode(state, 'reference', { name: '目标', dataUrl: png, width: 10, height: 20 });
+  const b = G.addNode(state, 'reference', { name: '风格', dataUrl: png, width: 10, height: 20 });
+  return { state, a, b };
+};
+
+test('两个输入口按连线顺序分配，第三张被拒绝', () => {
+  const { state, a, b } = board();
+  const card = G.addRestyle(state, a.id);
+  G.connect(state, b.id, card.id);
+  const sources = G.restyleSources(state, card.id);
+  assert.equal(sources.target, a);
+  assert.equal(sources.style, b);
+  const c = G.addNode(state, 'reference', { dataUrl: png });
+  assert.throws(() => G.connect(state, c.id, card.id), /一张目标图/);
+});
+
+test('互换时关键点跟着图走；草稿往返保留角色', () => {
+  const { state, a, b } = board();
+  const card = G.addRestyle(state, a.id, b.id);
+  card.restyle = G.normalizeRestyle({ points: { target: { chin: [0.5, 0.2] } }, bodyUnmeasured: { target: true }, strength: 9,
+    manual: { target: ['chin'] }, confidence: { target: { chin: 0.4 } } });
+  assert.equal(card.restyle.strength, 1);
+  assert.ok(G.swapRestyleSources(state, card.id));
+  assert.equal(G.restyleSources(state, card.id).target, b);
+  assert.deepEqual(card.restyle.points.style, { chin: [0.5, 0.2] });
+  assert.equal(card.restyle.bodyUnmeasured.style, true);
+  assert.deepEqual(card.restyle.manual.style, ['chin']);
+  assert.deepEqual(card.restyle.confidence.style, { chin: 0.4 });
+  const restored = G.create(JSON.parse(JSON.stringify(state)));
+  assert.equal(G.restyleSources(restored, card.id).target.id, b.id);
+  assert.equal(G.restyleSources(restored, card.id).style.id, a.id);
+});
+
+test('输出结果节点、复制粘贴与撤销', () => {
+  const { state, a, b } = board();
+  const card = G.addRestyle(state, a.id, b.id);
+  const history = G.createHistory();
+  history.record(state, 'restyle:x');
+  card.restyle = G.normalizeRestyle({ strength: 0.3 });
+  history.undo(state);
+  assert.equal(state.nodes.find((n) => n.id === card.id).restyle.strength, 0.8);
+  const result = G.makeRestyleResult(state, card.id, { dataUrl: png, width: 10, height: 22 });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.height, 22);
+  const ids = G.pasteNodes(state, G.copyNodes(state, [a.id, b.id, card.id]), { x: 0, y: 900 });
+  const copy = ids.find((id) => state.nodes.find((n) => n.id === id).type === 'restyle');
+  assert.ok(G.restyleSources(state, copy).style);
+});
+
+test('手动点、置信度、画风力度随卡片保存，互换时跟着图走', () => {
+  const n = G.normalizeRestyle({ manual: { target: ['chin', 'chin', 'bad name', 3] }, confidence: { style: { chin: 1.7, mouth: 0.333, x: 'a' } }, force: 'heavy' });
+  assert.deepEqual(n.manual, { target: ['chin'], style: [] });
+  assert.deepEqual(n.confidence, { target: {}, style: { chin: 1, mouth: 0.33 } });
+  assert.equal(n.force, 'medium');
+  assert.equal(G.normalizeRestyle({ force: 'light' }).force, 'light');
+});

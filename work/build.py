@@ -6,7 +6,7 @@ from pathlib import Path
 WORK = Path(__file__).resolve().parent
 OUTPUT = WORK.parent / "outputs" / "infinite-canvas.html"
 RUNTIME_FILES = (
-    "relight-math.js", "relight-render.js", "runtime.js", "media.js", "psd.js", "repaint.js", "selection.js",
+    "relight-math.js", "relight-render.js", "restyle-warp.js", "restyle-detect.js", "restyle-editor.js", "runtime.js", "media.js", "psd.js", "repaint.js", "selection.js",
 )
 
 def image(name, filename, role=None):

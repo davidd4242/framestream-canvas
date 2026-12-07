@@ -269,9 +269,9 @@
     return readLocalText(response);
   }
 
-  async function describeImage(dataUrl, { signal } = {}) {
+  async function describeImage(dataUrl, { signal, mode } = {}) {
     const blob = await textInputBitmap(dataUrl, 64 * 1024 * 1024);
-    const response = await postLocalText('/describe-image', blob, { signal, service: '图像识别', timeoutMs: 210_000 });
+    const response = await postLocalText(mode === 'style' ? '/describe-image?mode=style' : '/describe-image', blob, { signal, service: '图像识别', timeoutMs: 210_000 });
     if (!response.ok) {
       const result = await response.json().catch(() => null);
       throw new Error(typeof result?.error === 'string' ? result.error : '图像识别服务暂时不可用。');
@@ -279,6 +279,29 @@
     const text = (await readLocalText(response)).trim();
     if (!text) throw new Error('图像识别未返回描述，请重试。');
     return text;
+  }
+
+  // 画风迁移关键点：本机 Vision 人体关节（0 次调用）。服务不可用时返回 null，由前端本地识别兜底。
+  async function bodyKeypoints(dataUrl, { signal } = {}) {
+    try {
+      const blob = await textInputBitmap(dataUrl, 64 * 1024 * 1024);
+      const response = await postLocalText('/keypoints', blob, { signal, service: '关键点识别', timeoutMs: 60_000 });
+      if (!response.ok) return null;
+      const result = await readLocalJson(response);
+      return result && Array.isArray(result.bodies) ? result : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // 画风迁移关键点：视觉模型直接给出头、五官、身体各点（1 次调用）。
+  async function detectPoints(dataUrl, { signal } = {}) {
+    const blob = await textInputBitmap(dataUrl, 64 * 1024 * 1024);
+    const response = await postLocalText('/describe-image?mode=points', blob, { signal, service: '关键点识别', timeoutMs: 210_000 });
+    const result = await readLocalJson(response).catch(() => null);
+    if (!response.ok) throw new Error(typeof result?.error === 'string' ? result.error : '关键点识别服务暂时不可用。');
+    if (!result || typeof result.points !== 'object' || result.points === null) throw new Error('关键点识别没有返回有效结果，请重试。');
+    return result;
   }
 
   async function agentModels() {
@@ -4696,7 +4719,7 @@
     return { prompt: polishLocally(source), mode: 'local' };
   }
 
-  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, agentModels, runAgent, agentChat, repaintImage, readDocument, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
+  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
     cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
