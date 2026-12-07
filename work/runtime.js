@@ -271,7 +271,7 @@
 
   async function describeImage(dataUrl, { signal } = {}) {
     const blob = await textInputBitmap(dataUrl, 64 * 1024 * 1024);
-    const response = await postLocalText('/describe-image', blob, { signal, service: '图像识别', timeoutMs: 165_000 });
+    const response = await postLocalText('/describe-image', blob, { signal, service: '图像识别', timeoutMs: 210_000 });
     if (!response.ok) {
       const result = await response.json().catch(() => null);
       throw new Error(typeof result?.error === 'string' ? result.error : '图像识别服务暂时不可用。');
