@@ -168,6 +168,8 @@ python3 outputs/preview-canvas.py --port 47760
 
 ## 重新打光
 
+**人偶模型**：3D 预览里的人偶由 `assets/mannequin/relight-mannequin.stl`（作者自制的 AI 生成素体，无版权限制，可随意使用和分发）烘焙而来。烘焙脚本是 `work/bake-mannequin.py`，产物 `outputs/mannequin/relight-mannequin.bin` 由本机预览服务提供；文件缺失时自动退回程序化人偶。换自己的模型：`python3 work/bake-mannequin.py 你的.stl --out outputs/mannequin/relight-mannequin.bin`（需要本机有 C++17 编译器；STL 须为二进制、Z 轴向上，正面朝向用 `--front -y|+y` 选择）。
+
 给一张立绘（参考图或生成结果）换一套光照：在 3D 小人上摆好光源，再让模型照着重画光影。
 
 **打开**：选中一张已就绪的图片，点节点工具条或右键菜单里的“重新打光”。画布会在图片右侧建一张**打光卡片**并连好线，这一步可以用 ⌘Z 撤销。如果这张图已经有一张打光卡片，再点只会选中它；按住 ⌥ 点击则总会新建一张，方便对比。没有选中图片时只会给出提示。
