@@ -13,6 +13,7 @@
   const roles = Object.freeze(['角色参考', '画风参考', '构图参考', '动作参考']);
   const resultRole = '生成结果';
   const repaintRole = '局部重绘';
+  const artCoachRole = '精修';
   const layerRole = '图层拆分';
   const relightSourceRole = '打光源图';
   const restyleTargetRole = '迁移目标图';
@@ -482,7 +483,7 @@
   }
 
   // Fields written by background work (generation, repaint, recognition, Agent).
-  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'text', 'rawDataUrl', 'relightCheck'];
+  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'artCoach', 'text', 'rawDataUrl', 'relightCheck'];
 
   // Restores a snapshot into the live state while keeping the view. Nodes that
   // still exist keep their object identity (async work holds references to them).
@@ -580,6 +581,24 @@
     return {prompt,source:{dataUrl:source},mask:{dataUrl:mask}};
   }
 
+  // 精修（anime-art-coach 本机算法，0 次调用）：冻结的参数和源图，失败后按同一份设置重试。
+  const artCoachHighlights = Object.freeze(['artist', 'keep']);
+  function normalizeArtCoach(settings) {
+    if (!isRecord(settings)) return null;
+    const source = string(settings.source?.dataUrl);
+    if (!hasImage({ dataUrl: source })) return null;
+    const strength = Number.isFinite(settings.strength) ? Math.round(Math.min(1, Math.max(0.3, settings.strength)) * 100) / 100 : 0.65;
+    const result = {
+      strength,
+      highlight: artCoachHighlights.includes(settings.highlight) ? settings.highlight : 'artist',
+      protectEyes: settings.protectEyes !== false,
+      source: { dataUrl: source },
+    };
+    if (/^[0-9a-f]{7,40}$/u.test(string(settings.version))) result.version = settings.version;
+    if (Number.isFinite(settings.seconds) && settings.seconds >= 0) result.seconds = Math.round(Math.min(settings.seconds, 3600) * 10) / 10;
+    return result;
+  }
+
   // 画风迁移卡片参数（design-style-transfer.md §6）。关键点为归一化坐标；坏数据一律规范化。
   const restyleMetricKeys = Object.freeze(['heads', 'legRatio', 'shoulder', 'faceWidth', 'eyeWidth', 'eyeHeight', 'eyeGap', 'eyePos', 'mouthPos']);
   const restylePresetKeys = Object.freeze(['q3', 'moe5', 'std65', 'real75']);
@@ -666,6 +685,8 @@
     if (type === 'result') {
       node.svgSource = normalizeSvgSource(overrides.svgSource);
       node.repaint = normalizeRepaint(overrides.repaint);
+      const artCoach = normalizeArtCoach(overrides.artCoach);
+      if (artCoach) node.artCoach = artCoach;
       node.transparency = ['native','matte'].includes(overrides.transparency) ? overrides.transparency : '';
       // Relight results keep the model's raw image and the drift check; other results never carry these keys.
       if (hasImage({ dataUrl: overrides.rawDataUrl })) node.rawDataUrl = overrides.rawDataUrl;
@@ -727,8 +748,8 @@
     if (existing) return { existing };
 
     let purpose = rolesFrom(source, restoring)?.[target.type];
-    if (role === repaintRole && target.type === 'result' && (canReference(source) || (restoring && source.type === 'result'))) {
-      purpose = repaintRole;
+    if ((role === repaintRole || role === artCoachRole) && target.type === 'result' && (canReference(source) || (restoring && source.type === 'result'))) {
+      purpose = role;
     }
     if (target.type === 'layers' && (canReference(source) || (restoring && source.type === 'result'))) {
       purpose = layerRole;
@@ -747,7 +768,7 @@
     if (purpose === roles[0]) {
       purpose = role ?? purpose;
       if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
-    } else if (purpose === resultRole || purpose === repaintRole) {
+    } else if (purpose === resultRole || purpose === repaintRole || purpose === artCoachRole) {
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('结果只能连接一个来源');
     } else if (purpose === layerRole) {
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('图层组只能连接一个来源');
@@ -1091,7 +1112,7 @@
     }
     for (const edge of Array.isArray(source.edges) ? source.edges : []) {
       if (!edge) continue;
-      const role = roles.includes(edge.role) || [repaintRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
+      const role = roles.includes(edge.role) || [repaintRole, artCoachRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
       try {
         connectNodes(state, identifier(edge.source), identifier(edge.target), role, identifier(edge.id), true);
       } catch {
@@ -1230,6 +1251,24 @@
       repaint,
     });
     connect(state, sourceId, result.id, repaintRole);
+    return result;
+  }
+
+  // 精修结果：放在源图右侧，以「精修」连线；源图快照随结果保存，删掉源图后仍可重试。
+  function makeArtCoachResult(state, sourceId, settings) {
+    const source = nodeById(state, sourceId);
+    const artCoach = normalizeArtCoach({ ...settings, source: { dataUrl: source?.dataUrl } });
+    if (!source || !canReference(source) || !hasImage(source) || !artCoach) throw new Error('请选择一张已就绪的位图');
+    delete artCoach.version;
+    delete artCoach.seconds;
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, source),
+      name: `${source.name}精修`,
+      width: source.width,
+      height: source.height,
+      artCoach,
+    });
+    connect(state, sourceId, result.id, artCoachRole);
     return result;
   }
 
@@ -1586,7 +1625,7 @@
   globalThis.CanvasGraph = Object.freeze({
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
-    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, normalizeRelight, addRelight, relightOf, relightSource,
+    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, makeArtCoachResult, normalizeArtCoach, artCoachRole, normalizeRelight, addRelight, relightOf, relightSource,
     updateRelight, relightCheckpointKey, makeRelightResult, normalizeRestyle, addRestyle, restyleSources, swapRestyleSources, makeRestyleResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,

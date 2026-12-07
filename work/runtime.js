@@ -400,6 +400,42 @@
     return readImageResponse(response,signal);
   }
 
+  // 精修（本机 anime-art-coach 算法，不调用模型）。后端约 10 秒一张，上限 120 秒；前端多留 30 秒。
+  const artCoachTimeoutMs = 150_000;
+  async function artCoachStatus({ signal } = {}) {
+    const url = localCanvasUrl('/art-coach/status', '精修');
+    try {
+      const response = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000) });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || typeof result?.ready !== 'boolean') return { ready: false, reason: '当前画布服务不支持精修，请更新后重启本机预览。' };
+      return { ready: result.ready, version: typeof result.version === 'string' ? result.version : '',
+        reason: typeof result.reason === 'string' ? result.reason : '' };
+    } catch {
+      signal?.throwIfAborted();
+      return { ready: false, reason: '本机画布服务暂时不可用。' };
+    }
+  }
+
+  async function artCoachImage({ source, strength = 0.65, highlight = 'artist', protectEyes = true } = {}, { signal } = {}) {
+    if (typeof source?.dataUrl !== 'string' || !/^data:image\/(?:png|jpeg|webp);base64,/u.test(source.dataUrl)) throw new Error('请选择一张 PNG、JPEG 或 WebP 位图。');
+    const body = JSON.stringify({
+      version: 1, source: { dataUrl: source.dataUrl },
+      strength: Math.min(1, Math.max(0.3, Number(strength) || 0.65)),
+      highlight: highlight === 'keep' ? 'keep' : 'artist', protectEyes: protectEyes !== false,
+    });
+    const response = await postLocalText('/art-coach', body, { signal, service: '精修', timeoutMs: artCoachTimeoutMs, contentType: 'application/json' });
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw new Error(typeof result?.error === 'string' ? result.error : '精修失败，请重试。');
+    }
+    if (!/^image\/png(?:;|$)/iu.test(response.headers.get('Content-Type') || '')) throw new Error('精修接口没有返回 PNG。');
+    const version = response.headers.get('X-Art-Coach-Version') || '';
+    const seconds = Number(response.headers.get('X-Art-Coach-Seconds'));
+    const image = await readImageResponse(response, signal);
+    return { ...image, version, seconds: Number.isFinite(seconds) ? seconds : null };
+  }
+
   async function readTextDocument(blob) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     let encoding = 'utf-8';
@@ -4726,7 +4762,7 @@
     return { prompt: polishLocally(source), mode: 'local' };
   }
 
-  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
+  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, artCoachStatus, artCoachImage, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
     cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,

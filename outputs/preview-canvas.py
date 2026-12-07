@@ -16,6 +16,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+from select import select
 import shutil
 import signal
 import socket
@@ -24,7 +25,7 @@ import stat
 import struct
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
+from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir, mkdtemp
 from threading import BoundedSemaphore, Lock, Timer
 from time import monotonic, sleep
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
@@ -126,6 +127,20 @@ RELIGHT_LIGHTING_SIDE = 1024
 RELIGHT_SOURCE_BYTES = MODEL_REFERENCE_BYTES
 RELIGHT_LIGHTING_BYTES = 5 * 1024 * 1024
 RELIGHT_REQUEST_BYTES = 4 * (ceil(RELIGHT_SOURCE_BYTES / 3) + ceil(RELIGHT_LIGHTING_BYTES / 3)) + MAX_REQUEST_BYTES
+ART_COACH_VERSION = "27f03d1"
+ART_COACH_VENDOR = HERE / "vendor" / "anime-art-coach"
+ART_COACH_VENV = HERE / ".art-coach-venv"
+ART_COACH_SLOT = BoundedSemaphore(1)
+ART_COACH_CHECK_LOCK = Lock()
+ART_COACH_CHECK_CACHE = {}
+ART_COACH_IMPORTS = "import cv2, numpy, skimage, PIL"
+ART_COACH_UNAVAILABLE = "本机精修环境未就绪，请运行 python3 outputs/preview-canvas.py --setup-art-coach。"
+ART_COACH_FAILURE = "精修失败，请重试。"
+ART_COACH_TIMED_OUT = "精修超时（超过 120 秒），可以调小图片或重试。"
+ART_COACH_TIMEOUT = 120
+ART_COACH_MAX_SIDE = 4096
+ART_COACH_MAX_PIXELS = 16_000_000
+ART_COACH_REQUEST_BYTES = 4 * ceil(RELIGHT_SOURCE_BYTES / 3) + MAX_REQUEST_BYTES
 RELIGHT_PREAMBLE_V1 = (
     "重新打光任务。附件 1 是需要重新打光的角色立绘（若有纯灰色区域，那只是占位背景，保持同样的纯灰）。"
     "{lighting}\n"
@@ -2915,6 +2930,310 @@ def post_relight(handler, query_string):
         handler.send_json({"error": "无法在本机读取打光素材或保存结果，请检查磁盘空间。"}, 503)
 
 
+def art_coach_venv_python():
+    return ART_COACH_VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def art_coach_environment(directory):
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
+    if os.name == "nt" and "SystemRoot" in os.environ:
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    env.update(TMPDIR=str(directory), PYTHONDONTWRITEBYTECODE="1")
+    return env
+
+
+def art_coach_imports(python):
+    return subprocess.run(
+        [str(python), "-c", ART_COACH_IMPORTS], cwd=ART_COACH_VENDOR,
+        env=art_coach_environment(gettempdir()), timeout=10,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
+def art_coach_python():
+    override = os.environ.get("CANVAS_ART_COACH_PYTHON")
+    candidates = [Path(os.path.expanduser(override)).absolute()] if override else []
+    candidates.append(art_coach_venv_python())
+    if not (ART_COACH_VENDOR / "scripts" / "redraw.py").is_file():
+        return None
+    with ART_COACH_CHECK_LOCK:
+        for python in dict.fromkeys(candidates):
+            try:
+                executable = python.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(executable.st_mode):
+                continue
+            identity = (executable.st_ino, executable.st_mtime_ns, executable.st_ctime_ns)
+            cached = ART_COACH_CHECK_CACHE.get(python)
+            if cached and cached[0] == identity and (cached[1] or monotonic() < cached[2]):
+                ready = cached[1]
+            else:
+                try:
+                    ready = art_coach_imports(python)
+                except (OSError, subprocess.TimeoutExpired):
+                    ready = False
+                # pip can repair an environment without replacing its Python executable.
+                ART_COACH_CHECK_CACHE[python] = (identity, ready, monotonic() + 5)
+            if ready:
+                return python
+    return None
+
+
+def setup_art_coach():
+    python = art_coach_venv_python()
+    print("正在安装本机精修环境…", flush=True)
+    try:
+        subprocess.run([sys.executable, "-m", "venv", str(ART_COACH_VENV)], check=True)
+        subprocess.run(
+            [str(python), "-m", "pip", "--disable-pip-version-check", "install",
+             "-r", str(ART_COACH_VENDOR / "requirements.txt")],
+            check=True,
+        )
+        if art_coach_imports(python):
+            print("精修环境已就绪，cv2、numpy、skimage、PIL 导入成功。")
+            return 0
+    except (OSError, subprocess.SubprocessError):
+        pass
+    print("精修环境安装或自检失败，请检查上方的安装输出。", file=sys.stderr)
+    return 1
+
+
+# Run these checks in the art-coach interpreter so the preview server needs no image libraries.
+ART_COACH_IMAGE_CHECK = """
+from pathlib import Path
+import sys
+from PIL import Image
+
+Image.MAX_IMAGE_PIXELS = None
+
+def has_alpha(image):
+    return "A" in image.getbands() or "transparency" in image.info
+
+def alpha(image, path):
+    import numpy as np
+
+    if image.format == "PNG":
+        with open(path, "rb") as stream:
+            depth, color_type = stream.read(26)[24:26]
+        if depth == 16:
+            import cv2
+
+            native = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+            if color_type in (4, 6):
+                return native[..., 3]
+            key = image.info["transparency"]
+            if color_type == 0:
+                gray = native if native.ndim == 2 else native[..., 0]
+                transparent = gray == key
+            else:
+                transparent = np.all(native[..., :3] == key[::-1], axis=-1)
+            return np.where(transparent, 0, 65535).astype(np.uint16)
+    return np.asarray(image.convert("RGBA").getchannel("A"), dtype=np.uint16) * 257
+
+source, source_format, max_side, max_pixels, *target = sys.argv[1:]
+if not target:
+    try:
+        with Image.open(source, formats=[source_format]) as image:
+            width, height = image.size
+            if width <= 0 or height <= 0:
+                sys.exit(2)
+            if max(width, height) > int(max_side) or width * height > int(max_pixels):
+                sys.exit(3)
+            image.verify()
+        with Image.open(source, formats=[source_format]) as image:
+            image.load()
+    except (OSError, ValueError, SyntaxError, EOFError, OverflowError):
+        sys.exit(2)
+else:
+    result, = target
+    with Image.open(result, formats=["PNG"]) as output:
+        output.verify()
+    with Image.open(source, formats=[source_format]) as image, Image.open(result, formats=["PNG"]) as output:
+        if image.size != output.size:
+            sys.exit(4)
+        output.load()
+        if has_alpha(image):
+            import numpy as np
+
+            if not has_alpha(output) or not np.array_equal(alpha(image, source), alpha(output, result)):
+                sys.exit(4)
+"""
+
+
+def art_coach_input(data, directory):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise MediaError(400, "精修任务的版本必须为整数 1。")
+    strength = data.get("strength", 0.65)
+    if type(strength) not in (int, float) or not 0.3 <= strength <= 1:
+        raise MediaError(400, "精修强度必须是 0.3 到 1.0 之间的数字。")
+    highlight = data.get("highlight", "artist")
+    if highlight not in ("artist", "keep"):
+        raise MediaError(400, "精修高光模式必须为 artist 或 keep。")
+    protect_eyes = data.get("protectEyes", True)
+    if not isinstance(protect_eyes, bool):
+        raise MediaError(400, "精修护眼设置必须为布尔值。")
+
+    source = data.get("source")
+    data_url = source.get("dataUrl") if isinstance(source, dict) else None
+    header, _, payload = data_url.partition(",") if isinstance(data_url, str) else ("", "", "")
+    match = re.fullmatch(r"data:image/(png|jpeg|webp);base64", header, re.IGNORECASE | re.ASCII)
+    if not match or not payload:
+        raise MediaError(400, "请提供内嵌的 PNG、JPEG 或 WebP 精修源图。")
+    too_large = f"精修源图不能超过 {RELIGHT_SOURCE_BYTES // (1024 * 1024)} MiB。"
+    if len(payload) > 4 * ceil(RELIGHT_SOURCE_BYTES / 3):
+        raise MediaError(413, too_large)
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except ValueError:
+        raise MediaError(400, "精修源图的 Base64 数据无效。") from None
+    if len(raw) > RELIGHT_SOURCE_BYTES:
+        raise MediaError(413, too_large)
+    extension = match[1].lower()
+    source = directory / f"source.{extension}"
+    source.write_bytes(raw)
+    options = ["--strength", str(strength), "--highlight", highlight]
+    if not protect_eyes:
+        options.append("--no-protect-eyes")
+    return source, extension.upper(), options
+
+
+def art_coach_disconnect(connection):
+    try:
+        return bool(select([connection], [], [], 0)[0]) and not connection.recv(1, socket.MSG_PEEK)
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError:
+        return True
+
+
+def stop_art_coach_process(process):
+    if os.name == "nt":
+        if process.poll() is None:
+            with suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(
+                    ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+            with suppress(OSError):
+                process.kill()
+    else:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def art_coach_process(command, directory, connection, deadline, stderr):
+    process_group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+                     else {"start_new_session": True})
+    if art_coach_disconnect(connection):
+        raise ConnectionAbortedError
+    if monotonic() >= deadline:
+        raise MediaError(504, ART_COACH_TIMED_OUT)
+    stderr.seek(0)
+    stderr.truncate()
+    try:
+        process = subprocess.Popen(
+            command, cwd=ART_COACH_VENDOR, env=art_coach_environment(directory),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr, **process_group,
+        )
+    except OSError:
+        raise MediaError(502, ART_COACH_FAILURE) from None
+    try:
+        while True:
+            if art_coach_disconnect(connection):
+                raise ConnectionAbortedError
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise MediaError(504, ART_COACH_TIMED_OUT)
+            try:
+                return process.wait(timeout=min(0.1, remaining))
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        stop_art_coach_process(process)
+
+
+def art_coach_failure(stderr):
+    size = stderr.seek(0, os.SEEK_END)
+    stderr.seek(max(0, size - 4096))
+    lines = stderr.read().splitlines()
+    if size > 4096:
+        lines = lines[1:]
+    last = next((line.decode("utf-8", "replace").strip() for line in reversed(lines) if line.strip()), "")
+    # Keep the diagnostic prefix and discard any absolute path, including paths containing spaces.
+    last = re.split(r"(?:[A-Za-z]:|~)?[/\\]", last, maxsplit=1)[0].rstrip(" :（('\"")
+    return f"{ART_COACH_FAILURE}（{last[:160]}）" if last else ART_COACH_FAILURE
+
+
+def run_art_coach(python, source, source_format, options, connection):
+    directory = source.parent
+    outdir = directory / "pass"
+    target = outdir / "result.png"
+    check = [str(python), "-c", ART_COACH_IMAGE_CHECK, str(source), source_format,
+             str(ART_COACH_MAX_SIDE), str(ART_COACH_MAX_PIXELS)]
+    started = monotonic()
+    deadline = started + ART_COACH_TIMEOUT
+    with (directory / "stderr.log").open("w+b") as stderr:
+        status = art_coach_process(check, directory, connection, deadline, stderr)
+        if status == 2:
+            raise MediaError(400, "无法解码精修源图，请重新上传 PNG、JPEG 或 WebP。")
+        if status == 3:
+            raise MediaError(413, "精修源图单边不能超过 4096 像素，总像素不能超过 1600 万。")
+        if status != 0:
+            raise MediaError(502, art_coach_failure(stderr))
+        command = [str(python), "scripts/redraw.py", str(source), "-o", str(outdir), *options]
+        if art_coach_process(command, directory, connection, deadline, stderr) != 0:
+            raise MediaError(502, art_coach_failure(stderr))
+        if not target.is_file() or target.stat().st_size > MAX_MEDIA_BYTES or art_coach_process(
+            [*check, str(target)], directory, connection, deadline, stderr,
+        ) != 0:
+            raise MediaError(502, ART_COACH_FAILURE)
+    return target, monotonic() - started
+
+
+def post_art_coach(handler, has_query):
+    try:
+        if has_query:
+            raise MediaError(400, "精修接口无需查询参数。")
+        try:
+            length = handler.read_media_length(ART_COACH_REQUEST_BYTES, "application/json")
+        except MediaError as error:
+            if error.status == 415:
+                raise MediaError(400, str(error)) from None
+            raise
+        if not ART_COACH_SLOT.acquire(blocking=False):
+            raise MediaError(429, "已有精修任务在运行，请等它完成后重试。")
+        try:
+            with TemporaryDirectory(prefix="art-coach-", dir=CACHE) as temporary:
+                directory = Path(temporary)
+                request = directory / "request.json"
+                handler.read_media_file(request, length)
+                try:
+                    data = json.loads(request.read_bytes())
+                except (ValueError, RecursionError):
+                    raise MediaError(400, "请从画布提交有效的精修任务。") from None
+                request.unlink()
+                source, source_format, options = art_coach_input(data, directory)
+                python = art_coach_python()
+                if python is None:
+                    raise MediaError(503, ART_COACH_UNAVAILABLE)
+                target, elapsed = run_art_coach(python, source, source_format, options, handler.connection)
+                handler.send_media_file(target, "image/png", extra_headers={
+                    "X-Art-Coach-Version": ART_COACH_VERSION,
+                    "X-Art-Coach-Seconds": f"{elapsed:.3f}",
+                })
+        finally:
+            ART_COACH_SLOT.release()
+    except MediaError as error:
+        handler.send_json({"error": str(error)}, error.status)
+    except ConnectionError:
+        pass
+    except OSError:
+        handler.send_json({"error": ART_COACH_FAILURE}, 502)
+
+
 def post_canvas_agent(handler, query_string, *, chat=False):
     try:
         if query_string:
@@ -3677,7 +3996,7 @@ class Preview(BaseHTTPRequestHandler):
         finally:
             self.connection.settimeout(self.timeout)
 
-    def send_media_file(self, target, content_type, transparency=None):
+    def send_media_file(self, target, content_type, transparency=None, *, extra_headers=None):
         length = target.stat().st_size
         if length > MAX_MEDIA_BYTES:
             raise MediaError(413, "转换结果超过 128 MiB。")
@@ -3685,6 +4004,9 @@ class Preview(BaseHTTPRequestHandler):
             self.payload_headers(length, content_type, 200)
             if transparency:
                 self.send_header("X-Canvas-Transparency", transparency)
+            if extra_headers:
+                for name, value in extra_headers.items():
+                    self.send_header(name, value)
             try:
                 self.end_headers()
                 shutil.copyfileobj(converted, self.wfile, MEDIA_CHUNK_BYTES)
@@ -3899,7 +4221,7 @@ class Preview(BaseHTTPRequestHandler):
                 or self.headers.get_all("Origin") != [f"http://{host}"]):
             self.send_json({"error": "此接口仅供当前本机画布使用。"}, 403)
             return
-        endpoint, _, query_string = self.path.partition("?")
+        endpoint, query_separator, query_string = self.path.partition("?")
         if endpoint == "/api/update/apply":
             self.post_update()
             return
@@ -3923,6 +4245,9 @@ class Preview(BaseHTTPRequestHandler):
             return
         if endpoint == "/relight":
             post_relight(self, query_string)
+            return
+        if endpoint == "/art-coach":
+            post_art_coach(self, bool(query_separator))
             return
         if endpoint == "/run-agent":
             post_canvas_agent(self, query_string)
@@ -3968,6 +4293,13 @@ class Preview(BaseHTTPRequestHandler):
             return
         if path == "/health":
             self.send_payload(FINGERPRINT, "text/plain")
+            return
+        if path == "/art-coach/status":
+            ready = art_coach_python() is not None
+            self.send_json({
+                "ready": ready, "version": ART_COACH_VERSION,
+                "reason": "" if ready else ART_COACH_UNAVAILABLE,
+            })
             return
         if path == "/relight-mannequin.bin":
             if self.headers.get_all("Origin") not in (None, [f"http://{self.local_host()}"]):
@@ -4026,8 +4358,11 @@ def main():
     parser.add_argument("--port", type=int, default=47658)
     parser.add_argument("--seed", type=Path, help="当前任务的 JSON 预填文件")
     parser.add_argument("--id", help="可选的任务 ID 前缀")
+    parser.add_argument("--setup-art-coach", action="store_true", help="安装并自检本机精修环境")
     parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.setup_art_coach:
+        raise SystemExit(setup_art_coach())
     if not HTML.is_file():
         parser.error(f"缺少 {HTML}")
     if not 1 <= args.port <= 65535:

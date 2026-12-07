@@ -85,6 +85,8 @@
   const visionRuns = new Map();
   const agentRuns = new Map();
   const repaintRuns = new Map();
+  // 精修（本机 anime-art-coach）：结果节点 id → AbortController。
+  const artCoachRuns = new Map();
   // 重新打光：打光卡片 id → 进行中的生成 {controller, resultIds, done, total, phase}
   const relightRuns = new Map();
   const renderedCards = new Map();
@@ -310,7 +312,7 @@
   const jobCovers = (job,id) => job.resultId===id || Boolean(job.resultIds?.includes(id));
 
   function runIsActive(id) {
-    if (repaintRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
+    if (repaintRuns.has(id) || artCoachRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
     for (const run of relightRuns.values()) if (run.resultIds.includes(id)) return true;
     for (const job of jobsInFlight.values()) if (jobCovers(job,id) && !job.offline) return true;
     return false;
@@ -325,7 +327,7 @@
       job.controller.abort();
       jobsInFlight.delete(source);
     }
-    for (const runs of [repaintRuns,visionRuns,agentRuns]) {
+    for (const runs of [repaintRuns,artCoachRuns,visionRuns,agentRuns]) {
       for (const [id,controller] of runs) if (!lookup(id)) { controller.abort(); runs.delete(id); }
     }
     for (const [id,run] of layerRuns) if (!lookup(id)) { run.controller.abort(); layerRuns.delete(id); }
@@ -609,6 +611,7 @@
         (canRepaint(node) ? floatTool('edit','repaint-open','局部重绘',id) : '') +
         (canRelight(node) ? floatTool('relight','relight-open','重新打光（按住 ⌥ 点击总是新建一张）',id) : '') +
         (canRestyle(node) ? floatTool('swap','restyle-new','画风迁移（以此图为目标）',id) : '') +
+        (canArtCoach(node) ? floatTool('wand','artcoach-open','精修去 AI 味（本机算法 · 0 次调用）',id) : '') +
         (canRecompose(node) ? floatTool('swap','relight-compose',composeToggleLabel(node),id) : '') +
         (image ? floatTool('download','download-result','下载',id) : '') +
         (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
@@ -827,7 +830,7 @@
       const {target,style} = G.restyleSources(state,node.id);
       return common.concat(target?.id || '',target?.name || '',target?.dataUrl?.length || 0,style?.id || '',style?.name || '',style?.dataUrl?.length || 0,JSON.stringify([node.restyle?.strength,node.restyle?.preset]));
     }
-    return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),
+    return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),node.artCoach?.strength ?? '',node.artCoach?.version || '',
       node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id),node.relightCheck?.mode || '',node.relightCheck?.drift ?? '',Boolean(node.rawDataUrl));
   }
 
@@ -850,6 +853,7 @@
   function resultRunLabel(node) {
     if (node.type!=='result') return '';
     if (node.repaint && node.status==='error' && localGenerationEndpoint) return '重试重绘';
+    if (node.artCoach) return node.status==='error' && localGenerationEndpoint && !artCoachRuns.has(node.id) ? '重试精修' : '';
     // 打光结果的上游是打光卡片（不是生图节点）：失败后只能按冻结的打光任务重试，且只走本机 /relight。
     if (isRelightResult(node)) return node.status==='error' && node.job?.type==='relight' && relightReady() && resultSource(node)?.type==='relight' ? '重试打光' : '';
     if (!generationTarget() || !resultSource(node)) return '';
@@ -1591,6 +1595,7 @@
       (canSplitNode(node) ? row('layer-split','图层拆分','layers') : '') +
       (canRelight(node) ? row('relight-open','重新打光','relight') : '') +
       (canRestyle(node) ? row('restyle-new','画风迁移','swap') : '') +
+      (canArtCoach(node) ? row('artcoach-open','精修去 AI 味','wand','0 次调用') : '') +
       (node.type==='restyle' ? row('restyle-open','打开比例编辑器','expand') : '') +
       (canRecompose(node) ? row('relight-compose',composeToggleLabel(node),'swap','0 次调用') : '') +
       (node.type==='relight' ? (relightRuns.has(node.id) ? row('relight-cancel','取消打光','stop') : row('relight-generate','生成重新打光','spark')) : '') +
@@ -1677,6 +1682,7 @@
       '<li>提示词栏底部可设置比例和分辨率、输出格式、风格参考图、摄影机控制和一次生成张数。数量大于 1 时发送前会确认一次。</li>' +
       '<li>图像识别的结果直接显示在卡片里，滚轮可滚动查看，双击放大；需要下游使用时点「输出为文本节点」。双击图片查看大图；预览或节点工具条里可以进入「局部重绘」「识别文字」。双击文字节点开始编辑。</li>' +
       '<li>选中一张立绘或结果，点工具条的「重新打光」会在右侧建一张打光卡片并连线；在右侧检查器拖光球、换预设、调强度色温，点「生成」前会确认调用次数（每张 1 次）。结果默认只把光影搬到原图，可在结果上切换为模型原图（0 次调用）。</li>' +
+      '<li>选中一张位图，点工具条的「精修去 AI 味」：用本机算法减淡过度渲染和塑料反光，保留渐变、浅色褶皱和发丝高光；不调用模型、不消耗积分，约 10 秒一张。结果新建在右侧并连线，原图不变。</li>' +
       '<li>右键节点可标为 OK / NG、复制粘贴、存到素材库；右键画布可上传、新增节点、撤销重做。</li>' +
       '<li>右侧 Agent 面板可读取画布并给出建议卡片，点「应用」才会改动画布，且永远不会自动生图。</li>' +
       '<li>离线编排时，点发送会弹出交接面板，可复制指令或导出含参考图的 JSON。</li></ul>');
@@ -1686,7 +1692,8 @@
     if (!canSeeImage(node)) return fileForNode(node);
     if (hasVideo(node)) return openVideoPreview(node);
     const format = node.svgSource ? (node.transparency ? '透明 SVG' : 'SVG') : transparencyTitles[node.transparency] || '';
-    const meta = format ? format + ' · ' : node.media?.kind === 'document' ? node.media.format + ' 合成图 · ' :
+    const coached = node.artCoach && node.status==='ready' ? artCoachSummary(node.artCoach) + ' · ' : '';
+    const meta = coached ? coached + (format ? format + ' · ' : '') : format ? format + ' · ' : node.media?.kind === 'document' ? node.media.format + ' 合成图 · ' :
       (node.media?.kind === 'video' ? '已保存参考帧 · ' : '');
     const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':'下载图片',node.id) : '';
     const repaint = canRepaint(node) ? button('edit','repaint-open','局部重绘',node.id) : '';
@@ -1782,6 +1789,90 @@
     }
   }
 
+  // ================= 精修（本机 anime-art-coach，0 次调用） =================
+  const canArtCoach = (node) => ['reference','result'].includes(node?.type) && canRepaint(node) && hasFn(R,'artCoachImage') && Boolean(localGenerationEndpoint);
+  let artCoachLast = {strength:0.65,highlight:'artist',protectEyes:true};
+  const artCoachSummary = (params) => '已精修 · 强度 ' + Number(params.strength).toFixed(2) + (params.highlight==='keep' ? ' · 保留高光' : '') + (params.protectEyes===false ? ' · 不保护眼睛' : '');
+
+  async function openArtCoach(node) {
+    if (!canArtCoach(node)) return toast('请先选中一张已就绪的位图（参考图或生成结果）');
+    const status = await R.artCoachStatus();
+    if (lookup(node.id)!==node) return;
+    if (!status.ready) {
+      return showDialog('精修暂不可用','<p>' + esc(status.reason || '本机精修环境还没有就绪。') + '</p>' +
+        '<p class="ep-hint">安装只需一次，装好后重启本机预览即可使用。</p><div class="inline-actions">' + button(null,'close-dialog','知道了') + '</div>');
+    }
+    const p = artCoachLast;
+    showDialog('精修去 AI 味','<p>用本机算法减淡过度渲染和塑料感反光，同时保留设计好的渐变、浅色布料的褶皱和发丝高光。<strong>不调用模型、不消耗积分</strong>，约 10 秒一张。</p>' +
+      '<p class="ep-hint">结果新建在「' + esc(node.name) + '」右侧并连线，原图不变，方便并排对比。</p>' +
+      '<label class="field"><span>强度 <output id="ac-strength-value">' + p.strength.toFixed(2) + '</output>（越高改得越多；画面被压平时调低）</span>' +
+      '<input type="range" id="ac-strength" aria-label="精修强度" min="0.3" max="1" step="0.05" value="' + p.strength + '"></label>' +
+      '<label class="processing-toggle"><input type="checkbox" id="ac-keep-highlight"' + (p.highlight==='keep' ? ' checked' : '') + '><span>保留高光（不减淡亮纹和反光，只整理阴影与描线）</span></label>' +
+      '<label class="processing-toggle"><input type="checkbox" id="ac-protect-eyes"' + (p.protectEyes ? ' checked' : '') + '><span>保护眼睛（眼睛高光与细节保持原样）</span></label>' +
+      '<div class="inline-actions"><button type="button" class="button generate-button" data-action="artcoach-run" data-id="' + esc(node.id) + '">' + icon('wand') + '精修（0 次调用）</button>' +
+      button(null,'close-dialog','取消') + '</div>');
+  }
+
+  function startArtCoach(source) {
+    const strength = Number($('#ac-strength')?.value);
+    artCoachLast = {
+      strength: Number.isFinite(strength) ? Math.min(1,Math.max(0.3,strength)) : 0.65,
+      highlight: $('#ac-keep-highlight')?.checked ? 'keep' : 'artist',
+      protectEyes: $('#ac-protect-eyes')?.checked !== false,
+    };
+    if (dialog.open) dialog.close();
+    if (!canArtCoach(source)) return toast('源图已不可用，请重新选择');
+    checkpoint();
+    let result;
+    try {
+      result = G.makeArtCoachResult(state,source.id,artCoachLast);
+    } catch (error) {
+      return report(error);
+    }
+    renderGraph();
+    runArtCoach(result);
+  }
+
+  async function runArtCoach(result) {
+    if (!result?.artCoach || artCoachRuns.has(result.id)) return;
+    const controller = new AbortController();
+    artCoachRuns.set(result.id,controller);
+    result.status = 'running';
+    result.error = '';
+    setSelection('node',result.id);
+    reveal(result);
+    renderGraph();
+    persist();
+    let finished = false;
+    try {
+      const {source,strength,highlight,protectEyes} = result.artCoach;
+      const image = await R.artCoachImage({source,strength,highlight,protectEyes},{signal:controller.signal});
+      if (lookup(result.id)!==result || controller.signal.aborted) return;
+      Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',svgSource:'',media:null,
+        transparency:image.transparency || '',
+        artCoach:{...result.artCoach,...(image.version ? {version:image.version} : {}),...(Number.isFinite(image.seconds) ? {seconds:image.seconds} : {})}});
+      finished = true;
+      toast('精修完成' + (Number.isFinite(image.seconds) ? '（' + image.seconds.toFixed(1) + ' 秒）' : '') + '，结果已连到原图右侧');
+    } catch (error) {
+      if (lookup(result.id)!==result) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason!==userCancel) return;
+        result.status = 'error';
+        result.error = '已取消精修，可以重试。';
+        return;
+      }
+      result.status = 'error';
+      result.error = error.message || '精修失败，请重试';
+      report(error);
+    } finally {
+      if (artCoachRuns.get(result.id)===controller) artCoachRuns.delete(result.id);
+      renderGraph();
+      if (selected?.id===result.id) renderDetails();
+      if (finished) persistNow();
+      else persist();
+    }
+  }
+
   function downloadResult(node) {
     if (!['result','reference'].includes(node?.type) || !canSeeImage(node)) return;
     const imageType = /^data:image\/([a-z0-9.+-]+);/iu.exec(node.dataUrl)?.[1] || 'png';
@@ -1870,6 +1961,7 @@
 
   dialog.addEventListener('input',(event) => {
     if (event.target.hasAttribute('data-repaint-size')) repaintEditor?.editor.setSize(Number(event.target.value));
+    if (event.target.id==='ac-strength') { const out = $('#ac-strength-value'); if (out) out.textContent = Number(event.target.value).toFixed(2); }
   });
 
   function showJob(job,result) {
@@ -2412,7 +2504,7 @@
       job.controller.abort(userCancel);
       cancelled = true;
     }
-    const repaint = repaintRuns.get(node.id);
+    const repaint = repaintRuns.get(node.id) || artCoachRuns.get(node.id);
     if (repaint) { repaint.abort(userCancel); cancelled = true; }
     const layerRun = layerRuns.get(node.id);
     if (layerRun) { layerRun.controller.abort(userCancel); cancelled = true; }
@@ -2439,6 +2531,7 @@
     visionRuns.get(node.id)?.abort();
     agentRuns.get(node.id)?.abort();
     repaintRuns.get(node.id)?.abort();
+    artCoachRuns.get(node.id)?.abort();
     layerRuns.get(node.id)?.controller.abort();
     layerRuns.delete(node.id);
     relightRuns.get(node.id)?.controller.abort();
@@ -2604,7 +2697,7 @@
     checkpoint();
     for (const job of jobsInFlight.values()) job.controller.abort();
     jobsInFlight.clear();
-    for (const runs of [repaintRuns,visionRuns,agentRuns]) { for (const controller of runs.values()) controller.abort(); runs.clear(); }
+    for (const runs of [repaintRuns,artCoachRuns,visionRuns,agentRuns]) { for (const controller of runs.values()) controller.abort(); runs.clear(); }
     for (const node of [...state.nodes]) G.removeNode(state,node.id);
     selected = null;
     editingNote = null;
@@ -4772,7 +4865,7 @@
   const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
     'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
     'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','vision-output','vision-copy','run-agent','edit-agent','anchor-document','download-document','detach-document',
-    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','focus-ref','mention','edit-prompt','upload-node',
+    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-run','focus-ref','mention','edit-prompt','upload-node',
     'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
     'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
     'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
@@ -5141,7 +5234,9 @@
       case 'generate': return generate(node);
       case 'cancel-gen': return cancelGeneration(node);
       case 'cancel-run': return cancelRun(node);
-      case 'retry': return node?.repaint ? runRepaint(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
+      case 'artcoach-open': return openArtCoach(node);
+      case 'artcoach-run': return startArtCoach(node);
+      case 'retry': return node?.repaint ? runRepaint(node) : node?.artCoach ? runArtCoach(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
       case 'update-open': return openUpdateDialog();
       case 'update-check': return checkUpdate(true);
       case 'update-apply': return applyUpdate(false);
