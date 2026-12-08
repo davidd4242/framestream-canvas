@@ -379,6 +379,14 @@ body.pan-ready .canvas, body.pan-ready .node { cursor: grab; }
 .swatch.none { border: 1.5px dashed var(--line-hover); }
 .swatch:hover, .swatch[aria-current="true"] { border-color: #ffffff; }
 .params-wrap { width: 340px; max-width: calc(100vw - 16px); }
+#popover.artcoach-card { width: 280px; max-width: calc(100vw - 16px); }
+.artcoach-card .ac-body { display: grid; gap: 8px; padding: 2px 8px 8px; font-size: 12px; }
+.artcoach-card .ac-body p { margin: 0; }
+.artcoach-card .ac-hint { color: var(--muted, #9a9a9a); line-height: 1.5; }
+.artcoach-card .ac-row { display: grid; gap: 6px; }
+.artcoach-card .ac-row input[type="range"] { width: 100%; }
+.artcoach-card .ac-check { display: flex; gap: 8px; align-items: center; }
+.artcoach-card .ac-run { justify-self: start; margin-top: 2px; }
 .params-pop { display: grid; gap: 2px; padding: 2px; }
 .params-pop .custom-size { display: flex; align-items: flex-end; gap: 8px; padding: 6px 8px; }
 .custom-size > span { padding-bottom: 8px; color: var(--muted); }
@@ -12217,9 +12225,9 @@ var RestyleEditor = (() => {
     currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
     popover.innerHTML = html;
     popover.className = 'glass' + (data.className ? ' ' + data.className : '');
-    const dialogLike = ['params','camera','processing','search'].includes(data.kind);
+    const dialogLike = ['params','camera','processing','search','artcoach'].includes(data.kind);
     popover.setAttribute('role',dialogLike ? 'dialog' : 'menu');
-    popover.setAttribute('aria-label',data.kind==='params' ? '比例与分辨率' : data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : '操作菜单');
+    popover.setAttribute('aria-label',data.kind==='params' ? '比例与分辨率' : data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : data.kind==='artcoach' ? '精修设置' : '操作菜单');
     popover.hidden = false;
     const box = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
     const width = popover.offsetWidth, height = popover.offsetHeight;
@@ -12234,6 +12242,10 @@ var RestyleEditor = (() => {
     // The @-mention list belongs to the text field and must not take focus from it.
     if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector('[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
   }
+
+  popover.addEventListener('input',(event) => {
+    if (event.target.id==='ac-strength') { const out = $('#ac-strength-value'); if (out) out.textContent = Number(event.target.value).toFixed(2); }
+  });
 
   popover.addEventListener('keydown',(event) => {
     if (!currentMenu || currentMenu.kind==='mention' || currentMenu.kind==='camera') return;
@@ -12566,23 +12578,27 @@ var RestyleEditor = (() => {
   let artCoachLast = {strength:0.65,highlight:'artist',protectEyes:true};
   const artCoachSummary = (params) => '已精修 · 强度 ' + Number(params.strength).toFixed(2) + (params.highlight==='keep' ? ' · 保留高光' : '') + (params.protectEyes===false ? ' · 不保护眼睛' : '');
 
+  // 设置卡片贴在节点右侧弹出（与右键菜单同一个浮层），不遮住画布。
   async function openArtCoach(node) {
     if (!canArtCoach(node)) return toast('请先选中一张已就绪的位图（参考图或生成结果）');
     const status = await R.artCoachStatus();
     if (lookup(node.id)!==node) return;
+    const anchor = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]') || canvas;
+    const head = '<div class="menu-title">精修去 AI 味 · 本机算法 · 0 次调用</div>';
     if (!status.ready) {
-      return showDialog('精修暂不可用','<p>' + esc(status.reason || '本机精修环境还没有就绪。') + '</p>' +
-        '<p class="ep-hint">安装只需一次，装好后重启本机预览即可使用。</p><div class="inline-actions">' + button(null,'close-dialog','知道了') + '</div>');
+      return placeMenu(anchor,head + '<div class="ac-body"><p>' + esc(status.reason || '本机精修环境还没有就绪。') + '</p>' +
+        '<p class="ac-hint">安装只需一次，装好后重启本机预览即可使用。</p></div>',{kind:'artcoach',id:node.id,side:'right',className:'artcoach-card'});
     }
     const p = artCoachLast;
-    showDialog('精修去 AI 味','<p>用本机算法减淡过度渲染和塑料感反光，同时保留设计好的渐变、浅色布料的褶皱和发丝高光。<strong>不调用模型、不消耗积分</strong>，约 10 秒一张。</p>' +
-      '<p class="ep-hint">结果新建在「' + esc(node.name) + '」右侧并连线，原图不变，方便并排对比。</p>' +
-      '<label class="field"><span>强度 <output id="ac-strength-value">' + p.strength.toFixed(2) + '</output>（越高改得越多；画面被压平时调低）</span>' +
+    placeMenu(anchor,head + '<div class="ac-body">' +
+      '<p class="ac-hint">减淡过度渲染和塑料感反光，保留渐变、浅色褶皱和发丝高光。约 10 秒，不消耗积分；结果新建在右侧，原图不变。</p>' +
+      '<label class="ac-row"><span>强度 <output id="ac-strength-value">' + p.strength.toFixed(2) + '</output></span>' +
       '<input type="range" id="ac-strength" aria-label="精修强度" min="0.3" max="1" step="0.05" value="' + p.strength + '"></label>' +
-      '<label class="processing-toggle"><input type="checkbox" id="ac-keep-highlight"' + (p.highlight==='keep' ? ' checked' : '') + '><span>保留高光（不减淡亮纹和反光，只整理阴影与描线）</span></label>' +
-      '<label class="processing-toggle"><input type="checkbox" id="ac-protect-eyes"' + (p.protectEyes ? ' checked' : '') + '><span>保护眼睛（眼睛高光与细节保持原样）</span></label>' +
-      '<div class="inline-actions"><button type="button" class="button generate-button" data-action="artcoach-run" data-id="' + esc(node.id) + '">' + icon('wand') + '精修（0 次调用）</button>' +
-      button(null,'close-dialog','取消') + '</div>');
+      '<p class="ac-hint">越高改得越多；画面被压平时调低。</p>' +
+      '<label class="processing-toggle ac-check"><input type="checkbox" id="ac-keep-highlight"' + (p.highlight==='keep' ? ' checked' : '') + '><span>保留高光（只整理阴影与描线）</span></label>' +
+      '<label class="processing-toggle ac-check"><input type="checkbox" id="ac-protect-eyes"' + (p.protectEyes ? ' checked' : '') + '><span>保护眼睛</span></label>' +
+      '<button type="button" class="button generate-button ac-run" data-action="artcoach-run" data-id="' + esc(node.id) + '">' + icon('wand') + '精修</button></div>',
+    {kind:'artcoach',id:node.id,side:'right',className:'artcoach-card'});
   }
 
   function startArtCoach(source) {
@@ -12592,7 +12608,7 @@ var RestyleEditor = (() => {
       highlight: $('#ac-keep-highlight')?.checked ? 'keep' : 'artist',
       protectEyes: $('#ac-protect-eyes')?.checked !== false,
     };
-    if (dialog.open) dialog.close();
+    closePopover();
     if (!canArtCoach(source)) return toast('源图已不可用，请重新选择');
     checkpoint();
     let result;
@@ -12733,7 +12749,6 @@ var RestyleEditor = (() => {
 
   dialog.addEventListener('input',(event) => {
     if (event.target.hasAttribute('data-repaint-size')) repaintEditor?.editor.setSize(Number(event.target.value));
-    if (event.target.id==='ac-strength') { const out = $('#ac-strength-value'); if (out) out.textContent = Number(event.target.value).toFixed(2); }
   });
 
   function showJob(job,result) {
@@ -15643,7 +15658,7 @@ var RestyleEditor = (() => {
     'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
     'layer-edit-mask-one','layer-edit-fill-one','camera-clear-all']);
   // Openers toggle themselves and in-place updaters keep their popover on screen, so these do not close it first.
-  const keepMenuOpen = new Set(['edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
+  const keepMenuOpen = new Set(['artcoach-run','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
     'share-menu','search-open','ref-role','set-ratio','set-resolution','set-output-format','camera-clear-all']);
 
   function focusPrompt() {

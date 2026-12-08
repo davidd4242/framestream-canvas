@@ -372,6 +372,14 @@ body.pan-ready .canvas, body.pan-ready .node { cursor: grab; }
 .swatch.none { border: 1.5px dashed var(--line-hover); }
 .swatch:hover, .swatch[aria-current="true"] { border-color: #ffffff; }
 .params-wrap { width: 340px; max-width: calc(100vw - 16px); }
+#popover.artcoach-card { width: 280px; max-width: calc(100vw - 16px); }
+.artcoach-card .ac-body { display: grid; gap: 8px; padding: 2px 8px 8px; font-size: 12px; }
+.artcoach-card .ac-body p { margin: 0; }
+.artcoach-card .ac-hint { color: var(--muted, #9a9a9a); line-height: 1.5; }
+.artcoach-card .ac-row { display: grid; gap: 6px; }
+.artcoach-card .ac-row input[type="range"] { width: 100%; }
+.artcoach-card .ac-check { display: flex; gap: 8px; align-items: center; }
+.artcoach-card .ac-run { justify-self: start; margin-top: 2px; }
 .params-pop { display: grid; gap: 2px; padding: 2px; }
 .params-pop .custom-size { display: flex; align-items: flex-end; gap: 8px; padding: 6px 8px; }
 .custom-size > span { padding-bottom: 8px; color: var(--muted); }
