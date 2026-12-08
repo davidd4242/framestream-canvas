@@ -1,5 +1,7 @@
 # generated / machine-local
 .art-coach-venv/
+.upscale-venv/
+/outputs/models/
 work/canvas-preview/
 work/storage-browser-profile-*/
 work/mock-canvas-*/

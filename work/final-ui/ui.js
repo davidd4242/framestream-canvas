@@ -10,7 +10,7 @@
   const icons = {
     plus:'M12 5v14M5 12h14',minus:'M5 12h14',upload:'M12 15V3m-4 4 4-4 4 4M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5',
     close:'m6 6 12 12M18 6 6 18',
-    fit:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',help:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9a3 3 0 1 1 4.7 2.5c-1 .7-1.7 1.3-1.7 2.5m0 3h.01',
+    fit:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',upscale:'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7',help:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9a3 3 0 1 1 4.7 2.5c-1 .7-1.7 1.3-1.7 2.5m0 3h.01',
     map:'m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2V6zm6-2v14m6-12v14',network:'M3 5h6v6H3zm12 8h6v6h-6zm-6-5h2a3 3 0 0 1 3 3v2a3 3 0 0 0 1 2',
     image:'M3 5h18v14H3zm0 11 5-5 5 5 3-3 5 5m-6-9h.01',spark:'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zm7 12 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z',
     output:'M3 7h18v13H3zM8 4h8m-9 11 3 3 6-6',copy:'M9 8h11v12H9zM5 16H4V4h11v1',preview:'M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
@@ -72,7 +72,7 @@
     ['action','肢体动作','动作','例如单手插兜、侧身回眸、衣角微扬'],
   ];
   const ratioBoxes = {'1:1':[14,14],'16:9':[18,10],'9:16':[10,18],'4:3':[16,12],'3:4':[12,16],'21:9':[20,9],'custom':[14,14]};
-  const resHints = {'1K':'1024px','2K':'1920px','4K':'3840px'};
+  const resHints = {'1K':'1024px','2K':'1920px','4K':'3840px','8K':'7680px · 放大','16K':'15360px · 放大'};
   const formatTitles = {'png-transparent':'透明 PNG','png-opaque':'不透明 PNG','svg':'SVG'};
   const transparencyTitles = {native:'原生透明 PNG',matte:'本地去底 PNG'};
   const correctionFields = [['saturation','饱和度'],['brightness','明度'],['contrast','对比度']];
@@ -87,6 +87,10 @@
   const repaintRuns = new Map();
   // 精修（本机 anime-art-coach）：结果节点 id → AbortController。
   const artCoachRuns = new Map();
+  // 放大到 8K/16K（本机超分）：结果节点 id → AbortController；后端只有一个槽，前端串行排队。
+  const upscaleRuns = new Map();
+  const upscaleProgressById = new Map();
+  let upscaleChain = Promise.resolve();
   // 重新打光：打光卡片 id → 进行中的生成 {controller, resultIds, done, total, phase}
   const relightRuns = new Map();
   const renderedCards = new Map();
@@ -312,7 +316,7 @@
   const jobCovers = (job,id) => job.resultId===id || Boolean(job.resultIds?.includes(id));
 
   function runIsActive(id) {
-    if (repaintRuns.has(id) || artCoachRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
+    if (repaintRuns.has(id) || artCoachRuns.has(id) || upscaleRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
     for (const run of relightRuns.values()) if (run.resultIds.includes(id)) return true;
     for (const job of jobsInFlight.values()) if (jobCovers(job,id) && !job.offline) return true;
     return false;
@@ -327,7 +331,7 @@
       job.controller.abort();
       jobsInFlight.delete(source);
     }
-    for (const runs of [repaintRuns,artCoachRuns,visionRuns,agentRuns]) {
+    for (const runs of [repaintRuns,artCoachRuns,upscaleRuns,visionRuns,agentRuns]) {
       for (const [id,controller] of runs) if (!lookup(id)) { controller.abort(); runs.delete(id); }
     }
     for (const [id,run] of layerRuns) if (!lookup(id)) { run.controller.abort(); layerRuns.delete(id); }
@@ -612,6 +616,7 @@
         (canRelight(node) ? floatTool('relight','relight-open','重新打光（按住 ⌥ 点击总是新建一张）',id) : '') +
         (canRestyle(node) ? floatTool('swap','restyle-new','画风迁移（以此图为目标）',id) : '') +
         (canArtCoach(node) ? floatTool('wand','artcoach-open','精修去 AI 味（本机算法 · 0 次调用）',id) : '') +
+        (canUpscale(node) ? floatTool('upscale','upscale-open','放大到 8K / 16K（本机超分 · 0 次调用）',id) : '') +
         (canRecompose(node) ? floatTool('swap','relight-compose',composeToggleLabel(node),id) : '') +
         (image ? floatTool('download','download-result','下载',id) : '') +
         (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
@@ -674,6 +679,7 @@
         '" data-preview="true" data-id="' + esc(node.id) + '"><img data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '" draggable="false"></div>';
     }
     const status = node.type === 'reference' ? '导入参考素材' : node.status==='running' && retryingIds.has(node.id) ? '第 1 次失败，正在自动重试…' :
+      node.status==='running' && upscaleRuns.has(node.id) ? upscaleText(node) :
       ({running:'正在生成…',waiting:'等待载入结果图',error:'生成失败'})[node.status] || '载入结果图';
     return '<button type="button" class="node-media is-empty" data-action="' + (node.status === 'running'?'ignore':'fill') + '" data-id="' + esc(node.id) + '">' + icon(node.status==='running'?'clock':'image') + '<span>' + esc(status) + '</span></button>';
   }
@@ -831,6 +837,7 @@
       return common.concat(target?.id || '',target?.name || '',target?.dataUrl?.length || 0,style?.id || '',style?.name || '',style?.dataUrl?.length || 0,JSON.stringify([node.restyle?.strength,node.restyle?.preset]));
     }
     return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),node.artCoach?.strength ?? '',node.artCoach?.version || '',
+      node.original?.id || '',node.upscale?.width || 0,upscaleRuns.has(node.id) ? upscaleText(node) : '',
       node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id),node.relightCheck?.mode || '',node.relightCheck?.drift ?? '',Boolean(node.rawDataUrl));
   }
 
@@ -853,6 +860,7 @@
   function resultRunLabel(node) {
     if (node.type!=='result') return '';
     if (node.repaint && node.status==='error' && localGenerationEndpoint) return '重试重绘';
+    if (node.upscale && upscaleSource(node)) return node.status==='error' && localGenerationEndpoint && !upscaleRuns.has(node.id) ? '重试放大' : '';
     if (node.artCoach) return node.status==='error' && localGenerationEndpoint && !artCoachRuns.has(node.id) ? '重试精修' : '';
     // 打光结果的上游是打光卡片（不是生图节点）：失败后只能按冻结的打光任务重试，且只走本机 /relight。
     if (isRelightResult(node)) return node.status==='error' && node.job?.type==='relight' && relightReady() && resultSource(node)?.type==='relight' ? '重试打光' : '';
@@ -902,7 +910,8 @@
       content = restyleCardHtml(node);
     } else {
       const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
-      const meta = failure ? '失败：' + failure : node.status === 'running' ? (retryingIds.has(node.id) ? '自动重试中' : '生成中') :
+      const meta = failure ? '失败：' + failure : node.status === 'running' ? (upscaleRuns.has(node.id) ? upscaleText(node) : retryingIds.has(node.id) ? '自动重试中' : '生成中') :
+        node.original ? shownSize(node.original.width,node.original.height) + ' · 原图在本机' :
         shownSize(node.width,node.height) + (autoRetriedIds.has(node.id) ? ' · 已自动重试' : '');
       const runLabel = resultRunLabel(node);
       let footBtn = '';
@@ -1445,7 +1454,7 @@
     currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
     popover.innerHTML = html;
     popover.className = 'glass' + (data.className ? ' ' + data.className : '');
-    const dialogLike = ['params','camera','processing','search','artcoach'].includes(data.kind);
+    const dialogLike = ['params','camera','processing','search','artcoach','upscale'].includes(data.kind);
     popover.setAttribute('role',dialogLike ? 'dialog' : 'menu');
     popover.setAttribute('aria-label',data.kind==='params' ? '比例与分辨率' : data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : data.kind==='artcoach' ? '精修设置' : '操作菜单');
     popover.hidden = false;
@@ -1600,6 +1609,7 @@
       (canRelight(node) ? row('relight-open','重新打光','relight') : '') +
       (canRestyle(node) ? row('restyle-new','画风迁移','swap') : '') +
       (canArtCoach(node) ? row('artcoach-open','精修去 AI 味','wand','0 次调用') : '') +
+      (canUpscale(node) ? row('upscale-open','放大到 8K / 16K','upscale','0 次调用') : '') +
       (node.type==='restyle' ? row('restyle-open','打开比例编辑器','expand') : '') +
       (canRecompose(node) ? row('relight-compose',composeToggleLabel(node),'swap','0 次调用') : '') +
       (node.type==='relight' ? (relightRuns.has(node.id) ? row('relight-cancel','取消打光','stop') : row('relight-generate','生成重新打光','spark')) : '') +
@@ -1699,10 +1709,12 @@
     const coached = node.artCoach && node.status==='ready' ? artCoachSummary(node.artCoach) + ' · ' : '';
     const meta = coached ? coached + (format ? format + ' · ' : '') : format ? format + ' · ' : node.media?.kind === 'document' ? node.media.format + ' 合成图 · ' :
       (node.media?.kind === 'video' ? '已保存参考帧 · ' : '');
-    const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':'下载图片',node.id) : '';
+    const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':node.original?'下载原图':'下载图片',node.id) : '';
     const repaint = canRepaint(node) ? button('edit','repaint-open','局部重绘',node.id) : '';
+    const size = node.original ? '原图 ' + shownSize(node.original.width,node.original.height) + (node.original.bytes ? '（' + formatBytes(node.original.bytes) + '）' : '') +
+      ' 在本机 · 预览 ' + shownSize(node.width,node.height) : shownSize(node.width,node.height);
     showDialog(referenceName(node),'<img class="dialog-image" data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '"><p>' +
-      esc(meta + shownSize(node.width,node.height)) + '</p>' + (download || repaint ? '<div class="inline-actions">' + repaint + download + '</div>':''),'preview');
+      esc(meta + size) + '</p>' + (download || repaint ? '<div class="inline-actions">' + repaint + download + '</div>':''),'preview');
     if (node.svgSource) $('.dialog-image',dialog).src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(node.svgSource);
     loadCardImages(dialog,true);
   }
@@ -1881,8 +1893,136 @@
     }
   }
 
-  function downloadResult(node) {
+  // ================= 放大到 8K / 16K（本机 Real-ESRGAN 超分，0 次调用） =================
+  const canUpscale = (node) => ['reference','result'].includes(node?.type) && canRepaint(node) && hasFn(R,'upscaleImage') && Boolean(localGenerationEndpoint)
+    && G.upscaleResolutions.some((resolution) => G.upscaleTarget(node,resolution));
+  const formatBytes = (bytes) => bytes >= 1024**3 ? (bytes/1024**3).toFixed(1) + ' GB' : Math.max(1,Math.round(bytes/1024**2)) + ' MB';
+  // 生成节点的放大源是自己的预览图；右键放大冻结了源图快照。放大成功后不再需要源。
+  const upscaleSource = (node) => node.upscale?.source?.dataUrl || (!node.original && canSeeImage(node) && !node.svgSource ? node.dataUrl : '');
+
+  function upscaleText(node) {
+    const progress = upscaleProgressById.get(node.id);
+    const label = node.upscale?.resolution || '';
+    if (!progress || progress.queued) return '排队放大' + (label ? '到 ' + label : '') + '…';
+    return '放大' + (label ? '到 ' + label : '') + ' ' + Math.round(progress.progress*100) + '%' + (progress.elapsed ? ' · ' + Math.round(progress.elapsed) + ' 秒' : '');
+  }
+
+  async function openUpscale(node) {
+    if (!canUpscale(node)) return toast('请先选中一张可以放大的位图（参考图或生成结果）');
+    const status = await R.upscaleStatus();
+    if (lookup(node.id)!==node) return;
+    const anchor = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]') || canvas;
+    const head = '<div class="menu-title">放大 · 本机超分 · 0 次调用</div>';
+    const options = {kind:'upscale',id:node.id,side:'right',className:'artcoach-card upscale-card'};
+    if (!status.ready) {
+      return placeMenu(anchor,head + '<div class="ac-body"><p>' + esc(status.reason || '本机放大环境还没有就绪。') + '</p>' +
+        '<p class="ac-hint">安装只需一次，装好后重启本机预览即可使用。</p></div>',options);
+    }
+    const choice = (resolution) => {
+      const target = G.upscaleTarget(node,resolution);
+      if (!target) return '';
+      const factor = Math.max(target.width/node.width,target.height/node.height);
+      return '<button type="button" class="menu-item up-choice" data-action="upscale-run" data-id="' + esc(node.id) + '" data-value="' + resolution + '">' +
+        '<span><b>' + resolution + '</b> ' + esc(shownSize(target.width,target.height)) + '</span><small>' + factor.toFixed(1) + ' 倍 · PNG 约 ' +
+        formatBytes(target.width*target.height*(node.transparency ? 0.8 : 0.55)) + '</small></button>';
+    };
+    placeMenu(anchor,head + '<div class="ac-body">' +
+      '<p class="ac-hint">用二次元超分模型补清线条和色块，不会画出新内容。原图存在本机，画布里显示预览，下载时取原图。结果新建在右侧，原图不变。</p>' +
+      '<div class="up-choices">' + choice('8K') + choice('16K') + '</div>' +
+      '<p class="ac-hint">当前 ' + esc(shownSize(node.width,node.height)) + (status.device ? ' · 用 ' + esc(status.device.toUpperCase()) + ' 计算' : '') + '。' + (status.device==='cpu' ? '本机没有可用 GPU，用 CPU 计算，8K 约 10 分钟，16K 约 25 分钟。' : '8K 约 1–2 分钟，16K 约 2–3 分钟。') + '</p></div>',options);
+  }
+
+  function startUpscale(source, resolution) {
+    closePopover();
+    if (!canUpscale(source)) return toast('源图已不可用，请重新选择');
+    checkpoint();
+    let result;
+    try {
+      result = G.makeUpscaleResult(state,source.id,resolution);
+    } catch (error) {
+      return report(error);
+    }
+    renderGraph();
+    runUpscale(result);
+  }
+
+  function runUpscale(result) {
+    if (!result?.upscale || upscaleRuns.has(result.id) || lookup(result.id)!==result) return;
+    const source = upscaleSource(result);
+    if (!source) return;
+    const controller = new AbortController();
+    upscaleRuns.set(result.id,controller);
+    upscaleProgressById.set(result.id,{queued:true});
+    result.status = 'running';
+    result.error = '';
+    renderGraph();
+    persist();
+    const task = upscaleChain.then(() => doUpscale(result,source,controller));
+    upscaleChain = task.catch(() => {});
+    return task;
+  }
+
+  async function doUpscale(result, source, controller) {
+    let finished = false;
+    let timer = 0;
+    try {
+      controller.signal.throwIfAborted();
+      if (lookup(result.id)!==result) return;
+      upscaleProgressById.set(result.id,{progress:0,elapsed:0});
+      renderGraph();
+      timer = setInterval(async () => {
+        const progress = await R.upscaleProgress();
+        if (!progress?.running || !upscaleRuns.has(result.id)) return;
+        upscaleProgressById.set(result.id,{progress:progress.progress,elapsed:progress.elapsedSeconds});
+        renderGraph();
+      },1500);
+      const {width,height,resolution} = result.upscale;
+      const image = await R.upscaleImage({source:{dataUrl:source},width,height},{signal:controller.signal});
+      if (lookup(result.id)!==result || controller.signal.aborted) return;
+      const original = G.normalizeOriginal(image.original);
+      if (!original) throw new Error('放大接口返回了无效的原图信息。');
+      Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',svgSource:'',media:null,
+        transparency:image.transparency || result.transparency || '',original,
+        upscale:{...result.upscale,...(Number.isFinite(image.seconds) ? {seconds:image.seconds} : {}),...(image.device ? {device:image.device} : {})}});
+      finished = true;
+      toast('已放大到 ' + (resolution || '') + ' ' + original.width + '×' + original.height + (Number.isFinite(image.seconds) ? '，用时 ' + Math.round(image.seconds) + ' 秒' : '') + '。原图在本机，下载时取原图');
+    } catch (error) {
+      if (lookup(result.id)!==result) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason!==userCancel) return;
+        result.status = 'error';
+        result.error = '已取消放大，可以重试。';
+        return;
+      }
+      result.status = 'error';
+      result.error = error.message || '放大失败，请重试';
+      report(error);
+    } finally {
+      clearInterval(timer);
+      upscaleProgressById.delete(result.id);
+      if (upscaleRuns.get(result.id)===controller) upscaleRuns.delete(result.id);
+      renderGraph();
+      if (selected?.id===result.id) renderDetails();
+      if (finished) persistNow();
+      else persist();
+    }
+  }
+
+  async function downloadResult(node, quiet = false) {
     if (!['result','reference'].includes(node?.type) || !canSeeImage(node)) return;
+    if (node.original && hasFn(R,'originalUrl')) {
+      const name = node.name.replace(/[\\/:*?"<>|\x00-\x1f]/gu,'-').trim() || '结果';
+      if (await R.originalExists(node.original.id)) {
+        const link = document.createElement('a');
+        link.href = R.originalUrl(node.original.id,name + '.png');
+        link.download = name + '.png';
+        document.body.append(link);
+        try { link.click(); } finally { link.remove(); }
+        if (!quiet) toast('正在下载原图 ' + node.original.width + '×' + node.original.height + (node.original.bytes ? '（' + formatBytes(node.original.bytes) + '）' : ''));
+        return;
+      }
+      toast('本机原图已不在，改为下载预览图（' + node.width + '×' + node.height + '）');
+    }
     const imageType = /^data:image\/([a-z0-9.+-]+);/iu.exec(node.dataUrl)?.[1] || 'png';
     const extension = node.svgSource ? 'svg' : imageType==='jpeg' ? 'jpg' : imageType;
     const name = node.name.replace(/[\\/:*?"<>|\x00-\x1f]/gu,'-').trim() || '结果';
@@ -2416,8 +2556,12 @@
       Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,svgSource:G.normalizeSvgSource(image.svgSource),
         transparency:image.transparency || '',media:null,status:'ready',error:''});
       if (image.rawDataUrl) result.rawDataUrl = image.rawDataUrl;
+      delete result.original;
+      if (job.upscale && !image.svgSource) result.upscale = {width:job.upscale.width,height:job.upscale.height,resolution:job.upscale.resolution};
+      else delete result.upscale;
       done++;
       recordHistory(result,job);
+      if (result.upscale) queueMicrotask(() => runUpscale(result));
       renderGraph();
       persistNow();
     };
@@ -2511,7 +2655,7 @@
       job.controller.abort(userCancel);
       cancelled = true;
     }
-    const repaint = repaintRuns.get(node.id) || artCoachRuns.get(node.id);
+    const repaint = repaintRuns.get(node.id) || artCoachRuns.get(node.id) || upscaleRuns.get(node.id);
     if (repaint) { repaint.abort(userCancel); cancelled = true; }
     const layerRun = layerRuns.get(node.id);
     if (layerRun) { layerRun.controller.abort(userCancel); cancelled = true; }
@@ -2539,6 +2683,7 @@
     agentRuns.get(node.id)?.abort();
     repaintRuns.get(node.id)?.abort();
     artCoachRuns.get(node.id)?.abort();
+    upscaleRuns.get(node.id)?.abort();
     layerRuns.get(node.id)?.controller.abort();
     layerRuns.delete(node.id);
     relightRuns.get(node.id)?.controller.abort();
@@ -2704,7 +2849,7 @@
     checkpoint();
     for (const job of jobsInFlight.values()) job.controller.abort();
     jobsInFlight.clear();
-    for (const runs of [repaintRuns,artCoachRuns,visionRuns,agentRuns]) { for (const controller of runs.values()) controller.abort(); runs.clear(); }
+    for (const runs of [repaintRuns,artCoachRuns,upscaleRuns,visionRuns,agentRuns]) { for (const controller of runs.values()) controller.abort(); runs.clear(); }
     for (const node of [...state.nodes]) G.removeNode(state,node.id);
     selected = null;
     editingNote = null;
@@ -4872,7 +5017,7 @@
   const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
     'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
     'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','vision-output','vision-copy','run-agent','edit-agent','anchor-document','download-document','detach-document',
-    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-run','focus-ref','mention','edit-prompt','upload-node',
+    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-run','upscale-open','upscale-run','focus-ref','mention','edit-prompt','upload-node',
     'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
     'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
     'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
@@ -5243,7 +5388,9 @@
       case 'cancel-run': return cancelRun(node);
       case 'artcoach-open': return openArtCoach(node);
       case 'artcoach-run': return startArtCoach(node);
-      case 'retry': return node?.repaint ? runRepaint(node) : node?.artCoach ? runArtCoach(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
+      case 'upscale-open': return openUpscale(node);
+      case 'upscale-run': return startUpscale(node,value);
+      case 'retry': return node?.upscale && upscaleSource(node) ? runUpscale(node) : node?.repaint ? runRepaint(node) : node?.artCoach ? runArtCoach(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
       case 'update-open': return openUpdateDialog();
       case 'update-check': return checkUpdate(true);
       case 'update-apply': return applyUpdate(false);
@@ -5365,7 +5512,7 @@
       case 'download-all': {
         const results = state.nodes.filter((item) => item.type==='result' && canSeeImage(item));
         if (!results.length) return toast('还没有可下载的结果');
-        for (const result of results) { downloadResult(result); await delay(180); }
+        for (const result of results) { await downloadResult(result,true); await delay(180); }
         return toast('已下载 ' + results.length + ' 个结果');
       }
       case 'undo': return applyHistory(-1);

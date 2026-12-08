@@ -6,6 +6,7 @@ import base64
 from collections import Counter
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+import errno
 import hashlib
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +29,7 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir, mkdtemp
 from threading import BoundedSemaphore, Lock, Timer
 from time import monotonic, sleep
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from urllib.request import urlopen
 from xml.parsers import expat
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
@@ -141,6 +142,28 @@ ART_COACH_TIMEOUT = 120
 ART_COACH_MAX_SIDE = 4096
 ART_COACH_MAX_PIXELS = 16_000_000
 ART_COACH_REQUEST_BYTES = 4 * ceil(RELIGHT_SOURCE_BYTES / 3) + MAX_REQUEST_BYTES
+UPSCALE_VENDOR = ART_COACH_VENDOR / "scripts" / "vendor" / "gpt_anime_denoise"
+UPSCALE_RUNNER = HERE / "upscale" / "run_upscale.py"
+UPSCALE_VENV = HERE / ".upscale-venv"
+UPSCALE_WEIGHTS_NAME = "RealESRGAN_x4plus_anime_6B.pth"
+UPSCALE_WEIGHTS = HERE / "models" / UPSCALE_WEIGHTS_NAME
+UPSCALE_WEIGHTS_SHA256 = "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da"
+UPSCALE_WEIGHTS_URL = f"https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/{UPSCALE_WEIGHTS_NAME}"
+UPSCALE_SETUP_COMMAND = "python3 outputs/preview-canvas.py --setup-upscale --weights <权重路径>"
+UPSCALE_REQUEST_BYTES = ART_COACH_REQUEST_BYTES
+UPSCALE_MAX_PIXELS = 141_557_760
+UPSCALE_TIMEOUT_BASE = 180
+UPSCALE_SLOT = BoundedSemaphore(1)
+UPSCALE_CHECK_LOCK = Lock()
+UPSCALE_CHECK_CACHE = {}
+UPSCALE_WEIGHTS_CACHE = {}
+UPSCALE_PROGRESS_LOCK = Lock()
+UPSCALE_JOB = None
+ORIGINALS_LOCK = Lock()
+ORIGINAL_ID = re.compile(r"[0-9a-f]{32}")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+UPSCALE_FAILURE = "放大失败，请重试。"
+UPSCALE_STORAGE_FULL = "磁盘剩余空间不足，无法保存放大原图。"
 RELIGHT_PREAMBLE_V1 = (
     "重新打光任务。附件 1 是需要重新打光的角色立绘（若有纯灰色区域，那只是占位背景，保持同样的纯灰）。"
     "{lighting}\n"
@@ -1934,7 +1957,7 @@ AGENT_OUTPUT_SCHEMA = {
 }
 AGENT_CHAT_MESSAGE_LIMIT = 40
 AGENT_CHAT_RATIOS = ("1:1", "16:9", "9:16", "4:3", "3:4", "21:9", "custom")
-AGENT_CHAT_RESOLUTIONS = ("1K", "2K", "4K")
+AGENT_CHAT_RESOLUTIONS = ("1K", "2K", "4K", "8K", "16K")
 AGENT_CHAT_NODE_TYPES = ("reference", "generate", "result", "text", "vision", "agent")
 AGENT_CHAT_OUTPUT_BYTES = 4 * 1024 * 1024
 AGENT_CHAT_ACTION_FIELDS = {
@@ -2934,7 +2957,7 @@ def art_coach_venv_python():
     return ART_COACH_VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def art_coach_environment(directory):
+def local_image_environment(directory):
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG") if key in os.environ}
     if os.name == "nt" and "SystemRoot" in os.environ:
         env["SystemRoot"] = os.environ["SystemRoot"]
@@ -2945,7 +2968,7 @@ def art_coach_environment(directory):
 def art_coach_imports(python):
     return subprocess.run(
         [str(python), "-c", ART_COACH_IMPORTS], cwd=ART_COACH_VENDOR,
-        env=art_coach_environment(gettempdir()), timeout=10,
+        env=local_image_environment(gettempdir()), timeout=10,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ).returncode == 0
 
@@ -3098,7 +3121,7 @@ def art_coach_input(data, directory):
     return source, extension.upper(), options
 
 
-def art_coach_disconnect(connection):
+def client_disconnected(connection):
     try:
         return bool(select([connection], [], [], 0)[0]) and not connection.recv(1, socket.MSG_PEEK)
     except (BlockingIOError, InterruptedError):
@@ -3107,7 +3130,7 @@ def art_coach_disconnect(connection):
         return True
 
 
-def stop_art_coach_process(process):
+def stop_image_process(process):
     if os.name == "nt":
         if process.poll() is None:
             with suppress(OSError, subprocess.TimeoutExpired):
@@ -3124,38 +3147,43 @@ def stop_art_coach_process(process):
     process.wait()
 
 
-def art_coach_process(command, directory, connection, deadline, stderr):
+def local_image_process(command, directory, connection, deadline, stderr, *, cwd, timed_out, failure):
     process_group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                      else {"start_new_session": True})
-    if art_coach_disconnect(connection):
+    if client_disconnected(connection):
         raise ConnectionAbortedError
     if monotonic() >= deadline:
-        raise MediaError(504, ART_COACH_TIMED_OUT)
+        raise MediaError(504, timed_out)
     stderr.seek(0)
     stderr.truncate()
     try:
         process = subprocess.Popen(
-            command, cwd=ART_COACH_VENDOR, env=art_coach_environment(directory),
+            command, cwd=cwd, env=local_image_environment(directory),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr, **process_group,
         )
     except OSError:
-        raise MediaError(502, ART_COACH_FAILURE) from None
+        raise MediaError(502, failure) from None
     try:
         while True:
-            if art_coach_disconnect(connection):
+            if client_disconnected(connection):
                 raise ConnectionAbortedError
             remaining = deadline - monotonic()
             if remaining <= 0:
-                raise MediaError(504, ART_COACH_TIMED_OUT)
+                raise MediaError(504, timed_out)
             try:
                 return process.wait(timeout=min(0.1, remaining))
             except subprocess.TimeoutExpired:
                 pass
     finally:
-        stop_art_coach_process(process)
+        stop_image_process(process)
 
 
-def art_coach_failure(stderr):
+def art_coach_process(command, directory, connection, deadline, stderr):
+    return local_image_process(command, directory, connection, deadline, stderr, cwd=ART_COACH_VENDOR,
+                               timed_out=ART_COACH_TIMED_OUT, failure=ART_COACH_FAILURE)
+
+
+def local_process_diagnostic(stderr):
     size = stderr.seek(0, os.SEEK_END)
     stderr.seek(max(0, size - 4096))
     lines = stderr.read().splitlines()
@@ -3163,8 +3191,12 @@ def art_coach_failure(stderr):
         lines = lines[1:]
     last = next((line.decode("utf-8", "replace").strip() for line in reversed(lines) if line.strip()), "")
     # Keep the diagnostic prefix and discard any absolute path, including paths containing spaces.
-    last = re.split(r"(?:[A-Za-z]:|~)?[/\\]", last, maxsplit=1)[0].rstrip(" :（('\"")
-    return f"{ART_COACH_FAILURE}（{last[:160]}）" if last else ART_COACH_FAILURE
+    return re.split(r"(?:[A-Za-z]:|~)?[/\\]", last, maxsplit=1)[0].rstrip(" :（('\"")[:160]
+
+
+def art_coach_failure(stderr):
+    last = local_process_diagnostic(stderr)
+    return f"{ART_COACH_FAILURE}（{last}）" if last else ART_COACH_FAILURE
 
 
 def run_art_coach(python, source, source_format, options, connection):
@@ -3232,6 +3264,296 @@ def post_art_coach(handler, has_query):
         pass
     except OSError:
         handler.send_json({"error": ART_COACH_FAILURE}, 502)
+
+
+def upscale_environment():
+    def unavailable(reason):
+        return None, None, f"{reason}请运行 {UPSCALE_SETUP_COMMAND}。"
+
+    if not (UPSCALE_RUNNER.is_file() and (UPSCALE_VENDOR / "denoise.py").is_file()):
+        return unavailable("本机超分脚本缺失。")
+    with UPSCALE_CHECK_LOCK:
+        try:
+            weights = UPSCALE_WEIGHTS.stat()
+            identity = (weights.st_mtime_ns, weights.st_size)
+            cached = UPSCALE_WEIGHTS_CACHE.get(UPSCALE_WEIGHTS)
+            if not cached or cached[0] != identity:
+                valid = stat.S_ISREG(weights.st_mode) and file_sha256(UPSCALE_WEIGHTS) == UPSCALE_WEIGHTS_SHA256
+                cached = UPSCALE_WEIGHTS_CACHE[UPSCALE_WEIGHTS] = (identity, valid)
+            if not cached[1]:
+                return unavailable("本机超分权重校验失败。")
+        except OSError:
+            return unavailable("本机超分权重缺失或不可读取。")
+
+        override = os.environ.get("CANVAS_UPSCALE_PYTHON")
+        candidates = [Path(os.path.expanduser(override)).absolute()] if override else []
+        candidates.append(upscale_venv_python())
+        for python in dict.fromkeys(candidates):
+            try:
+                executable = python.stat()
+                if not stat.S_ISREG(executable.st_mode):
+                    continue
+            except OSError:
+                continue
+            identity = (executable.st_ino, executable.st_mtime_ns, executable.st_ctime_ns)
+            cached = UPSCALE_CHECK_CACHE.get(python)
+            if cached and cached[0] == identity and monotonic() < cached[2]:
+                device = cached[1]
+            else:
+                try:
+                    device = probe_upscale_device(python)
+                except (OSError, subprocess.SubprocessError):
+                    device = None
+                UPSCALE_CHECK_CACHE[python] = (identity, device, monotonic() + (60 if device else 5))
+            if device:
+                return python, device, ""
+    return unavailable("本机超分环境未就绪。")
+
+
+def original_path(identifier):
+    if not isinstance(identifier, str) or not ORIGINAL_ID.fullmatch(identifier):
+        raise MediaError(400, "原图 id 必须是 32 位小写十六进制字符。")
+    path = CACHE / "originals" / f"{identifier}.png"
+    try:
+        if stat.S_ISREG(path.lstat().st_mode):
+            return path
+    except FileNotFoundError:
+        pass
+    raise MediaError(404, "原图不存在。")
+
+
+def originals_summary():
+    count = total = 0
+    with ORIGINALS_LOCK:
+        for path in (CACHE / "originals").glob("*.png"):
+            if ORIGINAL_ID.fullmatch(path.stem):
+                with suppress(FileNotFoundError):
+                    metadata = path.lstat()
+                    if stat.S_ISREG(metadata.st_mode):
+                        count += 1
+                        total += metadata.st_size
+    return {"count": count, "bytes": total}
+
+
+def png_dimensions(path):
+    with path.open("rb") as stream:
+        header = stream.read(33)
+        length = os.fstat(stream.fileno()).st_size
+    if (len(header) != 33 or header[:16] != PNG_SIGNATURE + b"\0\0\0\rIHDR"
+            or length <= 33 or header[25] not in (2, 6)):
+        raise MediaError(502, UPSCALE_FAILURE)
+    width, height = struct.unpack_from(">II", header, 16)
+    return width, height, header[25] == 6
+
+
+def publish_original(staged, width, height, alpha, connection):
+    identifier = file_sha256(staged)[:32]
+    if client_disconnected(connection):
+        raise ConnectionAbortedError
+    directory = CACHE / "originals"
+    target = directory / f"{identifier}.png"
+    metadata = target.with_suffix(".json")
+    size = staged.stat().st_size
+    with ORIGINALS_LOCK:
+        if target.is_file() and metadata.is_file():
+            return identifier, size
+        directory.mkdir(exist_ok=True)
+        temporary_metadata = staged.with_suffix(".json")
+        temporary_metadata.write_text(json.dumps({
+            "width": width, "height": height, "bytes": size, "alpha": alpha,
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        }), encoding="utf-8")
+        temporary_metadata.replace(metadata)
+        if not target.is_file():
+            try:
+                # A visible PNG is the commit marker; its sidecar is already in place.
+                staged.replace(target)
+            except OSError:
+                metadata.unlink(missing_ok=True)
+                raise
+    return identifier, size
+
+
+def upscale_input(data, directory):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise MediaError(400, "放大任务的版本必须为整数 1。")
+    width, height = data.get("width"), data.get("height")
+    if any(type(side) is not int or not 1 <= side <= 16384 for side in (width, height)):
+        raise MediaError(400, "放大目标宽高必须是 1 到 16384 之间的整数。")
+    if width * height > UPSCALE_MAX_PIXELS:
+        raise MediaError(400, "放大目标不能超过 141557760 像素。")
+    preview_side = data.get("previewSide", 3840)
+    if type(preview_side) is not int or not 1024 <= preview_side <= 4096:
+        raise MediaError(400, "预览长边必须是 1024 到 4096 之间的整数。")
+    source = data.get("source")
+    if isinstance(source, dict) and source.keys() == {"originalId"}:
+        return original_path(source["originalId"]), "PNG", width, height, preview_side
+    if not isinstance(source, dict) or source.keys() != {"dataUrl"} or not isinstance(source["dataUrl"], str):
+        raise MediaError(400, "请提供一个内嵌源图或原图 id。")
+    header, _, payload = source["dataUrl"].partition(",")
+    match = re.fullmatch(r"data:image/(png|jpeg|webp);base64", header, re.IGNORECASE | re.ASCII)
+    if not match or not payload:
+        raise MediaError(400, "放大源图必须是 PNG、JPEG 或 WebP data URL。")
+    too_large = f"放大源图不能超过 {RELIGHT_SOURCE_BYTES // (1024 * 1024)} MiB。"
+    if len(payload) > 4 * ceil(RELIGHT_SOURCE_BYTES / 3):
+        raise MediaError(413, too_large)
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except ValueError:
+        raise MediaError(400, "放大源图的 Base64 数据无效。") from None
+    if len(raw) > RELIGHT_SOURCE_BYTES:
+        raise MediaError(413, too_large)
+    extension = match[1].lower()
+    path = directory / f"source.{extension}"
+    path.write_bytes(raw)
+    return path, extension.upper(), width, height, preview_side
+
+
+def upscale_progress():
+    with UPSCALE_PROGRESS_LOCK:
+        job = UPSCALE_JOB
+    if job is None:
+        return {"running": False, "progress": 0, "elapsedSeconds": 0}
+    started, path = job
+    progress = 0
+    try:
+        *_, last_complete, _partial = path.read_bytes().rsplit(b"\n", 2)
+        value = float(last_complete)
+        if 0 <= value <= 1:
+            progress = value
+    except (OSError, ValueError):
+        pass
+    return {"running": True, "progress": progress, "elapsedSeconds": round(monotonic() - started, 3)}
+
+
+def upscale_timeout(source_pixels, target_pixels, device):
+    source_mp = source_pixels / 1_000_000
+    target_mp = target_pixels / 1_000_000
+    if device in {"mps", "cuda"}:
+        return min(30 * 60, UPSCALE_TIMEOUT_BASE + source_mp * 30 + target_mp)
+    return min(45 * 60, UPSCALE_TIMEOUT_BASE + source_mp * 240 + target_mp * 2)
+
+
+UPSCALE_SOURCE_PIXELS = """
+from pathlib import Path
+import sys
+from PIL import Image
+
+try:
+    with Image.open(sys.argv[1], formats=[sys.argv[2]]) as image:
+        pixels = image.width * image.height
+except Image.DecompressionBombError:
+    sys.exit(3)
+except (OSError, ValueError, SyntaxError, EOFError, OverflowError, TypeError):
+    sys.exit(2)
+Path(sys.argv[3]).write_text(str(pixels), encoding="ascii")
+"""
+
+
+def upscale_disk_free(path):
+    return shutil.disk_usage(path).free
+
+
+def run_upscale(python, device, directory, source, image_format, width, height, preview_side, connection):
+    original = directory / "original.png"
+    preview = directory / "preview.png"
+    progress = directory / "progress"
+    command = [str(python), str(UPSCALE_RUNNER), str(source), image_format, str(width), str(height),
+               str(preview_side), device, str(UPSCALE_WEIGHTS.parent), str(original), str(preview), str(progress)]
+    started = monotonic()
+    source_pixels_path = directory / "source-pixels"
+    timed_out = "放大超时，可以重试；如果本机没有可用 GPU，会慢很多。"
+    with (directory / "stderr.log").open("w+b") as stderr:
+        status = local_image_process(
+            [str(python), "-c", UPSCALE_SOURCE_PIXELS, str(source), image_format, str(source_pixels_path)],
+            directory, connection, started + UPSCALE_TIMEOUT_BASE, stderr,
+            cwd=HERE, failure=UPSCALE_FAILURE, timed_out=timed_out,
+        )
+        if status == 0:
+            source_pixels = int(source_pixels_path.read_text(encoding="ascii"))
+            deadline = started + upscale_timeout(source_pixels, width * height, device)
+            status = local_image_process(
+                command, directory, connection, deadline, stderr, cwd=HERE,
+                failure=UPSCALE_FAILURE, timed_out=timed_out,
+            )
+        errors = {
+            2: (400, "无法解码放大源图，请重新上传 PNG、JPEG 或 WebP。"),
+            3: (413, "放大源图单边不能超过 8192 像素，总像素不能超过 3200 万。"),
+            4: (400, "目标宽高不能小于源图宽高。"),
+            5: (400, "放大倍数过大，目标长边最多为源图长边的 8 倍。"),
+            6: (507, UPSCALE_STORAGE_FULL),
+        }
+        if status in errors:
+            raise MediaError(*errors[status])
+        if status:
+            last = local_process_diagnostic(stderr)
+            raise MediaError(502, f"{UPSCALE_FAILURE}（{last}）" if last else UPSCALE_FAILURE)
+
+    result_width, result_height, alpha = png_dimensions(original)
+    preview_width, preview_height, preview_alpha = png_dimensions(preview)
+    limit = min(1, preview_side / max(width, height))
+    expected_preview = (max(1, round(width * limit)), max(1, round(height * limit)), alpha)
+    if (result_width, result_height) != (width, height) or (
+        preview_width, preview_height, preview_alpha
+    ) != expected_preview:
+        raise MediaError(502, UPSCALE_FAILURE)
+    preview_data = "data:image/png;base64," + base64.b64encode(preview.read_bytes()).decode("ascii")
+    identifier, size = publish_original(original, width, height, alpha, connection)
+    return {
+        "originalId": identifier, "width": width, "height": height, "bytes": size,
+        "alpha": alpha, "seconds": round(monotonic() - started, 3), "device": device,
+        "preview": {"dataUrl": preview_data, "width": preview_width, "height": preview_height},
+    }
+
+
+def post_upscale(handler, has_query):
+    global UPSCALE_JOB
+    try:
+        if has_query:
+            raise MediaError(400, "放大接口无需查询参数。")
+        try:
+            length = handler.read_media_length(UPSCALE_REQUEST_BYTES, "application/json")
+        except MediaError as error:
+            if error.status == 415:
+                raise MediaError(400, str(error)) from None
+            raise
+        if not UPSCALE_SLOT.acquire(blocking=False):
+            raise MediaError(429, "已有放大任务在运行，请等它完成后重试。")
+        try:
+            with TemporaryDirectory(prefix="upscale-", dir=CACHE) as temporary:
+                directory = Path(temporary)
+                with UPSCALE_PROGRESS_LOCK:
+                    UPSCALE_JOB = (monotonic(), directory / "progress")
+                request = directory / "request.json"
+                handler.read_media_file(request, length)
+                try:
+                    data = json.loads(request.read_bytes())
+                except (ValueError, RecursionError):
+                    raise MediaError(400, "请从画布提交有效的放大任务。") from None
+                request.unlink()
+                source, image_format, width, height, preview_side = upscale_input(data, directory)
+                del data
+                python, device, reason = upscale_environment()
+                if not python:
+                    raise MediaError(503, reason)
+                if upscale_disk_free(CACHE) < width * height * 6:
+                    raise MediaError(507, UPSCALE_STORAGE_FULL)
+                result = run_upscale(python, device, directory, source, image_format,
+                                     width, height, preview_side, handler.connection)
+        finally:
+            with UPSCALE_PROGRESS_LOCK:
+                UPSCALE_JOB = None
+            UPSCALE_SLOT.release()
+        handler.send_json(result)
+    except MediaError as error:
+        handler.send_json({"error": str(error)}, error.status)
+    except ConnectionError:
+        pass
+    except OSError as error:
+        if error.errno == errno.ENOSPC:
+            handler.send_json({"error": UPSCALE_STORAGE_FULL}, 507)
+        else:
+            handler.send_json({"error": UPSCALE_FAILURE}, 502)
 
 
 def post_canvas_agent(handler, query_string, *, chat=False):
@@ -3954,7 +4276,8 @@ class Preview(BaseHTTPRequestHandler):
         self.payload_headers(len(payload), kind, status, cache_control=cache_control)
         try:
             self.end_headers()
-            self.wfile.write(payload)
+            if self.command != "HEAD":
+                self.wfile.write(payload)
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -4249,6 +4572,9 @@ class Preview(BaseHTTPRequestHandler):
         if endpoint == "/art-coach":
             post_art_coach(self, bool(query_separator))
             return
+        if endpoint == "/upscale":
+            post_upscale(self, bool(query_separator))
+            return
         if endpoint == "/run-agent":
             post_canvas_agent(self, query_string)
             return
@@ -4301,6 +4627,22 @@ class Preview(BaseHTTPRequestHandler):
                 "reason": "" if ready else ART_COACH_UNAVAILABLE,
             })
             return
+        if path == "/upscale/status":
+            python, device, reason = upscale_environment()
+            self.send_json({"ready": python is not None, "device": device, "reason": reason})
+            return
+        if path == "/upscale/progress":
+            self.send_json(upscale_progress())
+            return
+        if path == "/originals":
+            try:
+                self.send_json(originals_summary())
+            except OSError:
+                self.send_json({"error": "无法读取本机原图统计。"}, 502)
+            return
+        if path.startswith("/originals/"):
+            self.get_original(path[len("/originals/"):], request.query)
+            return
         if path == "/relight-mannequin.bin":
             if self.headers.get_all("Origin") not in (None, [f"http://{self.local_host()}"]):
                 self.send_error(403)
@@ -4323,6 +4665,43 @@ class Preview(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_error(404)
+
+    def do_HEAD(self):
+        if self.headers.get_all("Host") != [self.local_host()]:
+            self.send_error(403)
+            return
+        request = urlsplit(self.path)
+        path = unquote(request.path)
+        if path.startswith("/originals/"):
+            self.get_original(path[len("/originals/"):], request.query)
+            return
+        self.send_error(404)
+
+    def get_original(self, identifier, query):
+        try:
+            path = original_path(identifier)
+            download = parse_qs(query, keep_blank_values=True).get("download")
+            flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+            with os.fdopen(os.open(path, flags), "rb") as stream:
+                metadata = os.fstat(stream.fileno())
+                if not stat.S_ISREG(metadata.st_mode):
+                    raise MediaError(404, "原图不存在。")
+                self.payload_headers(metadata.st_size, "image/png", 200)
+                if download is not None:
+                    filename = re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]', "_", download[0]).strip(" .")[:180]
+                    encoded = quote(filename or f"{identifier}.png", safe="")
+                    self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{encoded}")
+                with suppress(OSError):
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        shutil.copyfileobj(stream, self.wfile, MEDIA_CHUNK_BYTES)
+        except MediaError as error:
+            self.send_json({"error": str(error)}, error.status)
+        except FileNotFoundError:
+            self.send_json({"error": "原图不存在。"}, 404)
+        except OSError:
+            self.send_json({"error": "无法读取本机原图。"}, 502)
 
     def get_mannequin(self):
         try:
@@ -4350,6 +4729,83 @@ def running_fingerprint(origin):
         return None
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def copy_upscale_weights(source):
+    # Verify the exact bytes that will be installed before replacing a working model.
+    UPSCALE_WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=UPSCALE_WEIGHTS.parent, delete=False) as destination:
+        temporary = Path(destination.name)
+        try:
+            with source.open("rb") as stream:
+                shutil.copyfileobj(stream, destination)
+            destination.close()
+            if file_sha256(temporary) != UPSCALE_WEIGHTS_SHA256:
+                raise ValueError("权重文件的 SHA-256 校验失败。")
+            temporary.replace(UPSCALE_WEIGHTS)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def upscale_venv_python():
+    return UPSCALE_VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def probe_upscale_device(python):
+    result = subprocess.run(
+        [str(python), str(UPSCALE_RUNNER), "--probe"], cwd=HERE,
+        env=local_image_environment(gettempdir()), timeout=30, check=True,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    device = result.stdout.strip().decode("ascii", "replace")
+    return device if device in {"mps", "cuda", "cpu"} else None
+
+
+def setup_upscale(weights):
+    uv = shutil.which("uv")
+    python312 = shutil.which("python3.12")
+    if not (uv or python312):
+        print("未找到 uv 或 Python 3.12，请安装其中之一后重试。", file=sys.stderr)
+        return 1
+    try:
+        if weights is not None:
+            copy_upscale_weights(weights)
+        elif not UPSCALE_WEIGHTS.is_file():
+            print(f"请手动下载权重 {UPSCALE_WEIGHTS_URL}\n放置到 {UPSCALE_WEIGHTS} 后重新运行安装。",
+                  file=sys.stderr)
+            return 1
+        elif file_sha256(UPSCALE_WEIGHTS) != UPSCALE_WEIGHTS_SHA256:
+            raise ValueError("权重文件的 SHA-256 校验失败。")
+        print("正在安装本机超分环境…", flush=True)
+        python = upscale_venv_python()
+        requirements = UPSCALE_VENDOR / "requirements-macos-arm64-py312.txt"
+        if uv:
+            create = [uv, "venv", "--python", "3.12", "--allow-existing", str(UPSCALE_VENV)]
+            install = [uv, "pip", "install", "--python", str(python), "-r", str(requirements)]
+        else:
+            create = [python312, "-m", "venv", str(UPSCALE_VENV)]
+            install = [str(python), "-m", "pip", "install", "-r", str(requirements)]
+        subprocess.run(create, check=True)
+        subprocess.run(install, check=True)
+        device = probe_upscale_device(python)
+        if device:
+            print(f"超分环境已就绪，设备 {device}。")
+            return 0
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    except (OSError, subprocess.SubprocessError):
+        pass
+    print("超分环境安装或自检失败，请检查 Python 3.12 和上方的安装输出。", file=sys.stderr)
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="启动或复用本机帧流预览。种子支持 title、fields、ratio、resolution、"
@@ -4359,8 +4815,14 @@ def main():
     parser.add_argument("--seed", type=Path, help="当前任务的 JSON 预填文件")
     parser.add_argument("--id", help="可选的任务 ID 前缀")
     parser.add_argument("--setup-art-coach", action="store_true", help="安装并自检本机精修环境")
+    parser.add_argument("--setup-upscale", action="store_true", help="安装并自检本机超分环境")
+    parser.add_argument("--weights", type=Path, help="本机 Real-ESRGAN 权重文件，仅供超分安装使用")
     parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.setup_upscale:
+        raise SystemExit(setup_upscale(args.weights))
+    if args.weights is not None:
+        parser.error("--weights 需要配合 --setup-upscale 使用。")
     if args.setup_art_coach:
         raise SystemExit(setup_art_coach())
     if not HTML.is_file():

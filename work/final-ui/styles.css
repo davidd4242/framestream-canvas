@@ -870,3 +870,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   .rs-editor { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) var(--ep-h); }
   .rs-panel { border-left: 0; border-top: 1px solid var(--line); }
 }
+.upscale-card .up-choices { display: grid; gap: 6px; }
+.upscale-card .up-choice { display: grid; gap: 2px; justify-items: start; text-align: left; padding: 8px 10px; border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 8px; }
+.upscale-card .up-choice b { font-weight: 600; margin-right: 4px; }
+.upscale-card .up-choice small { color: var(--muted, #9a9a9a); }

@@ -344,7 +344,7 @@
         return keys.every((key) => ['type', 'name', 'prompt', 'ratio', 'resolution', 'referenceIds'].includes(key))
           && validChatName(action.name) && validChatText(action.prompt)
           && (!Object.hasOwn(action, 'ratio') || ['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', 'custom'].includes(action.ratio))
-          && (!Object.hasOwn(action, 'resolution') || ['1K', '2K', '4K'].includes(action.resolution))
+          && (!Object.hasOwn(action, 'resolution') || ['1K', '2K', '4K', '8K', '16K'].includes(action.resolution))
           && (!Object.hasOwn(action, 'referenceIds') || Array.isArray(action.referenceIds) && action.referenceIds.every(validChatName));
       case 'set-prompt':
         return keys.length === 3 && validChatName(action.nodeId) && validChatText(action.prompt);
@@ -434,6 +434,79 @@
     const seconds = Number(response.headers.get('X-Art-Coach-Seconds'));
     const image = await readImageResponse(response, signal);
     return { ...image, version, seconds: Number.isFinite(seconds) ? seconds : null };
+  }
+
+  // 放大到 8K / 16K（本机 Real-ESRGAN 超分，不调用模型）。原图留在本机，浏览器只拿预览和原图 id。
+  // 后端超时按源图像素和设备给（GPU 最多 30 分钟、CPU 最多 45 分钟），前端多留 1 分钟。
+  const upscaleTimeoutMs = 46 * 60_000;
+  async function getLocalJson(path, service, { signal, timeoutMs = 10_000, method = 'GET' } = {}) {
+    const url = localCanvasUrl(path, service);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const response = await fetch(url, { method, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    return { response, result: method === 'HEAD' ? null : await response.json().catch(() => null) };
+  }
+
+  async function upscaleStatus({ signal } = {}) {
+    try {
+      const { response, result } = await getLocalJson('/upscale/status', '放大', { signal });
+      if (!response.ok || typeof result?.ready !== 'boolean') return { ready: false, reason: '当前画布服务不支持放大，请更新后重启本机预览。' };
+      return { ready: result.ready, device: typeof result.device === 'string' ? result.device : '',
+        reason: typeof result.reason === 'string' ? result.reason : '' };
+    } catch {
+      signal?.throwIfAborted();
+      return { ready: false, reason: '本机画布服务暂时不可用。' };
+    }
+  }
+
+  async function upscaleProgress({ signal } = {}) {
+    try {
+      const { response, result } = await getLocalJson('/upscale/progress', '放大', { signal, timeoutMs: 5_000 });
+      if (!response.ok || typeof result?.running !== 'boolean') return null;
+      return { running: result.running, progress: Number.isFinite(result.progress) ? Math.min(1, Math.max(0, result.progress)) : 0,
+        elapsedSeconds: Number.isFinite(result.elapsedSeconds) ? result.elapsedSeconds : 0 };
+    } catch {
+      return null;
+    }
+  }
+
+  async function upscaleImage({ source, width, height, previewSide = 3840 } = {}, { signal } = {}) {
+    if (typeof source?.dataUrl !== 'string' || !/^data:image\/(?:png|jpeg|webp);base64,/u.test(source.dataUrl)) throw new Error('请选择一张 PNG、JPEG 或 WebP 位图。');
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) throw new Error('放大目标尺寸无效。');
+    const body = JSON.stringify({ version: 1, source: { dataUrl: source.dataUrl }, width, height, previewSide });
+    const response = await postLocalText('/upscale', body, { signal, service: '放大', timeoutMs: upscaleTimeoutMs, contentType: 'application/json' });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(typeof result?.error === 'string' ? result.error : '放大失败，请重试。');
+    const preview = result?.preview;
+    if (!/^[0-9a-f]{32}$/u.test(result?.originalId || '') || typeof preview?.dataUrl !== 'string' || !preview.dataUrl.startsWith('data:image/png;base64,')) {
+      throw new Error('放大接口返回了无效结果。');
+    }
+    abortIfRequested(signal);
+    const image = await readImage(await (await fetch(preview.dataUrl)).blob());
+    abortIfRequested(signal);
+    return {
+      ...image,
+      original: { id: result.originalId, width: result.width, height: result.height, bytes: result.bytes, alpha: result.alpha === true },
+      seconds: Number.isFinite(result.seconds) ? result.seconds : null,
+      device: typeof result.device === 'string' ? result.device : '',
+    };
+  }
+
+  function originalUrl(id, filename = '') {
+    if (!/^[0-9a-f]{32}$/u.test(id)) throw new Error('原图编号无效。');
+    const url = localCanvasUrl('/originals/' + id, '原图下载');
+    if (filename) url.searchParams.set('download', filename);
+    return url.href;
+  }
+
+  async function originalExists(id, { signal } = {}) {
+    try {
+      const { response } = await getLocalJson('/originals/' + id, '原图下载', { signal, method: 'HEAD' });
+      return response.ok;
+    } catch {
+      signal?.throwIfAborted();
+      return false;
+    }
   }
 
   async function readTextDocument(blob) {
@@ -4762,7 +4835,7 @@
     return { prompt: polishLocally(source), mode: 'local' };
   }
 
-  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, artCoachStatus, artCoachImage, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
+  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, artCoachStatus, artCoachImage, upscaleStatus, upscaleProgress, upscaleImage, originalUrl, originalExists, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
     cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,

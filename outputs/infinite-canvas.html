@@ -877,6 +877,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   .rs-editor { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) var(--ep-h); }
   .rs-panel { border-left: 0; border-top: 1px solid var(--line); }
 }
+.upscale-card .up-choices { display: grid; gap: 6px; }
+.upscale-card .up-choice { display: grid; gap: 2px; justify-items: start; text-align: left; padding: 8px 10px; border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 8px; }
+.upscale-card .up-choice b { font-weight: 600; margin-right: 4px; }
+.upscale-card .up-choice small { color: var(--muted, #9a9a9a); }
 </style>
 </head>
 <body>
@@ -1019,7 +1023,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   'use strict';
 
   const ratios = Object.freeze(['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', 'custom']);
-  const resolutions = Object.freeze(['1K', '2K', '4K']);
+  const resolutions = Object.freeze(['1K', '2K', '4K', '8K', '16K']);
   const outputFormatLabels = {
     'png-transparent': '透明 PNG',
     'png-opaque': '不透明 PNG',
@@ -1031,6 +1035,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const resultRole = '生成结果';
   const repaintRole = '局部重绘';
   const artCoachRole = '精修';
+  const upscaleRole = '放大';
   const layerRole = '图层拆分';
   const relightSourceRole = '打光源图';
   const restyleTargetRole = '迁移目标图';
@@ -1042,7 +1047,15 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   const agentImageRole = 'Agent 参考图';
   const agentContextRole = 'Agent 上下文';
   const agentTextRole = 'Agent 输出';
-  const longEdges = { '1K': 1024, '2K': 1920, '4K': 3840 };
+  const longEdges = { '1K': 1024, '2K': 1920, '4K': 3840, '8K': 7680, '16K': 15360 };
+  // 8K / 16K：模型先按自身上限出图（gpt-image-2 长边 3840、约 830 万像素），再由本机超分放大到目标尺寸。
+  // 与 outputs/preview-canvas.py 的 /upscale 上限一致；超出总像素时按比例缩短（例如 16K 方图约 11897 × 11897）。
+  const upscaleResolutions = Object.freeze(['8K', '16K']);
+  const maxUpscaleSide = 16384;
+  const maxUpscalePixels = 141_557_760;
+  const maxUpscaleFactor = 8;
+  const modelMaxSide = 3840;
+  const modelMaxPixels = 8_294_400;
   // Same limits as the local /generate endpoint (outputs/preview-canvas.py GENERATION_MAX_*).
   const maxOutputSide = 8192;
   const maxOutputPixels = 32_000_000;
@@ -1328,6 +1341,65 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     };
   }
 
+  // 按比例把 width × height 缩到长边 longEdge、总像素不超过 maxPixels 以内。
+  function fitSize(relativeWidth, relativeHeight, longEdge, maxPixels) {
+    const largest = Math.max(relativeWidth, relativeHeight);
+    let width = longEdge * relativeWidth / largest;
+    let height = longEdge * relativeHeight / largest;
+    const scale = Math.min(1, Math.sqrt(maxPixels / (width * height)));
+    width = Math.floor(width * scale);
+    height = Math.floor(height * scale);
+    return { width: Math.max(1, width), height: Math.max(1, height) };
+  }
+
+  // 8K/16K 生成时先让模型按自身上限出图（16 像素对齐，避免后端再缩放一次）。
+  function modelSize(width, height) {
+    const scale = Math.min(1, modelMaxSide / Math.max(width, height), Math.sqrt(modelMaxPixels / (width * height)));
+    const w = Math.max(16, Math.floor(width * scale / 16) * 16);
+    const h = Math.max(16, Math.min(Math.floor(modelMaxPixels / w / 16) * 16, Math.round(height * w / width / 16) * 16));
+    return { width: w, height: h };
+  }
+
+  function normalizeUpscaleTarget(value) {
+    if (!isRecord(value)) return null;
+    const width = positiveInteger(value.width);
+    const height = positiveInteger(value.height);
+    if (!width || !height || width > maxUpscaleSide || height > maxUpscaleSide || width * height > maxUpscalePixels) return null;
+    return { width, height, ...(upscaleResolutions.includes(value.resolution) ? { resolution: value.resolution } : {}) };
+  }
+
+  // 放大设置：目标尺寸 + （右键放大时）冻结的源图快照，失败后按同一份设置重试。
+  function normalizeUpscale(value) {
+    const target = normalizeUpscaleTarget(value);
+    if (!target) return null;
+    const source = string(value.source?.dataUrl);
+    if (source && hasImage({ dataUrl: source })) target.source = { dataUrl: source };
+    if (Number.isFinite(value.seconds) && value.seconds >= 0) target.seconds = Math.round(Math.min(value.seconds, 7200) * 10) / 10;
+    if (['mps', 'cuda', 'cpu'].includes(value.device)) target.device = value.device;
+    return target;
+  }
+
+  // 放在本机的放大原图（浏览器里只保存预览）。
+  function normalizeOriginal(value) {
+    if (!isRecord(value) || !/^[0-9a-f]{32}$/u.test(string(value.id))) return null;
+    const width = positiveInteger(value.width);
+    const height = positiveInteger(value.height);
+    if (!width || !height || width > maxUpscaleSide || height > maxUpscaleSide) return null;
+    const bytes = positiveInteger(value.bytes);
+    return { id: value.id, width, height, ...(bytes ? { bytes } : {}), alpha: value.alpha === true };
+  }
+
+  // 以源图比例算放大目标；目标不比源图大、或倍数过大时返回 null。
+  function upscaleTarget(source, resolution) {
+    const width = positiveInteger(source?.width);
+    const height = positiveInteger(source?.height);
+    if (!width || !height || !upscaleResolutions.includes(resolution)) return null;
+    const target = fitSize(width, height, longEdges[resolution], maxUpscalePixels);
+    if (target.width < width || target.height < height || (target.width === width && target.height === height)) return null;
+    if (Math.max(target.width / width, target.height / height) > maxUpscaleFactor) return null;
+    return { ...target, resolution };
+  }
+
   function checkOutputSize(width, height) {
     if (width > maxOutputSide || height > maxOutputSide) throw new Error(`自定义宽高单边不能超过 ${maxOutputSide} 像素`);
     if (width * height > maxOutputPixels) throw new Error('输出最多支持 3200 万像素，请调小宽度或高度');
@@ -1470,10 +1542,13 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     const width = positiveInteger(output.width);
     const height = positiveInteger(output.height);
     if (!width || !height || width > maxOutputSide || height > maxOutputSide || width * height > maxOutputPixels) return null;
+    const upscale = normalizeUpscaleTarget(job.upscale);
     const references = relightJob ? [] : job.references.filter((ref) => isRecord(ref) && typeof ref.dataUrl === 'string');
     const textReferences = Array.isArray(job.textReferences)
       ? job.textReferences.filter((ref) => isRecord(ref) && typeof ref.text === 'string') : [];
     const normalized = { ...job, variants: variantCount(job.variants), fields: fieldsFrom(job.fields), output: { ...output, width, height }, references };
+    if (upscale && !relightJob) normalized.upscale = upscale;
+    else delete normalized.upscale;
     if (relightJob) return normalizeRelightJob(job, normalized);
     if (job.type === 'layers') {
       const layerId = identifier(job.layerId).trim();
@@ -1500,7 +1575,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   }
 
   // Fields written by background work (generation, repaint, recognition, Agent).
-  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'artCoach', 'text', 'rawDataUrl', 'relightCheck'];
+  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'artCoach', 'upscale', 'original', 'text', 'rawDataUrl', 'relightCheck'];
 
   // Restores a snapshot into the live state while keeping the view. Nodes that
   // still exist keep their object identity (async work holds references to them).
@@ -1704,6 +1779,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       node.repaint = normalizeRepaint(overrides.repaint);
       const artCoach = normalizeArtCoach(overrides.artCoach);
       if (artCoach) node.artCoach = artCoach;
+      const upscale = normalizeUpscale(overrides.upscale);
+      if (upscale) node.upscale = upscale;
+      const original = normalizeOriginal(overrides.original);
+      if (original) node.original = original;
       node.transparency = ['native','matte'].includes(overrides.transparency) ? overrides.transparency : '';
       // Relight results keep the model's raw image and the drift check; other results never carry these keys.
       if (hasImage({ dataUrl: overrides.rawDataUrl })) node.rawDataUrl = overrides.rawDataUrl;
@@ -1765,7 +1844,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (existing) return { existing };
 
     let purpose = rolesFrom(source, restoring)?.[target.type];
-    if ((role === repaintRole || role === artCoachRole) && target.type === 'result' && (canReference(source) || (restoring && source.type === 'result'))) {
+    if ((role === repaintRole || role === artCoachRole || role === upscaleRole) && target.type === 'result' && (canReference(source) || (restoring && source.type === 'result'))) {
       purpose = role;
     }
     if (target.type === 'layers' && (canReference(source) || (restoring && source.type === 'result'))) {
@@ -1785,7 +1864,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     if (purpose === roles[0]) {
       purpose = role ?? purpose;
       if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
-    } else if (purpose === resultRole || purpose === repaintRole || purpose === artCoachRole) {
+    } else if (purpose === resultRole || purpose === repaintRole || purpose === artCoachRole || purpose === upscaleRole) {
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('结果只能连接一个来源');
     } else if (purpose === layerRole) {
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('图层组只能连接一个来源');
@@ -2129,7 +2208,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     }
     for (const edge of Array.isArray(source.edges) ? source.edges : []) {
       if (!edge) continue;
-      const role = roles.includes(edge.role) || [repaintRole, artCoachRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
+      const role = roles.includes(edge.role) || [repaintRole, artCoachRole, upscaleRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
       try {
         connectNodes(state, identifier(edge.source), identifier(edge.target), role, identifier(edge.id), true);
       } catch {
@@ -2155,7 +2234,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 
   function dimensions(node) {
     const { ratio, resolution } = node;
-    if (!resolutions.includes(resolution)) throw new Error('请选择 1K、2K 或 4K 解析度');
+    if (!resolutions.includes(resolution)) throw new Error('请选择 1K、2K、4K、8K 或 16K 解析度');
     if (ratio === 'custom') {
       const width = positiveInteger(node.customWidth);
       const height = positiveInteger(node.customHeight);
@@ -2165,6 +2244,9 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
     }
     if (!ratios.includes(ratio)) throw new Error('请选择可用的画幅比例');
     const [relativeWidth, relativeHeight] = ratio.split(':').map(Number);
+    if (upscaleResolutions.includes(resolution)) {
+      return { ...fitSize(relativeWidth, relativeHeight, longEdges[resolution], maxUpscalePixels), ratio, resolution, upscale: true };
+    }
     const largestSide = Math.max(relativeWidth, relativeHeight);
     const longEdge = longEdges[resolution];
     return {
@@ -2206,7 +2288,11 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   function buildJob(state, generateId) {
     const node = nodeById(state, generateId);
     if (node?.type !== 'generate') throw new Error('请选择要生成图像的节点');
-    const output = dimensions(node);
+    const target = dimensions(node);
+    // 8K/16K：模型按自身上限出图，结果节点再在本机放大到 target（SVG 不放大）。
+    const upscale = target.upscale && node.outputFormat !== 'svg'
+      ? { width: target.width, height: target.height, resolution: target.resolution } : null;
+    const output = target.upscale ? { ...modelSize(target.width, target.height), ratio: target.ratio, resolution: '4K' } : target;
     if (node.outputFormat === 'svg') output.format = 'svg';
     if (node.outputFormat === 'png-transparent' || node.outputFormat === 'png-opaque') {
       output.format = 'png';
@@ -2227,6 +2313,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       processing: imageProcessing(node.processing),
       ...(textReferences.length ? { textReferences } : {}),
       prompt: formatPrompt(fields, references, output, textReferences),
+      ...(upscale ? { upscale } : {}),
     };
   }
 
@@ -2286,6 +2373,25 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
       artCoach,
     });
     connect(state, sourceId, result.id, artCoachRole);
+    return result;
+  }
+
+  // 放大结果：放在源图右侧，以「放大」连线；冻结源图快照（浏览器里的位图，长边通常 ≤ 4K）。
+  function makeUpscaleResult(state, sourceId, resolution) {
+    const source = nodeById(state, sourceId);
+    if (!source || !canReference(source) || !hasImage(source)) throw new Error('请选择一张已就绪的位图');
+    const target = upscaleTarget(source, resolution);
+    if (!target) throw new Error(`这张图已经不小于 ${resolution}，或放大倍数超过 ${maxUpscaleFactor} 倍`);
+    const upscale = normalizeUpscale({ ...target, source: { dataUrl: source.dataUrl } });
+    if (!upscale?.source) throw new Error('请选择一张已就绪的位图');
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, source),
+      name: `${source.name}${resolution}`,
+      width: source.width,
+      height: source.height,
+      upscale,
+    });
+    connect(state, sourceId, result.id, upscaleRole);
     return result;
   }
 
@@ -2642,7 +2748,8 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
   globalThis.CanvasGraph = Object.freeze({
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
-    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, makeArtCoachResult, normalizeArtCoach, artCoachRole, normalizeRelight, addRelight, relightOf, relightSource,
+    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, makeArtCoachResult, normalizeArtCoach, artCoachRole,
+    makeUpscaleResult, normalizeUpscale, normalizeOriginal, upscaleTarget, upscaleRole, upscaleResolutions, maxUpscalePixels, normalizeRelight, addRelight, relightOf, relightSource,
     updateRelight, relightCheckpointKey, makeRelightResult, normalizeRestyle, addRestyle, restyleSources, swapRestyleSources, makeRestyleResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
@@ -5432,7 +5539,7 @@ var RestyleEditor = (() => {
         return keys.every((key) => ['type', 'name', 'prompt', 'ratio', 'resolution', 'referenceIds'].includes(key))
           && validChatName(action.name) && validChatText(action.prompt)
           && (!Object.hasOwn(action, 'ratio') || ['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', 'custom'].includes(action.ratio))
-          && (!Object.hasOwn(action, 'resolution') || ['1K', '2K', '4K'].includes(action.resolution))
+          && (!Object.hasOwn(action, 'resolution') || ['1K', '2K', '4K', '8K', '16K'].includes(action.resolution))
           && (!Object.hasOwn(action, 'referenceIds') || Array.isArray(action.referenceIds) && action.referenceIds.every(validChatName));
       case 'set-prompt':
         return keys.length === 3 && validChatName(action.nodeId) && validChatText(action.prompt);
@@ -5522,6 +5629,79 @@ var RestyleEditor = (() => {
     const seconds = Number(response.headers.get('X-Art-Coach-Seconds'));
     const image = await readImageResponse(response, signal);
     return { ...image, version, seconds: Number.isFinite(seconds) ? seconds : null };
+  }
+
+  // 放大到 8K / 16K（本机 Real-ESRGAN 超分，不调用模型）。原图留在本机，浏览器只拿预览和原图 id。
+  // 后端超时按源图像素和设备给（GPU 最多 30 分钟、CPU 最多 45 分钟），前端多留 1 分钟。
+  const upscaleTimeoutMs = 46 * 60_000;
+  async function getLocalJson(path, service, { signal, timeoutMs = 10_000, method = 'GET' } = {}) {
+    const url = localCanvasUrl(path, service);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const response = await fetch(url, { method, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    return { response, result: method === 'HEAD' ? null : await response.json().catch(() => null) };
+  }
+
+  async function upscaleStatus({ signal } = {}) {
+    try {
+      const { response, result } = await getLocalJson('/upscale/status', '放大', { signal });
+      if (!response.ok || typeof result?.ready !== 'boolean') return { ready: false, reason: '当前画布服务不支持放大，请更新后重启本机预览。' };
+      return { ready: result.ready, device: typeof result.device === 'string' ? result.device : '',
+        reason: typeof result.reason === 'string' ? result.reason : '' };
+    } catch {
+      signal?.throwIfAborted();
+      return { ready: false, reason: '本机画布服务暂时不可用。' };
+    }
+  }
+
+  async function upscaleProgress({ signal } = {}) {
+    try {
+      const { response, result } = await getLocalJson('/upscale/progress', '放大', { signal, timeoutMs: 5_000 });
+      if (!response.ok || typeof result?.running !== 'boolean') return null;
+      return { running: result.running, progress: Number.isFinite(result.progress) ? Math.min(1, Math.max(0, result.progress)) : 0,
+        elapsedSeconds: Number.isFinite(result.elapsedSeconds) ? result.elapsedSeconds : 0 };
+    } catch {
+      return null;
+    }
+  }
+
+  async function upscaleImage({ source, width, height, previewSide = 3840 } = {}, { signal } = {}) {
+    if (typeof source?.dataUrl !== 'string' || !/^data:image\/(?:png|jpeg|webp);base64,/u.test(source.dataUrl)) throw new Error('请选择一张 PNG、JPEG 或 WebP 位图。');
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) throw new Error('放大目标尺寸无效。');
+    const body = JSON.stringify({ version: 1, source: { dataUrl: source.dataUrl }, width, height, previewSide });
+    const response = await postLocalText('/upscale', body, { signal, service: '放大', timeoutMs: upscaleTimeoutMs, contentType: 'application/json' });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(typeof result?.error === 'string' ? result.error : '放大失败，请重试。');
+    const preview = result?.preview;
+    if (!/^[0-9a-f]{32}$/u.test(result?.originalId || '') || typeof preview?.dataUrl !== 'string' || !preview.dataUrl.startsWith('data:image/png;base64,')) {
+      throw new Error('放大接口返回了无效结果。');
+    }
+    abortIfRequested(signal);
+    const image = await readImage(await (await fetch(preview.dataUrl)).blob());
+    abortIfRequested(signal);
+    return {
+      ...image,
+      original: { id: result.originalId, width: result.width, height: result.height, bytes: result.bytes, alpha: result.alpha === true },
+      seconds: Number.isFinite(result.seconds) ? result.seconds : null,
+      device: typeof result.device === 'string' ? result.device : '',
+    };
+  }
+
+  function originalUrl(id, filename = '') {
+    if (!/^[0-9a-f]{32}$/u.test(id)) throw new Error('原图编号无效。');
+    const url = localCanvasUrl('/originals/' + id, '原图下载');
+    if (filename) url.searchParams.set('download', filename);
+    return url.href;
+  }
+
+  async function originalExists(id, { signal } = {}) {
+    try {
+      const { response } = await getLocalJson('/originals/' + id, '原图下载', { signal, method: 'HEAD' });
+      return response.ok;
+    } catch {
+      signal?.throwIfAborted();
+      return false;
+    }
   }
 
   async function readTextDocument(blob) {
@@ -9850,7 +10030,7 @@ var RestyleEditor = (() => {
     return { prompt: polishLocally(source), mode: 'local' };
   }
 
-  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, artCoachStatus, artCoachImage, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
+  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, artCoachStatus, artCoachImage, upscaleStatus, upscaleProgress, upscaleImage, originalUrl, originalExists, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
     cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
@@ -10790,7 +10970,7 @@ var RestyleEditor = (() => {
   const icons = {
     plus:'M12 5v14M5 12h14',minus:'M5 12h14',upload:'M12 15V3m-4 4 4-4 4 4M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5',
     close:'m6 6 12 12M18 6 6 18',
-    fit:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',help:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9a3 3 0 1 1 4.7 2.5c-1 .7-1.7 1.3-1.7 2.5m0 3h.01',
+    fit:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',upscale:'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7',help:'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9a3 3 0 1 1 4.7 2.5c-1 .7-1.7 1.3-1.7 2.5m0 3h.01',
     map:'m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2V6zm6-2v14m6-12v14',network:'M3 5h6v6H3zm12 8h6v6h-6zm-6-5h2a3 3 0 0 1 3 3v2a3 3 0 0 0 1 2',
     image:'M3 5h18v14H3zm0 11 5-5 5 5 3-3 5 5m-6-9h.01',spark:'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3zm7 12 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z',
     output:'M3 7h18v13H3zM8 4h8m-9 11 3 3 6-6',copy:'M9 8h11v12H9zM5 16H4V4h11v1',preview:'M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
@@ -10852,7 +11032,7 @@ var RestyleEditor = (() => {
     ['action','肢体动作','动作','例如单手插兜、侧身回眸、衣角微扬'],
   ];
   const ratioBoxes = {'1:1':[14,14],'16:9':[18,10],'9:16':[10,18],'4:3':[16,12],'3:4':[12,16],'21:9':[20,9],'custom':[14,14]};
-  const resHints = {'1K':'1024px','2K':'1920px','4K':'3840px'};
+  const resHints = {'1K':'1024px','2K':'1920px','4K':'3840px','8K':'7680px · 放大','16K':'15360px · 放大'};
   const formatTitles = {'png-transparent':'透明 PNG','png-opaque':'不透明 PNG','svg':'SVG'};
   const transparencyTitles = {native:'原生透明 PNG',matte:'本地去底 PNG'};
   const correctionFields = [['saturation','饱和度'],['brightness','明度'],['contrast','对比度']];
@@ -10867,6 +11047,10 @@ var RestyleEditor = (() => {
   const repaintRuns = new Map();
   // 精修（本机 anime-art-coach）：结果节点 id → AbortController。
   const artCoachRuns = new Map();
+  // 放大到 8K/16K（本机超分）：结果节点 id → AbortController；后端只有一个槽，前端串行排队。
+  const upscaleRuns = new Map();
+  const upscaleProgressById = new Map();
+  let upscaleChain = Promise.resolve();
   // 重新打光：打光卡片 id → 进行中的生成 {controller, resultIds, done, total, phase}
   const relightRuns = new Map();
   const renderedCards = new Map();
@@ -11092,7 +11276,7 @@ var RestyleEditor = (() => {
   const jobCovers = (job,id) => job.resultId===id || Boolean(job.resultIds?.includes(id));
 
   function runIsActive(id) {
-    if (repaintRuns.has(id) || artCoachRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
+    if (repaintRuns.has(id) || artCoachRuns.has(id) || upscaleRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
     for (const run of relightRuns.values()) if (run.resultIds.includes(id)) return true;
     for (const job of jobsInFlight.values()) if (jobCovers(job,id) && !job.offline) return true;
     return false;
@@ -11107,7 +11291,7 @@ var RestyleEditor = (() => {
       job.controller.abort();
       jobsInFlight.delete(source);
     }
-    for (const runs of [repaintRuns,artCoachRuns,visionRuns,agentRuns]) {
+    for (const runs of [repaintRuns,artCoachRuns,upscaleRuns,visionRuns,agentRuns]) {
       for (const [id,controller] of runs) if (!lookup(id)) { controller.abort(); runs.delete(id); }
     }
     for (const [id,run] of layerRuns) if (!lookup(id)) { run.controller.abort(); layerRuns.delete(id); }
@@ -11392,6 +11576,7 @@ var RestyleEditor = (() => {
         (canRelight(node) ? floatTool('relight','relight-open','重新打光（按住 ⌥ 点击总是新建一张）',id) : '') +
         (canRestyle(node) ? floatTool('swap','restyle-new','画风迁移（以此图为目标）',id) : '') +
         (canArtCoach(node) ? floatTool('wand','artcoach-open','精修去 AI 味（本机算法 · 0 次调用）',id) : '') +
+        (canUpscale(node) ? floatTool('upscale','upscale-open','放大到 8K / 16K（本机超分 · 0 次调用）',id) : '') +
         (canRecompose(node) ? floatTool('swap','relight-compose',composeToggleLabel(node),id) : '') +
         (image ? floatTool('download','download-result','下载',id) : '') +
         (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
@@ -11454,6 +11639,7 @@ var RestyleEditor = (() => {
         '" data-preview="true" data-id="' + esc(node.id) + '"><img data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '" draggable="false"></div>';
     }
     const status = node.type === 'reference' ? '导入参考素材' : node.status==='running' && retryingIds.has(node.id) ? '第 1 次失败，正在自动重试…' :
+      node.status==='running' && upscaleRuns.has(node.id) ? upscaleText(node) :
       ({running:'正在生成…',waiting:'等待载入结果图',error:'生成失败'})[node.status] || '载入结果图';
     return '<button type="button" class="node-media is-empty" data-action="' + (node.status === 'running'?'ignore':'fill') + '" data-id="' + esc(node.id) + '">' + icon(node.status==='running'?'clock':'image') + '<span>' + esc(status) + '</span></button>';
   }
@@ -11611,6 +11797,7 @@ var RestyleEditor = (() => {
       return common.concat(target?.id || '',target?.name || '',target?.dataUrl?.length || 0,style?.id || '',style?.name || '',style?.dataUrl?.length || 0,JSON.stringify([node.restyle?.strength,node.restyle?.preset]));
     }
     return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),node.artCoach?.strength ?? '',node.artCoach?.version || '',
+      node.original?.id || '',node.upscale?.width || 0,upscaleRuns.has(node.id) ? upscaleText(node) : '',
       node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id),node.relightCheck?.mode || '',node.relightCheck?.drift ?? '',Boolean(node.rawDataUrl));
   }
 
@@ -11633,6 +11820,7 @@ var RestyleEditor = (() => {
   function resultRunLabel(node) {
     if (node.type!=='result') return '';
     if (node.repaint && node.status==='error' && localGenerationEndpoint) return '重试重绘';
+    if (node.upscale && upscaleSource(node)) return node.status==='error' && localGenerationEndpoint && !upscaleRuns.has(node.id) ? '重试放大' : '';
     if (node.artCoach) return node.status==='error' && localGenerationEndpoint && !artCoachRuns.has(node.id) ? '重试精修' : '';
     // 打光结果的上游是打光卡片（不是生图节点）：失败后只能按冻结的打光任务重试，且只走本机 /relight。
     if (isRelightResult(node)) return node.status==='error' && node.job?.type==='relight' && relightReady() && resultSource(node)?.type==='relight' ? '重试打光' : '';
@@ -11682,7 +11870,8 @@ var RestyleEditor = (() => {
       content = restyleCardHtml(node);
     } else {
       const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
-      const meta = failure ? '失败：' + failure : node.status === 'running' ? (retryingIds.has(node.id) ? '自动重试中' : '生成中') :
+      const meta = failure ? '失败：' + failure : node.status === 'running' ? (upscaleRuns.has(node.id) ? upscaleText(node) : retryingIds.has(node.id) ? '自动重试中' : '生成中') :
+        node.original ? shownSize(node.original.width,node.original.height) + ' · 原图在本机' :
         shownSize(node.width,node.height) + (autoRetriedIds.has(node.id) ? ' · 已自动重试' : '');
       const runLabel = resultRunLabel(node);
       let footBtn = '';
@@ -12225,7 +12414,7 @@ var RestyleEditor = (() => {
     currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
     popover.innerHTML = html;
     popover.className = 'glass' + (data.className ? ' ' + data.className : '');
-    const dialogLike = ['params','camera','processing','search','artcoach'].includes(data.kind);
+    const dialogLike = ['params','camera','processing','search','artcoach','upscale'].includes(data.kind);
     popover.setAttribute('role',dialogLike ? 'dialog' : 'menu');
     popover.setAttribute('aria-label',data.kind==='params' ? '比例与分辨率' : data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : data.kind==='artcoach' ? '精修设置' : '操作菜单');
     popover.hidden = false;
@@ -12380,6 +12569,7 @@ var RestyleEditor = (() => {
       (canRelight(node) ? row('relight-open','重新打光','relight') : '') +
       (canRestyle(node) ? row('restyle-new','画风迁移','swap') : '') +
       (canArtCoach(node) ? row('artcoach-open','精修去 AI 味','wand','0 次调用') : '') +
+      (canUpscale(node) ? row('upscale-open','放大到 8K / 16K','upscale','0 次调用') : '') +
       (node.type==='restyle' ? row('restyle-open','打开比例编辑器','expand') : '') +
       (canRecompose(node) ? row('relight-compose',composeToggleLabel(node),'swap','0 次调用') : '') +
       (node.type==='relight' ? (relightRuns.has(node.id) ? row('relight-cancel','取消打光','stop') : row('relight-generate','生成重新打光','spark')) : '') +
@@ -12479,10 +12669,12 @@ var RestyleEditor = (() => {
     const coached = node.artCoach && node.status==='ready' ? artCoachSummary(node.artCoach) + ' · ' : '';
     const meta = coached ? coached + (format ? format + ' · ' : '') : format ? format + ' · ' : node.media?.kind === 'document' ? node.media.format + ' 合成图 · ' :
       (node.media?.kind === 'video' ? '已保存参考帧 · ' : '');
-    const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':'下载图片',node.id) : '';
+    const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':node.original?'下载原图':'下载图片',node.id) : '';
     const repaint = canRepaint(node) ? button('edit','repaint-open','局部重绘',node.id) : '';
+    const size = node.original ? '原图 ' + shownSize(node.original.width,node.original.height) + (node.original.bytes ? '（' + formatBytes(node.original.bytes) + '）' : '') +
+      ' 在本机 · 预览 ' + shownSize(node.width,node.height) : shownSize(node.width,node.height);
     showDialog(referenceName(node),'<img class="dialog-image" data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '"><p>' +
-      esc(meta + shownSize(node.width,node.height)) + '</p>' + (download || repaint ? '<div class="inline-actions">' + repaint + download + '</div>':''),'preview');
+      esc(meta + size) + '</p>' + (download || repaint ? '<div class="inline-actions">' + repaint + download + '</div>':''),'preview');
     if (node.svgSource) $('.dialog-image',dialog).src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(node.svgSource);
     loadCardImages(dialog,true);
   }
@@ -12661,8 +12853,136 @@ var RestyleEditor = (() => {
     }
   }
 
-  function downloadResult(node) {
+  // ================= 放大到 8K / 16K（本机 Real-ESRGAN 超分，0 次调用） =================
+  const canUpscale = (node) => ['reference','result'].includes(node?.type) && canRepaint(node) && hasFn(R,'upscaleImage') && Boolean(localGenerationEndpoint)
+    && G.upscaleResolutions.some((resolution) => G.upscaleTarget(node,resolution));
+  const formatBytes = (bytes) => bytes >= 1024**3 ? (bytes/1024**3).toFixed(1) + ' GB' : Math.max(1,Math.round(bytes/1024**2)) + ' MB';
+  // 生成节点的放大源是自己的预览图；右键放大冻结了源图快照。放大成功后不再需要源。
+  const upscaleSource = (node) => node.upscale?.source?.dataUrl || (!node.original && canSeeImage(node) && !node.svgSource ? node.dataUrl : '');
+
+  function upscaleText(node) {
+    const progress = upscaleProgressById.get(node.id);
+    const label = node.upscale?.resolution || '';
+    if (!progress || progress.queued) return '排队放大' + (label ? '到 ' + label : '') + '…';
+    return '放大' + (label ? '到 ' + label : '') + ' ' + Math.round(progress.progress*100) + '%' + (progress.elapsed ? ' · ' + Math.round(progress.elapsed) + ' 秒' : '');
+  }
+
+  async function openUpscale(node) {
+    if (!canUpscale(node)) return toast('请先选中一张可以放大的位图（参考图或生成结果）');
+    const status = await R.upscaleStatus();
+    if (lookup(node.id)!==node) return;
+    const anchor = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]') || canvas;
+    const head = '<div class="menu-title">放大 · 本机超分 · 0 次调用</div>';
+    const options = {kind:'upscale',id:node.id,side:'right',className:'artcoach-card upscale-card'};
+    if (!status.ready) {
+      return placeMenu(anchor,head + '<div class="ac-body"><p>' + esc(status.reason || '本机放大环境还没有就绪。') + '</p>' +
+        '<p class="ac-hint">安装只需一次，装好后重启本机预览即可使用。</p></div>',options);
+    }
+    const choice = (resolution) => {
+      const target = G.upscaleTarget(node,resolution);
+      if (!target) return '';
+      const factor = Math.max(target.width/node.width,target.height/node.height);
+      return '<button type="button" class="menu-item up-choice" data-action="upscale-run" data-id="' + esc(node.id) + '" data-value="' + resolution + '">' +
+        '<span><b>' + resolution + '</b> ' + esc(shownSize(target.width,target.height)) + '</span><small>' + factor.toFixed(1) + ' 倍 · PNG 约 ' +
+        formatBytes(target.width*target.height*(node.transparency ? 0.8 : 0.55)) + '</small></button>';
+    };
+    placeMenu(anchor,head + '<div class="ac-body">' +
+      '<p class="ac-hint">用二次元超分模型补清线条和色块，不会画出新内容。原图存在本机，画布里显示预览，下载时取原图。结果新建在右侧，原图不变。</p>' +
+      '<div class="up-choices">' + choice('8K') + choice('16K') + '</div>' +
+      '<p class="ac-hint">当前 ' + esc(shownSize(node.width,node.height)) + (status.device ? ' · 用 ' + esc(status.device.toUpperCase()) + ' 计算' : '') + '。' + (status.device==='cpu' ? '本机没有可用 GPU，用 CPU 计算，8K 约 10 分钟，16K 约 25 分钟。' : '8K 约 1–2 分钟，16K 约 2–3 分钟。') + '</p></div>',options);
+  }
+
+  function startUpscale(source, resolution) {
+    closePopover();
+    if (!canUpscale(source)) return toast('源图已不可用，请重新选择');
+    checkpoint();
+    let result;
+    try {
+      result = G.makeUpscaleResult(state,source.id,resolution);
+    } catch (error) {
+      return report(error);
+    }
+    renderGraph();
+    runUpscale(result);
+  }
+
+  function runUpscale(result) {
+    if (!result?.upscale || upscaleRuns.has(result.id) || lookup(result.id)!==result) return;
+    const source = upscaleSource(result);
+    if (!source) return;
+    const controller = new AbortController();
+    upscaleRuns.set(result.id,controller);
+    upscaleProgressById.set(result.id,{queued:true});
+    result.status = 'running';
+    result.error = '';
+    renderGraph();
+    persist();
+    const task = upscaleChain.then(() => doUpscale(result,source,controller));
+    upscaleChain = task.catch(() => {});
+    return task;
+  }
+
+  async function doUpscale(result, source, controller) {
+    let finished = false;
+    let timer = 0;
+    try {
+      controller.signal.throwIfAborted();
+      if (lookup(result.id)!==result) return;
+      upscaleProgressById.set(result.id,{progress:0,elapsed:0});
+      renderGraph();
+      timer = setInterval(async () => {
+        const progress = await R.upscaleProgress();
+        if (!progress?.running || !upscaleRuns.has(result.id)) return;
+        upscaleProgressById.set(result.id,{progress:progress.progress,elapsed:progress.elapsedSeconds});
+        renderGraph();
+      },1500);
+      const {width,height,resolution} = result.upscale;
+      const image = await R.upscaleImage({source:{dataUrl:source},width,height},{signal:controller.signal});
+      if (lookup(result.id)!==result || controller.signal.aborted) return;
+      const original = G.normalizeOriginal(image.original);
+      if (!original) throw new Error('放大接口返回了无效的原图信息。');
+      Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',svgSource:'',media:null,
+        transparency:image.transparency || result.transparency || '',original,
+        upscale:{...result.upscale,...(Number.isFinite(image.seconds) ? {seconds:image.seconds} : {}),...(image.device ? {device:image.device} : {})}});
+      finished = true;
+      toast('已放大到 ' + (resolution || '') + ' ' + original.width + '×' + original.height + (Number.isFinite(image.seconds) ? '，用时 ' + Math.round(image.seconds) + ' 秒' : '') + '。原图在本机，下载时取原图');
+    } catch (error) {
+      if (lookup(result.id)!==result) return;
+      if (controller.signal.aborted) {
+        if (controller.signal.reason!==userCancel) return;
+        result.status = 'error';
+        result.error = '已取消放大，可以重试。';
+        return;
+      }
+      result.status = 'error';
+      result.error = error.message || '放大失败，请重试';
+      report(error);
+    } finally {
+      clearInterval(timer);
+      upscaleProgressById.delete(result.id);
+      if (upscaleRuns.get(result.id)===controller) upscaleRuns.delete(result.id);
+      renderGraph();
+      if (selected?.id===result.id) renderDetails();
+      if (finished) persistNow();
+      else persist();
+    }
+  }
+
+  async function downloadResult(node, quiet = false) {
     if (!['result','reference'].includes(node?.type) || !canSeeImage(node)) return;
+    if (node.original && hasFn(R,'originalUrl')) {
+      const name = node.name.replace(/[\\/:*?"<>|\x00-\x1f]/gu,'-').trim() || '结果';
+      if (await R.originalExists(node.original.id)) {
+        const link = document.createElement('a');
+        link.href = R.originalUrl(node.original.id,name + '.png');
+        link.download = name + '.png';
+        document.body.append(link);
+        try { link.click(); } finally { link.remove(); }
+        if (!quiet) toast('正在下载原图 ' + node.original.width + '×' + node.original.height + (node.original.bytes ? '（' + formatBytes(node.original.bytes) + '）' : ''));
+        return;
+      }
+      toast('本机原图已不在，改为下载预览图（' + node.width + '×' + node.height + '）');
+    }
     const imageType = /^data:image\/([a-z0-9.+-]+);/iu.exec(node.dataUrl)?.[1] || 'png';
     const extension = node.svgSource ? 'svg' : imageType==='jpeg' ? 'jpg' : imageType;
     const name = node.name.replace(/[\\/:*?"<>|\x00-\x1f]/gu,'-').trim() || '结果';
@@ -13196,8 +13516,12 @@ var RestyleEditor = (() => {
       Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,svgSource:G.normalizeSvgSource(image.svgSource),
         transparency:image.transparency || '',media:null,status:'ready',error:''});
       if (image.rawDataUrl) result.rawDataUrl = image.rawDataUrl;
+      delete result.original;
+      if (job.upscale && !image.svgSource) result.upscale = {width:job.upscale.width,height:job.upscale.height,resolution:job.upscale.resolution};
+      else delete result.upscale;
       done++;
       recordHistory(result,job);
+      if (result.upscale) queueMicrotask(() => runUpscale(result));
       renderGraph();
       persistNow();
     };
@@ -13291,7 +13615,7 @@ var RestyleEditor = (() => {
       job.controller.abort(userCancel);
       cancelled = true;
     }
-    const repaint = repaintRuns.get(node.id) || artCoachRuns.get(node.id);
+    const repaint = repaintRuns.get(node.id) || artCoachRuns.get(node.id) || upscaleRuns.get(node.id);
     if (repaint) { repaint.abort(userCancel); cancelled = true; }
     const layerRun = layerRuns.get(node.id);
     if (layerRun) { layerRun.controller.abort(userCancel); cancelled = true; }
@@ -13319,6 +13643,7 @@ var RestyleEditor = (() => {
     agentRuns.get(node.id)?.abort();
     repaintRuns.get(node.id)?.abort();
     artCoachRuns.get(node.id)?.abort();
+    upscaleRuns.get(node.id)?.abort();
     layerRuns.get(node.id)?.controller.abort();
     layerRuns.delete(node.id);
     relightRuns.get(node.id)?.controller.abort();
@@ -13484,7 +13809,7 @@ var RestyleEditor = (() => {
     checkpoint();
     for (const job of jobsInFlight.values()) job.controller.abort();
     jobsInFlight.clear();
-    for (const runs of [repaintRuns,artCoachRuns,visionRuns,agentRuns]) { for (const controller of runs.values()) controller.abort(); runs.clear(); }
+    for (const runs of [repaintRuns,artCoachRuns,upscaleRuns,visionRuns,agentRuns]) { for (const controller of runs.values()) controller.abort(); runs.clear(); }
     for (const node of [...state.nodes]) G.removeNode(state,node.id);
     selected = null;
     editingNote = null;
@@ -15652,7 +15977,7 @@ var RestyleEditor = (() => {
   const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
     'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
     'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','vision-output','vision-copy','run-agent','edit-agent','anchor-document','download-document','detach-document',
-    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-run','focus-ref','mention','edit-prompt','upload-node',
+    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-run','upscale-open','upscale-run','focus-ref','mention','edit-prompt','upload-node',
     'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
     'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
     'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
@@ -16023,7 +16348,9 @@ var RestyleEditor = (() => {
       case 'cancel-run': return cancelRun(node);
       case 'artcoach-open': return openArtCoach(node);
       case 'artcoach-run': return startArtCoach(node);
-      case 'retry': return node?.repaint ? runRepaint(node) : node?.artCoach ? runArtCoach(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
+      case 'upscale-open': return openUpscale(node);
+      case 'upscale-run': return startUpscale(node,value);
+      case 'retry': return node?.upscale && upscaleSource(node) ? runUpscale(node) : node?.repaint ? runRepaint(node) : node?.artCoach ? runArtCoach(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
       case 'update-open': return openUpdateDialog();
       case 'update-check': return checkUpdate(true);
       case 'update-apply': return applyUpdate(false);
@@ -16145,7 +16472,7 @@ var RestyleEditor = (() => {
       case 'download-all': {
         const results = state.nodes.filter((item) => item.type==='result' && canSeeImage(item));
         if (!results.length) return toast('还没有可下载的结果');
-        for (const result of results) { downloadResult(result); await delay(180); }
+        for (const result of results) { await downloadResult(result,true); await delay(180); }
         return toast('已下载 ' + results.length + ' 个结果');
       }
       case 'undo': return applyHistory(-1);

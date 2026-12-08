@@ -2,7 +2,7 @@
   'use strict';
 
   const ratios = Object.freeze(['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', 'custom']);
-  const resolutions = Object.freeze(['1K', '2K', '4K']);
+  const resolutions = Object.freeze(['1K', '2K', '4K', '8K', '16K']);
   const outputFormatLabels = {
     'png-transparent': '透明 PNG',
     'png-opaque': '不透明 PNG',
@@ -14,6 +14,7 @@
   const resultRole = '生成结果';
   const repaintRole = '局部重绘';
   const artCoachRole = '精修';
+  const upscaleRole = '放大';
   const layerRole = '图层拆分';
   const relightSourceRole = '打光源图';
   const restyleTargetRole = '迁移目标图';
@@ -25,7 +26,15 @@
   const agentImageRole = 'Agent 参考图';
   const agentContextRole = 'Agent 上下文';
   const agentTextRole = 'Agent 输出';
-  const longEdges = { '1K': 1024, '2K': 1920, '4K': 3840 };
+  const longEdges = { '1K': 1024, '2K': 1920, '4K': 3840, '8K': 7680, '16K': 15360 };
+  // 8K / 16K：模型先按自身上限出图（gpt-image-2 长边 3840、约 830 万像素），再由本机超分放大到目标尺寸。
+  // 与 outputs/preview-canvas.py 的 /upscale 上限一致；超出总像素时按比例缩短（例如 16K 方图约 11897 × 11897）。
+  const upscaleResolutions = Object.freeze(['8K', '16K']);
+  const maxUpscaleSide = 16384;
+  const maxUpscalePixels = 141_557_760;
+  const maxUpscaleFactor = 8;
+  const modelMaxSide = 3840;
+  const modelMaxPixels = 8_294_400;
   // Same limits as the local /generate endpoint (outputs/preview-canvas.py GENERATION_MAX_*).
   const maxOutputSide = 8192;
   const maxOutputPixels = 32_000_000;
@@ -311,6 +320,65 @@
     };
   }
 
+  // 按比例把 width × height 缩到长边 longEdge、总像素不超过 maxPixels 以内。
+  function fitSize(relativeWidth, relativeHeight, longEdge, maxPixels) {
+    const largest = Math.max(relativeWidth, relativeHeight);
+    let width = longEdge * relativeWidth / largest;
+    let height = longEdge * relativeHeight / largest;
+    const scale = Math.min(1, Math.sqrt(maxPixels / (width * height)));
+    width = Math.floor(width * scale);
+    height = Math.floor(height * scale);
+    return { width: Math.max(1, width), height: Math.max(1, height) };
+  }
+
+  // 8K/16K 生成时先让模型按自身上限出图（16 像素对齐，避免后端再缩放一次）。
+  function modelSize(width, height) {
+    const scale = Math.min(1, modelMaxSide / Math.max(width, height), Math.sqrt(modelMaxPixels / (width * height)));
+    const w = Math.max(16, Math.floor(width * scale / 16) * 16);
+    const h = Math.max(16, Math.min(Math.floor(modelMaxPixels / w / 16) * 16, Math.round(height * w / width / 16) * 16));
+    return { width: w, height: h };
+  }
+
+  function normalizeUpscaleTarget(value) {
+    if (!isRecord(value)) return null;
+    const width = positiveInteger(value.width);
+    const height = positiveInteger(value.height);
+    if (!width || !height || width > maxUpscaleSide || height > maxUpscaleSide || width * height > maxUpscalePixels) return null;
+    return { width, height, ...(upscaleResolutions.includes(value.resolution) ? { resolution: value.resolution } : {}) };
+  }
+
+  // 放大设置：目标尺寸 + （右键放大时）冻结的源图快照，失败后按同一份设置重试。
+  function normalizeUpscale(value) {
+    const target = normalizeUpscaleTarget(value);
+    if (!target) return null;
+    const source = string(value.source?.dataUrl);
+    if (source && hasImage({ dataUrl: source })) target.source = { dataUrl: source };
+    if (Number.isFinite(value.seconds) && value.seconds >= 0) target.seconds = Math.round(Math.min(value.seconds, 7200) * 10) / 10;
+    if (['mps', 'cuda', 'cpu'].includes(value.device)) target.device = value.device;
+    return target;
+  }
+
+  // 放在本机的放大原图（浏览器里只保存预览）。
+  function normalizeOriginal(value) {
+    if (!isRecord(value) || !/^[0-9a-f]{32}$/u.test(string(value.id))) return null;
+    const width = positiveInteger(value.width);
+    const height = positiveInteger(value.height);
+    if (!width || !height || width > maxUpscaleSide || height > maxUpscaleSide) return null;
+    const bytes = positiveInteger(value.bytes);
+    return { id: value.id, width, height, ...(bytes ? { bytes } : {}), alpha: value.alpha === true };
+  }
+
+  // 以源图比例算放大目标；目标不比源图大、或倍数过大时返回 null。
+  function upscaleTarget(source, resolution) {
+    const width = positiveInteger(source?.width);
+    const height = positiveInteger(source?.height);
+    if (!width || !height || !upscaleResolutions.includes(resolution)) return null;
+    const target = fitSize(width, height, longEdges[resolution], maxUpscalePixels);
+    if (target.width < width || target.height < height || (target.width === width && target.height === height)) return null;
+    if (Math.max(target.width / width, target.height / height) > maxUpscaleFactor) return null;
+    return { ...target, resolution };
+  }
+
   function checkOutputSize(width, height) {
     if (width > maxOutputSide || height > maxOutputSide) throw new Error(`自定义宽高单边不能超过 ${maxOutputSide} 像素`);
     if (width * height > maxOutputPixels) throw new Error('输出最多支持 3200 万像素，请调小宽度或高度');
@@ -453,10 +521,13 @@
     const width = positiveInteger(output.width);
     const height = positiveInteger(output.height);
     if (!width || !height || width > maxOutputSide || height > maxOutputSide || width * height > maxOutputPixels) return null;
+    const upscale = normalizeUpscaleTarget(job.upscale);
     const references = relightJob ? [] : job.references.filter((ref) => isRecord(ref) && typeof ref.dataUrl === 'string');
     const textReferences = Array.isArray(job.textReferences)
       ? job.textReferences.filter((ref) => isRecord(ref) && typeof ref.text === 'string') : [];
     const normalized = { ...job, variants: variantCount(job.variants), fields: fieldsFrom(job.fields), output: { ...output, width, height }, references };
+    if (upscale && !relightJob) normalized.upscale = upscale;
+    else delete normalized.upscale;
     if (relightJob) return normalizeRelightJob(job, normalized);
     if (job.type === 'layers') {
       const layerId = identifier(job.layerId).trim();
@@ -483,7 +554,7 @@
   }
 
   // Fields written by background work (generation, repaint, recognition, Agent).
-  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'artCoach', 'text', 'rawDataUrl', 'relightCheck'];
+  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'artCoach', 'upscale', 'original', 'text', 'rawDataUrl', 'relightCheck'];
 
   // Restores a snapshot into the live state while keeping the view. Nodes that
   // still exist keep their object identity (async work holds references to them).
@@ -687,6 +758,10 @@
       node.repaint = normalizeRepaint(overrides.repaint);
       const artCoach = normalizeArtCoach(overrides.artCoach);
       if (artCoach) node.artCoach = artCoach;
+      const upscale = normalizeUpscale(overrides.upscale);
+      if (upscale) node.upscale = upscale;
+      const original = normalizeOriginal(overrides.original);
+      if (original) node.original = original;
       node.transparency = ['native','matte'].includes(overrides.transparency) ? overrides.transparency : '';
       // Relight results keep the model's raw image and the drift check; other results never carry these keys.
       if (hasImage({ dataUrl: overrides.rawDataUrl })) node.rawDataUrl = overrides.rawDataUrl;
@@ -748,7 +823,7 @@
     if (existing) return { existing };
 
     let purpose = rolesFrom(source, restoring)?.[target.type];
-    if ((role === repaintRole || role === artCoachRole) && target.type === 'result' && (canReference(source) || (restoring && source.type === 'result'))) {
+    if ((role === repaintRole || role === artCoachRole || role === upscaleRole) && target.type === 'result' && (canReference(source) || (restoring && source.type === 'result'))) {
       purpose = role;
     }
     if (target.type === 'layers' && (canReference(source) || (restoring && source.type === 'result'))) {
@@ -768,7 +843,7 @@
     if (purpose === roles[0]) {
       purpose = role ?? purpose;
       if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
-    } else if (purpose === resultRole || purpose === repaintRole || purpose === artCoachRole) {
+    } else if (purpose === resultRole || purpose === repaintRole || purpose === artCoachRole || purpose === upscaleRole) {
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('结果只能连接一个来源');
     } else if (purpose === layerRole) {
       if (state.edges.some((edge) => edge.target === targetId)) throw new Error('图层组只能连接一个来源');
@@ -1112,7 +1187,7 @@
     }
     for (const edge of Array.isArray(source.edges) ? source.edges : []) {
       if (!edge) continue;
-      const role = roles.includes(edge.role) || [repaintRole, artCoachRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
+      const role = roles.includes(edge.role) || [repaintRole, artCoachRole, upscaleRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
       try {
         connectNodes(state, identifier(edge.source), identifier(edge.target), role, identifier(edge.id), true);
       } catch {
@@ -1138,7 +1213,7 @@
 
   function dimensions(node) {
     const { ratio, resolution } = node;
-    if (!resolutions.includes(resolution)) throw new Error('请选择 1K、2K 或 4K 解析度');
+    if (!resolutions.includes(resolution)) throw new Error('请选择 1K、2K、4K、8K 或 16K 解析度');
     if (ratio === 'custom') {
       const width = positiveInteger(node.customWidth);
       const height = positiveInteger(node.customHeight);
@@ -1148,6 +1223,9 @@
     }
     if (!ratios.includes(ratio)) throw new Error('请选择可用的画幅比例');
     const [relativeWidth, relativeHeight] = ratio.split(':').map(Number);
+    if (upscaleResolutions.includes(resolution)) {
+      return { ...fitSize(relativeWidth, relativeHeight, longEdges[resolution], maxUpscalePixels), ratio, resolution, upscale: true };
+    }
     const largestSide = Math.max(relativeWidth, relativeHeight);
     const longEdge = longEdges[resolution];
     return {
@@ -1189,7 +1267,11 @@
   function buildJob(state, generateId) {
     const node = nodeById(state, generateId);
     if (node?.type !== 'generate') throw new Error('请选择要生成图像的节点');
-    const output = dimensions(node);
+    const target = dimensions(node);
+    // 8K/16K：模型按自身上限出图，结果节点再在本机放大到 target（SVG 不放大）。
+    const upscale = target.upscale && node.outputFormat !== 'svg'
+      ? { width: target.width, height: target.height, resolution: target.resolution } : null;
+    const output = target.upscale ? { ...modelSize(target.width, target.height), ratio: target.ratio, resolution: '4K' } : target;
     if (node.outputFormat === 'svg') output.format = 'svg';
     if (node.outputFormat === 'png-transparent' || node.outputFormat === 'png-opaque') {
       output.format = 'png';
@@ -1210,6 +1292,7 @@
       processing: imageProcessing(node.processing),
       ...(textReferences.length ? { textReferences } : {}),
       prompt: formatPrompt(fields, references, output, textReferences),
+      ...(upscale ? { upscale } : {}),
     };
   }
 
@@ -1269,6 +1352,25 @@
       artCoach,
     });
     connect(state, sourceId, result.id, artCoachRole);
+    return result;
+  }
+
+  // 放大结果：放在源图右侧，以「放大」连线；冻结源图快照（浏览器里的位图，长边通常 ≤ 4K）。
+  function makeUpscaleResult(state, sourceId, resolution) {
+    const source = nodeById(state, sourceId);
+    if (!source || !canReference(source) || !hasImage(source)) throw new Error('请选择一张已就绪的位图');
+    const target = upscaleTarget(source, resolution);
+    if (!target) throw new Error(`这张图已经不小于 ${resolution}，或放大倍数超过 ${maxUpscaleFactor} 倍`);
+    const upscale = normalizeUpscale({ ...target, source: { dataUrl: source.dataUrl } });
+    if (!upscale?.source) throw new Error('请选择一张已就绪的位图');
+    const result = addNode(state, 'result', {
+      ...downstreamPosition(state, source),
+      name: `${source.name}${resolution}`,
+      width: source.width,
+      height: source.height,
+      upscale,
+    });
+    connect(state, sourceId, result.id, upscaleRole);
     return result;
   }
 
@@ -1625,7 +1727,8 @@
   globalThis.CanvasGraph = Object.freeze({
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
-    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, makeArtCoachResult, normalizeArtCoach, artCoachRole, normalizeRelight, addRelight, relightOf, relightSource,
+    dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, makeArtCoachResult, normalizeArtCoach, artCoachRole,
+    makeUpscaleResult, normalizeUpscale, normalizeOriginal, upscaleTarget, upscaleRole, upscaleResolutions, maxUpscalePixels, normalizeRelight, addRelight, relightOf, relightSource,
     updateRelight, relightCheckpointKey, makeRelightResult, normalizeRestyle, addRestyle, restyleSources, swapRestyleSources, makeRestyleResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
     layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
