@@ -2599,3 +2599,51 @@ test('Agent panel: connecting a recognition to a generator goes through its text
   mock.agentActions = null;
   assert.deepEqual(cdp.errors, []);
 });
+
+test('image preview: wheel zooms around the pointer, drag pans when zoomed, double click and 适应 reset', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/preview-zoom/${boardSeed}`);
+  await cdp.eval("document.querySelector('.node.ref [data-action=\"preview\"]').click()");
+  await cdp.until("document.querySelector('dialog.preview .zoom-stage img')?.complete", 'preview image');
+  const box = await cdp.eval("(() => { const b = document.querySelector('.zoom-stage').getBoundingClientRect(); return {x: b.left + b.width * 0.3, y: b.top + b.height * 0.3, w: b.width, h: b.height}; })()");
+  const scale = () => cdp.eval("Math.round(document.querySelector('.zoom-stage').zoomView.scale * 1000) / 1000");
+  const shift = () => cdp.eval("[parseFloat(document.querySelector('.zoom-stage img').style.left), parseFloat(document.querySelector('.zoom-stage img').style.top)]");
+  // Sharpness: zooming changes the image's layout size (re-sampled from source pixels), never a CSS transform of a small bitmap.
+  const sized = () => cdp.eval("(() => { const img = document.querySelector('.zoom-stage img'); const st = document.querySelector('.zoom-stage').getBoundingClientRect(); return [getComputedStyle(img).transform, Math.round(img.getBoundingClientRect().width / st.width * 100) / 100]; })()");
+  assert.equal(await scale(), 1);
+  assert.equal(await cdp.eval("document.querySelector('.zoom-fit').hidden"), true);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY: -400 });
+  await sleep(120);
+  const zoomed = await scale();
+  assert.ok(zoomed > 1.8, `wheel up zooms in (${zoomed})`);
+  const [transform, ratio] = await sized();
+  assert.equal(transform, 'none', 'no CSS transform scaling (it blurs)');
+  assert.ok(Math.abs(ratio - zoomed) < 0.02, 'the image is laid out at the zoomed size');
+  assert.equal(await cdp.eval("document.querySelector('.zoom-fit').hidden"), false, '适应 shows when zoomed');
+  assert.match(await cdp.eval("document.querySelector('.zoom-level').textContent"), /^\d+%$/);
+  // The point under the cursor stays put.
+  const [ex, ey] = await shift();
+  const left = await cdp.eval("document.querySelector('.zoom-stage').getBoundingClientRect().left");
+  const top = await cdp.eval("document.querySelector('.zoom-stage').getBoundingClientRect().top");
+  assert.ok(Math.abs((box.x - left - ex) / zoomed - (box.x - left)) < 1.5 && Math.abs((box.y - top - ey) / zoomed - (box.y - top)) < 1.5, 'zoom is centred on the pointer');
+  // Drag pans.
+  await cdp.mouse('mousePressed', box.x, box.y);
+  await cdp.mouse('mouseMoved', box.x + 60, box.y + 40, { buttons: 1 });
+  await cdp.mouse('mouseReleased', box.x + 60, box.y + 40);
+  const [px, py] = await shift();
+  assert.ok(Math.abs(px - ex - 60) < 2 && Math.abs(py - ey - 40) < 2, 'drag pans the image');
+  assert.equal(await cdp.eval("document.querySelector('dialog.preview').open"), true, 'dragging does not close the preview');
+  await cdp.eval("document.querySelector('.zoom-fit').click()");
+  assert.equal(await scale(), 1, '适应 resets');
+  await cdp.eval(`document.querySelector('.zoom-stage').dispatchEvent(new MouseEvent('dblclick', {bubbles: true, cancelable: true, clientX: ${box.x}, clientY: ${box.y}}))`);
+  assert.equal(await scale(), await cdp.eval("(() => { const img = document.querySelector('.zoom-stage img'), st = document.querySelector('.zoom-stage').getBoundingClientRect(); const fit = Math.min(st.width / img.naturalWidth, st.height / img.naturalHeight); return Math.round(Math.min(Math.max(2, 8 / fit), Math.max(2, 1 / fit)) * 1000) / 1000; })()"), 'double click zooms to native pixels (at least 2x)');
+  await cdp.eval(`document.querySelector('.zoom-stage').dispatchEvent(new MouseEvent('dblclick', {bubbles: true, cancelable: true, clientX: ${box.x}, clientY: ${box.y}}))`);
+  assert.equal(await scale(), 1, 'double click again fits');
+  // Zooming out never goes below fit and never leaves a gap.
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY: 800 });
+  await sleep(80);
+  assert.equal(await scale(), 1);
+  assert.deepEqual(await shift(), [0, 0]);
+  await cdp.eval("document.querySelector('[data-action=\"close-dialog\"]').click()");
+  assert.deepEqual(cdp.errors, []);
+});
