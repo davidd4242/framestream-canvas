@@ -1232,6 +1232,11 @@ test('Agent panel: a multi-selection shows as context chips, @ mentions canvas n
   // Clicking a chip's name puts @name into the input.
   await cdp.eval("document.querySelector('#agent-context .ctx-main').click()");
   assert.match(await cdp.eval("document.getElementById('agent-input').value"), /^@参考 $/);
+  // A bare @ lists every node; image nodes carry a thumbnail, as do the context chips.
+  await cdp.eval(`(() => { const field = document.getElementById('agent-input'); field.focus(); field.value = '@'; field.setSelectionRange(1, 1); field.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await cdp.until("document.querySelector('#popover [data-action=\"choose-chat-mention\"] img.mention-thumb[src]')", 'image nodes show a thumbnail in the @ menu');
+  assert.equal(await cdp.eval("Boolean(document.querySelector('#popover [data-action=\"choose-chat-mention\"] .icon'))"), true, 'nodes without an image keep their type icon');
+  assert.equal(await cdp.eval("Boolean(document.querySelector('#agent-context img.ctx-thumb[src]'))"), true, 'context chips show thumbnails');
   // Typing @ offers canvas nodes, selected first; Enter picks one.
   await cdp.eval(`(() => { const field = document.getElementById('agent-input'); field.focus(); field.value = '把 @参考 和 @图像'; field.setSelectionRange(field.value.length, field.value.length);
     field.dispatchEvent(new Event('input', {bubbles:true})); })()`);

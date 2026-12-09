@@ -920,3 +920,10 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 .ctx-chip.off .ctx-main { text-decoration: line-through; }
 .ctx-more { align-self: center; font-size: 12px; color: var(--muted); }
 .menu-item.is-context { color: #fff; }
+
+/* ---- @ 菜单与上下文标签的缩略图 ---- */
+.mention-item { gap: 8px; }
+.mention-item .mention-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-thumb { width: 26px; height: 26px; flex: none; border-radius: 5px; object-fit: cover; object-position: top; background: #2a2a2a; }
+.mention-item > .icon { width: 26px; height: 15px; flex: none; }
+.ctx-thumb { width: 18px; height: 18px; flex: none; border-radius: 4px; object-fit: cover; object-position: top; background: #2a2a2a; }

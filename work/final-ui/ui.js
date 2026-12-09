@@ -6938,6 +6938,11 @@
     return found;
   }
 
+  // 有图的节点用缩略图，没图的用类型图标。
+  function nodeMark(node,className='node-thumb') {
+    return canSeeImage(node) ? '<img class="' + className + '" alt="" data-image-node="' + esc(node.id) + '" draggable="false">' : icon(nodeIcon(node));
+  }
+
   function nodeIcon(node) {
     return node.type==='text' ? 'document' : node.type==='agent' ? 'network' : node.type==='vision' ? 'scan' : node.type==='generate' ? 'spark' : 'image';
   }
@@ -6950,10 +6955,11 @@
     box.innerHTML = shown.map((node) => {
       const off = agentContextOff.has(node.id);
       return '<span class="ctx-chip' + (off ? ' off' : '') + '"><button type="button" class="ctx-main" data-action="agent-mention-chip" data-id="' + esc(node.id) +
-        '" title="在输入框里 @' + esc(node.name) + '">' + icon(nodeIcon(node)) + '<span>' + esc(node.name) + '</span></button>' +
+        '" title="在输入框里 @' + esc(node.name) + '">' + nodeMark(node,'ctx-thumb') + '<span>' + esc(node.name) + '</span></button>' +
         '<button type="button" class="ctx-x" data-action="agent-context" data-id="' + esc(node.id) + '" aria-pressed="' + (!off) + '" aria-label="' + (off ? '重新附上' : '不附上') + '「' + esc(node.name) + '」" title="' +
         (off ? '重新发给 Agent' : '这次不发给 Agent') + '">' + icon(off ? 'plus' : 'close') + '</button></span>';
     }).join('') + (nodes.length>shown.length ? '<span class="ctx-more">+' + (nodes.length-shown.length) + '</span>' : '');
+    loadCardImages(box);
   }
 
   function insertChatMention(node,range) {
@@ -6983,8 +6989,11 @@
     const possible = ordered.filter((node) => node.name.toLowerCase().includes(term)).slice(0,12);
     if (!possible.length) { if (currentMenu?.kind==='chat-mention') closePopover(); return; }
     placeMenu(field,'<div class="menu-title">提及画布节点</div>' +
-      possible.map((node) => menuItem('choose-chat-mention','@' + node.name,node.id,'',false,nodeIcon(node),context.includes(node) ? 'is-context' : '')).join(''),
+      possible.map((node) => '<button type="button" role="menuitem" class="menu-item mention-item' + (context.includes(node) ? ' is-context' : '') + '" data-action="choose-chat-mention" data-id="' + esc(node.id) +
+        '" data-value="" aria-current="false">' + nodeMark(node,'mention-thumb') + '<span class="mention-name">@' + esc(node.name) + '</span>' +
+        '<small class="menu-hint">' + esc(typeInfo[node.type]?.[0] || '') + '</small></button>').join(''),
       {kind:'chat-mention',field,start,end,up:true});
+    loadCardImages(popover);
   }
 
   function actionCard(action,messageIndex,index) {
