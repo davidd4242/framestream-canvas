@@ -242,10 +242,15 @@ before(async () => {
       response.writeHead(200, { 'Content-Type': 'image/png' }).end(bitmap);
       return;
     }
-    if (request.method === 'POST' && request.url === '/keypoints' && mock.keypoints) {
-      mock.keypointRequests++;
+    if (request.method === 'POST' && request.url === '/keypoints' && (mock.flowMode?.keypoints || mock.keypoints)) {
+      const mode=mock.flowMode;
+      const points=mode?.keypoints || mock.keypoints;
       for await (const _chunk of request);
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(mock.keypoints));
+      if (mode?.keypoints) {
+        mode.keypointRequests++;
+        await mode.keypointGate?.promise;
+      } else mock.keypointRequests++;
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(points));
       return;
     }
     if (request.method === 'GET' && request.url === '/demon-girl.png') {
@@ -319,7 +324,8 @@ before(async () => {
           response.writeHead(429,{'Content-Type':'application/json','X-Canvas-Model-Dispatched':'0'})
             .end(JSON.stringify({error:'已有图片正在生成，请等待当前任务完成后重试。'}));
         } else {
-          response.writeHead(200,{'Content-Type':'image/png'}).end(Buffer.from(mode.image.split(',')[1],'base64'));
+          response.writeHead(200,{'Content-Type':'image/png', ...(mode.warning && {'X-Canvas-Generation-Warning':mode.warning})})
+            .end(Buffer.from(mode.image.split(',')[1],'base64'));
         }
         return;
       }
@@ -2823,13 +2829,31 @@ function grayFlowPng(width,height,sample) {
 
 const flowTestUrl=(buffer) => 'data:image/png;base64,' + buffer.toString('base64');
 
+function flowTestCharacter() {
+  const pixels=Buffer.alloc(charW*charH*4,255);
+  const labels=new Uint8Array(charW*charH);
+  const rect=(x0,y0,x1,y1,color,label) => {
+    for (let y=y0;y<=y1;y++) for (let x=x0;x<=x1;x++) {
+      const i=y*charW+x;
+      pixels.set([...color,255],i*4);
+      labels[i]=label;
+    }
+  };
+  rect(35,68,89,168,[111,76,57],11);
+  rect(167,68,220,168,[111,76,57],12);
+  rect(88,100,168,249,[80,68,94],7);
+  rect(101,45,154,92,[236,190,160],9);
+  rect(101,249,119,337,[83,78,89],2);
+  rect(137,249,155,339,[83,78,89],3);
+  return {image:flowTestUrl(encodePng(charW,charH,pixels)),labels:flowTestUrl(grayFlowPng(charW,charH,(x,y) => labels[y*charW+x]))};
+}
+
 for (const width of [375,768,1440]) test('画风迁移完整流程 · ' + width + ' 像素', { skip }, async () => {
   const narrow=width===375;
   const count=mock.requests;
   const repaintCount=mock.repaints;
   const start=seedHash({title:'回归流程 '+width,fields:{subject:'空白'}});
-  const image=flowTestUrl(characterPng());
-  const labels=flowTestUrl(grayFlowPng(charW,charH,(x,y) => owner(x,y) ? [0,1,7,9][owner(x,y)] : 0));
+  const {image,labels}=flowTestCharacter();
   const mask=flowTestUrl(grayFlowPng(charW,charH,(x,y) => x>=80 && x<100 && y>=220 && y<240 ? 128 : 0));
   const click=(selector) => cdp.eval('document.querySelector(' + JSON.stringify(selector) + ').click()');
   const control=(name) => '#dialog[open].flow-dialog .flow-editor:enabled [data-flow-control="' + name + '"]:enabled';
@@ -2879,8 +2903,22 @@ for (const width of [375,768,1440]) test('画风迁移完整流程 · ' + width 
     await cdp.until(`(${heading(title)}) && ${exists(ok)}`,'确认弹窗「' + title + '」');
     await click(accept?ok:'#dialog[open] .dialog-body [data-action="close-dialog"]');
   };
-  mock.flowMode={image,labels,mask,jobs:[],repaints:[],previews:0,fail:null};
+  const points={headTop:[128,45],chin:[128,92],neck:[128,102],hipL:[110,173],hipR:[147,173],footL:[110,337],footR:[146,339]};
+  const canonical=Object.fromEntries(Object.entries(points).map(([id,[x,y]]) => [id,[x/(charW-1),y/(charH-1),0.99]]));
+  const keypoints={width:charW,height:charH,bodies:[{points:canonical}]};
+  mock.flowMode={image,labels,mask,jobs:[],repaints:[],previews:0,fail:null,keypoints,keypointRequests:0,warning:'flat-reference-too-similar'};
   const mode=mock.flowMode;
+  const measures=() => cdp.eval("document.querySelector('#dialog [data-flow-measures]')?.textContent");
+  const holdKeypoints=async (card,title,pending) => {
+    const count=mode.keypointRequests;
+    mode.keypointGate=Promise.withResolvers();
+    await click(card + ' [data-action="flow-open"]');
+    await cdp.until(heading(title),title);
+    for (let i=0;i<100 && mode.keypointRequests===count;i++) await sleep(30);
+    assert.equal(mode.keypointRequests,count+1,'打开后自动请求关键点');
+    assert.equal(await measures(),pending);
+    mode.keypointGate.resolve();
+  };
   try {
     await cdp.viewport(width,narrow?812:900);
     await cdp.open(origin + '/' + start);
@@ -2906,7 +2944,9 @@ for (const width of [375,768,1440]) test('画风迁移完整流程 · ' + width 
     await cdp.until(`${exists(control('accept'))} && document.querySelector('#dialog .flow-message')?.textContent.includes('已导入分区')`,'标签导入并可确认');
     await click(control('accept'));
     await cdp.until(`document.querySelector(${JSON.stringify(cards.layers)})?.textContent.includes('已确认')`,'确认可见层');
-    await open(cards.proportion,'编辑比例','apply');
+    await holdKeypoints(cards.proportion,'编辑比例','识别中…');
+    await ready('编辑比例','apply');
+    assert.match(await measures(),/头身 6\.23/);
     await click(control('apply'));
     await cdp.until(`document.querySelector(${JSON.stringify(cards.proportion)})?.textContent.includes('已确认')`,'比例图发布',10000);
     await open(cards.flat,'制作平涂','render');
@@ -2938,7 +2978,11 @@ for (const width of [375,768,1440]) test('画风迁移完整流程 · ' + width 
     const job=mode.jobs.at(-1);
     assert.deepEqual(job.references.map(({role}) => role),['构图参考','画风参考','画风参考']);
     assert.deepEqual(job.output,{width:charW,height:charH,ratio:'custom',format:'png',background:'opaque'});
-    await open(cards.candidate,'复核候选与定稿','accept');
+    assert.match(await cdp.eval(`document.querySelector(${JSON.stringify(cards.candidate + ' .flow-generation-warning')})?.textContent`),/结果与平涂参考过于相似.*重新生成/);
+    await holdKeypoints(cards.candidate,'复核候选与定稿','复测中…');
+    await ready('复核候选与定稿','detect');
+    assert.match(await cdp.eval("document.querySelector('#dialog .flow-generation-warning')?.textContent"),/结果与平涂参考过于相似.*重新生成/);
+    assert.match(await measures(),/头身 6\.23.*双马尾 186 像素.*颜色阈值.*脚底留白 44 像素.*前景像素/);
     await click(control('accept'));
     await ready('复核候选与定稿','final');
     await click(control('repaint'));
@@ -2970,7 +3014,7 @@ for (const width of [375,768,1440]) test('画风迁移完整流程 · ' + width 
     await cdp.reload();
     await cdp.until("Array.from(document.querySelectorAll('.node.output.is-restyle-flow')).some(card => card.textContent.includes('定稿'))",'重载已恢复定稿');
     assert.deepEqual(cdp.errors,[]);
-  } finally { mock.flowMode=null; }
+  } finally { mode.keypointGate?.resolve(); mock.flowMode=null; }
 });
 
 test('画风迁移记账在并发、取消、限流和中断后恢复', {skip}, async () => {

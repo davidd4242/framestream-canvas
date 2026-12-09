@@ -121,6 +121,42 @@ test('采纳候选时零权重或未涂到的区域保持原像素', () => {
     [11,22,33,0,50,0,0,255,80,88,96,255,7,10,13,255]);
 });
 
+test('成图用双侧颜色阈值和双足前景测原尺寸，缺少证据时说明原因', () => {
+  const width=100,height=120;
+  const pixels=new Uint8ClampedArray(width*height*4).fill(255);
+  const labels=new Uint8Array(width*height);
+  const parts=[{index:1,kind:'tail'},{index:2,kind:'tail'}];
+  const rect=(x0,y0,x1,y1,color,label=0) => {
+    for (let y=y0;y<=y1;y++) for (let x=x0;x<=x1;x++) {
+      const index=y*width+x;
+      pixels.set([...color,255],index*4);
+      labels[index]=label;
+    }
+  };
+  rect(10,24,34,58,[180,174,200],1);
+  rect(66,24,88,58,[217,247,255],2); // min(RGB)>=210 but the color range is greater than 35.
+  rect(33,17,67,88,[60,45,52]);
+  rect(40,89,47,108,[192,197,199]);
+  rect(53,89,60,113,[197,193,200]);
+  rect(1,97,2,99,[55,45,50]); // unrelated foreground, outside the tail and foot regions.
+  rect(41,114,46,115,[233,234,235]); // pale pixels below the actual sole fail the RGB threshold.
+  const grid={width,height,pixels,labels,parts};
+  const guide=Flow.tailGuide(grid);
+  const points={footL:[43/99,106/119],footR:[57/99,111/119]};
+  const mask=Flow.reviewForeground(grid);
+  assert.deepEqual(Flow.reviewTailSpan(grid,mask,guide),{span:79});
+  assert.deepEqual(Flow.reviewFootClearance(grid,mask,points),{clearance:6});
+  assert.match(Flow.reviewFootClearance(grid,mask,{footL:points.footL}).reason,/两只/);
+  assert.match(Flow.reviewTailSpan(grid,mask,null).reason,/分区/);
+  rect(66,24,88,58,[255,255,255]);
+  assert.match(Flow.reviewTailSpan(grid,Flow.reviewForeground(grid),guide).reason,/两侧/);
+  rect(53,89,60,119,[197,193,200]);
+  assert.deepEqual(Flow.reviewFootClearance(grid,Flow.reviewForeground(grid),{...points,footR:[57/99,1]}),{clearance:0});
+  pixels.fill(255);
+  assert.equal(Flow.reviewForeground(grid),null);
+  assert.match(Flow.reviewFootClearance(grid,null,points).reason,/前景/);
+});
+
 function ledgerHarness() {
   const records=new Map();
   const openLocks=new Set();
@@ -202,14 +238,20 @@ test('调用账本保留跨会话计数，拒绝并发并恢复已发送的记�
 test('冻结参考顺序和尺寸后，运行时只向替身提交一张生图请求', async () => {
   const graph=globalThis.CanvasGraph;
   const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2IoAAAAASUVORK5CYII=';
+  const styleImage='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNwCzgBAAI+AV8aDVfDAAAAAElFTkSuQmCC';
+  const designText='保留方形衣扣，双脚完整。';
+  const styleText='使用冷灰紫细描线，重绘面部光影。';
   const file={dataUrl:image,width:1,height:1};
   const state=graph.create();
   const layers=graph.makeRestyleFlow(state);
   const ofType=(type) => state.nodes.find((node) => node.type===type);
   const proportions=ofType('restyle-proportions'),flat=ofType('restyle-flat'),gen=ofType('generate');
-  for (const role of ['character','style']) Object.assign(state.nodes.find((node) => node.flow?.step===role),file);
+  Object.assign(state.nodes.find((node) => node.flow?.step==='character'),file);
+  Object.assign(state.nodes.find((node) => node.flow?.step==='style'),{...file,name:'S1',dataUrl:styleImage});
   for (const node of [layers,proportions,flat]) graph.publishFlow(state,node,graph.flowSourceRevision(state,node),file);
   Object.assign(gen,{customWidth:1,customHeight:1});
+  gen.flow.draft={checklist:designText};
+  gen.fields.style=styleText;
   const face=graph.addNode(state,'reference',{...file,name:'脸部裁片'});
   graph.connect(state,face.id,gen.id,'画风参考');
   const job=graph.buildJob(state,gen.id);
@@ -235,13 +277,24 @@ test('冻结参考顺序和尺寸后，运行时只向替身提交一张生图�
     globalThis.fetch=async (target,options) => {
       assert.equal(target,'http://127.0.0.1:12345/generate');
       calls.push(JSON.parse(options.body));
-      return new Response(Buffer.from(image.split(',')[1],'base64'),{headers:{'Content-Type':'image/png'}});
+      return new Response(Buffer.from(image.split(',')[1],'base64'),{headers:{'Content-Type':'image/png',
+        'X-Canvas-Generation-Warning':'flat-reference-too-similar'}});
     };
     const result=await runtime.execute('http://127.0.0.1:12345/generate',job);
     assert.equal(result.width,1);
     assert.equal(calls.length,1);
+    const inputRevision=graph.flowSourceRevision(state,gen);
+    const candidate=graph.saveFlowGeneration(state,gen,job,result,{attemptId:'synthetic',inputRevision});
+    assert.equal(candidate.status,'ready');
+    assert.equal(candidate.flow.generationWarning,'flat-reference-too-similar');
+    assert.equal(graph.create(JSON.parse(JSON.stringify(state))).nodes.find(({id}) => id===candidate.id).flow.generationWarning,
+      'flat-reference-too-similar');
     assert.equal(calls[0].variants,1);
-    assert.deepEqual(calls[0].references.map(({role,name}) => [role,name]),[['构图参考','平涂设计图'],['画风参考','主风格图'],['画风参考','脸部裁片']]);
+    assert.ok(calls[0].prompt.includes(designText));
+    assert.ok(calls[0].prompt.includes(styleText));
+    assert.deepEqual(calls[0].references.map(({role,name,dataUrl}) => [role,name,dataUrl]),[
+      ['构图参考','平涂设计图',image],['画风参考','S1',styleImage],['画风参考','脸部裁片',image],
+    ]);
   } finally {
     globalThis.fetch=fetchOriginal;
     if (oldReader) globalThis.FileReader=oldReader; else delete globalThis.FileReader;

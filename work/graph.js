@@ -1511,6 +1511,7 @@
     if (archived) connect(state,generator.id,result.id,resultRole);
     Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',job});
     Object.assign(result.flow,{archived,attempt,sourceRevision:attempt.inputRevision});
+    if (image.generationWarning) result.flow.generationWarning=image.generationWarning;
     return result;
   }
 

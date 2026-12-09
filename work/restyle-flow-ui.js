@@ -4,6 +4,11 @@
   const flowButton = (action,label,id,value='') => '<button type="button" class="button" data-action="flow-' + action +
     '" data-id="' + esc(id || '') + '" data-value="' + esc(value) + '">' + esc(label) + '</button>';
 
+  function flowGenerationWarning(node) {
+    return node.flow.generationWarning==='flat-reference-too-similar'
+      ? '<p class="flow-generation-warning"><strong>结果与平涂参考过于相似</strong>。可回到生图卡重新生成。</p>' : '';
+  }
+
   function flowOwner(node) {
     return state.nodes.find((item) => item.type==='generate' && item.flow?.id===node.flow?.id);
   }
@@ -30,7 +35,7 @@
     const owner = flowOwner(node);
     assureFlowUsage(node.flow.id);
     return [flowRunControllers.get(node.flow.id)?.phase,node.flow.step,node.dataUrl,node.width,node.height,node.status,node.error,node.flow.published?.revision,
-      node.flow.published && Boolean(G.flowPublished(state,node)),node.flow.attempt?.id,node.flow.review?.metrics && flowMetricText(node.flow.review.metrics),owner?.flow.accepted,owner?.flow.final,
+      node.flow.published && Boolean(G.flowPublished(state,node)),node.flow.attempt?.id,node.flow.generationWarning,node.flow.review?.metrics && flowMetricText(node.flow.review.metrics),owner?.flow.accepted,owner?.flow.final,
       node.type==='generate' ? G.flowSourceRevision(state,node) : '',flowUsesLabel(node.flow.id)];
   }
 
@@ -48,6 +53,7 @@
     return '<div class="flow-card">' + (node.type==='result' && node.dataUrl ? media(node) : preview) +
       '<div class="flow-card-status"><span>' + esc(status) + '</span><span>' +
       esc(node.flow.attempt?.sequence ? '第 ' + node.flow.attempt.sequence + ' 次' : flowUsesLabel(node.flow.id)) + '</span></div>' +
+      flowGenerationWarning(node) +
       (node.flow.published?.metrics || node.flow.review?.metrics ? '<p class="item-note">' + esc(flowMetricText(node.flow.published?.metrics || node.flow.review?.metrics)) + '</p>' : '') +
       (node.flow.published?.unassigned!==undefined ? '<p class="item-note">' + node.flow.published.parts.length + ' 部位 · 未分区 ' + node.flow.published.unassigned + ' 像素</p>' : '') +
       (node.type==='restyle-flat' && image ? '<p class="item-note">' + shownSize(publication.width,publication.height) + ' · ' + (publication.palette?.length || 0) + ' 材质 · ' + (publication.warnings?.length || 0) + ' 项待查</p>' : '') +
@@ -211,7 +217,7 @@
       });
     };
     const ready = () => { show(); editor.disabled=false; };
-    return {root,show,listen,ready};
+    return {root,show,listen,ready,active};
   }
 
   const flowControl = (key,label) => '<button type="button" class="button" data-flow-control="' + key + '">' + label + '</button>';
@@ -652,7 +658,7 @@
     const source=reshape ? upstream : G.flowPublished(state,upstream);
     const revision=G.flowSourceRevision(state,node);
     if (!source?.dataUrl || !revision) throw new Error(reshape?'当前底稿不可用。':'请先确认可见层。');
-    const {root,show,listen,ready}=flowWorkspace(reshape?'成稿比例修型':'编辑比例',
+    const {root,show,listen,ready,active}=flowWorkspace(reshape?'成稿比例修型':'编辑比例',
       '<div class="flow-inline">' + flowControl('source','原图') + flowControl('compare','原图与变形') + flowControl('warped','变形图') +
       '<label><input type="checkbox" data-flow-control="labels"> 标签边界</label><label>缩放 <input type="range" min="1" max="3" step="0.1" value="1" data-flow-control="zoom"></label></div>' +
       '<div class="flow-proportion-images"><canvas class="flow-canvas" data-flow-source tabindex="0" aria-label="比例关键点，方向键微调"></canvas>' +
@@ -664,19 +670,22 @@
       (reshape?'<label><input type="checkbox" data-flow-control="skirt"> 仅调裙下</label>':'') +
       '<label>关键点 <select data-flow-control="point">' + Object.entries(flowPointLabels).map(([key,label]) => '<option value="' + key + '">' + label + '</option>').join('') + '</select></label>' +
       '<div class="flow-inline">' + flowControl('lock','锁定此点') + flowControl('unmark','清除此点') + '<span data-flow-point-status></span></div><label><input type="checkbox" data-flow-control="tails"> 手标马尾跨度</label>' +
-      '<div data-flow-measures class="flow-measures"></div>',
+      '<div data-flow-measures class="flow-measures" role="status">识别中…</div>',
       flowControl('preview','预览变形') + flowControl('apply',reshape?'保存修型候选':'应用比例'));
     const frame=await flowGrid(source);
-    if (!root.isConnected || !flowIsCurrent(node,revision)) return;
+    if (!active() || !flowIsCurrent(node,revision)) return;
     const labels=source.partLabels ? await R.decodeLabelMap(source.partLabels,frame) : null;
     const silhouette=source.silhouette ? await R.decodeLabelMap(source.silhouette,frame) : RestyleFlow.foreground(frame);
+    if (!active() || !flowIsCurrent(node,revision)) return;
     const grid={...frame,labels,silhouette,parts:source.parts || []};
     const small=flowSmallGrid(grid);
     const draft=flowDraft(node,revision,{points:{},auto:{},manual:[],confidence:{},anchor:'both',view:'source',point:'headTop',heads:'',leg:'',zoom:1,tail:false,skirt:false});
     const ui=(key) => root.querySelector(flowField(key));
+    const measures=root.querySelector('[data-flow-measures]');
+    const transformButtons=['preview','apply'].map((key) => root.parentElement.querySelector(flowField(key)));
     const original=root.querySelector('[data-flow-source]');
     const preview=root.querySelector('[data-flow-warped]');
-    let plan, warped, rendering=false, drag=false, latestView=0;
+    let plan, warped, rendering=false, drag=false, latestView=0, detecting=true;
     for (const name of ['anchor','point','heads','leg','zoom']) ui(name).value=draft[name];
     ui('tails').checked=draft.tail;
     if (reshape) ui('skirt').checked=draft.skirt;
@@ -711,15 +720,19 @@
       }
     };
     const status=() => {
+      if (detecting) { measures.textContent='识别中…'; return; }
       const key=draft.point;
       root.querySelector('[data-flow-point-status]').textContent=draft.manual.includes(key)?'已手校并锁定':
         Number.isFinite(draft.confidence[key])?'估测 · 置信度 '+draft.confidence[key].toFixed(2):'尚未标点';
       const auto=measurements(draft.auto,grid), now=measurements(draft.points,grid);
       const mapped=plan && measurements(plan.points,{...grid,labels:null,silhouette:null});
-      root.querySelector('[data-flow-measures]').textContent='原图'+(draft.manual.length?'手校':'估测')+' · '+flowMetricText(now)+
+      measures.textContent='原图'+(draft.manual.length?'手校':'估测')+' · '+flowMetricText(now)+
         (draft.manual.length && (auto.heads!=null || auto.legRatio!=null)?'\n原图估测 · '+flowMetricText(auto):'')+
         (mapped?'\n变形映射 · '+flowMetricText({...mapped,span:null,clearance:null}):'');
     };
+    const visiblePoints=() => detecting
+      ? Object.fromEntries(draft.manual.filter((key) => draft.points[key]).map((key) => [key,draft.points[key]]))
+      : draft.points;
     const redraw=() => {
       original.hidden=draft.view==='warped' && Boolean(warped);
       preview.hidden=draft.view==='source' || !warped;
@@ -728,7 +741,7 @@
       preview.style.setProperty('--flow-image-zoom',percentage);
       original.classList.toggle('flow-zoomed',draft.zoom>1);
       preview.classList.toggle('flow-zoomed',draft.zoom>1);
-      draw(original,small,draft.points,true);
+      draw(original,small,visiblePoints(),true);
       if (warped) draw(preview,warped,plan.points,false);
       status();
     };
@@ -753,7 +766,7 @@
     };
     flowPaintSurface(original,{
       begin: (point) => {
-        const nearby=Object.entries(draft.points).filter(([key]) => flowPointLabels[key])
+        const nearby=Object.entries(visiblePoints()).filter(([key]) => flowPointLabels[key])
           .sort(([,a],[,b]) => Math.hypot(point[0]-a[0],point[1]-a[1])-Math.hypot(point[0]-b[0],point[1]-b[1]))[0];
         if (draft.point!=='hipLine' && nearby && Math.hypot(point[0]-nearby[1][0],point[1]-nearby[1][1])<0.018) selectPoint(nearby[0]);
         drag=true; movePoint(point); redraw();
@@ -763,7 +776,7 @@
     });
     original.addEventListener('keydown',(event) => {
       const offsets={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]};
-      const shift=offsets[event.key], point=draft.points[draft.point];
+      const shift=offsets[event.key], point=visiblePoints()[draft.point];
       if (!shift || !point) return;
       event.stopPropagation(); event.preventDefault();
       const n=event.shiftKey?10:1;
@@ -790,19 +803,31 @@
       draft.manual=draft.manual.filter((name) => name!==draft.point);
       invalidate();
     });
-    const detect=async (useService=true) => {
-      if (ui('detect').disabled) return;
+    const detect=async () => {
+      detecting=true;
+      latestView++; warped=null; plan=null;
       ui('detect').disabled=true;
+      transformButtons.forEach((button) => { button.disabled=true; });
+      root.querySelector('[data-flow-point-status]').textContent='';
+      redraw();
       try {
-        const vision=useService && await R.bodyKeypoints(source.dataUrl);
-        if (!root.isConnected || !flowIsCurrent(node,revision)) return;
+        const vision=await R.bodyKeypoints(source.dataUrl);
+        if (!active() || !flowIsCurrent(node,revision)) return;
         const found=RestyleDetect.detect({width:grid.width,height:grid.height,data:grid.pixels},{vision});
         draft.auto=found.points;
         draft.points=RestyleDetect.mergeKeep(draft.points,found,draft.manual);
         draft.confidence=found.confidence;
-        invalidate();
-        show(found.found?'已识别。遮挡部位请手校或清除。':'识别置信度不足，可在原图手动标点。');
-      } finally { ui('detect').disabled=false; }
+        save();
+        show(!vision?'本机关键点服务未返回结果，已尝试像素估测。可在原图手动标点。':
+          found.found?'已识别。遮挡部位请手校或清除。':'识别置信度不足，可在原图手动标点。');
+      } finally {
+        detecting=false;
+        if (active() && flowIsCurrent(node,revision)) {
+          ui('detect').disabled=false;
+          transformButtons.forEach((button) => { button.disabled=false; });
+          redraw();
+        }
+      }
     };
     listen(flowField('detect'),'click',() => detect());
     listen(flowField('preview'),'click',async () => {
@@ -834,9 +859,8 @@
         toast('比例图和对齐标签已保存。');
       } finally { rendering=false; }
     });
-    redraw();
     ready();
-    if (!Object.keys(draft.points).length) detect(false).catch((error) => show(error.message));
+    detect().catch((error) => { if (active()) show(error.message); });
   }
 
   async function openFlowFlat(node) {
@@ -1377,6 +1401,23 @@
     ready();
   }
 
+  async function flowReviewTailGuide(upstream,flat,reference) {
+    const proportions=G.flowInputs(state,upstream || {id:''})[0]?.node;
+    const aligned=G.flowPublished(state,proportions);
+    if (!aligned?.partLabels || !flat || flat.dataUrl!==reference || flat.sourceRevision!==G.flowSourceRevision(state,upstream) ||
+        aligned.parts?.filter(({kind}) => kind==='tail').length!==2) return {};
+    const labels=await R.decodeLabelMap(aligned.partLabels,aligned);
+    const guide=RestyleFlow.tailGuide({...aligned,labels});
+    const source=G.flowPublished(state,G.flowInputs(state,proportions)[0]?.node);
+    if (!guide || !source?.partLabels) return {guide};
+    try {
+      const [grid,sourceLabels]=await Promise.all([flowGrid(source),R.decodeLabelMap(source.partLabels,source)]);
+      const sourceGuide=RestyleFlow.tailGuide({...grid,labels:sourceLabels,parts:source.parts});
+      const {span}=RestyleFlow.reviewTailSpan(grid,RestyleFlow.reviewForeground(grid),sourceGuide);
+      return {guide,sourceSpan:span==null?null:span/grid.width};
+    } catch { return {guide}; }
+  }
+
   async function openFlowResult(node) {
     if (!node.dataUrl) throw new Error('请先从生图卡生成底稿。');
     const owner=flowOwner(node);
@@ -1387,26 +1428,31 @@
     const reference=node.job?.references?.find((image) => image.role==='构图参考')?.dataUrl || flat?.dataUrl;
     const checklist=(node.job?.flowChecklist ?? owner?.flow.draft?.checklist ?? flat?.checklist ?? '').split(/[\n、；]+/).map((item) => item.trim()).filter(Boolean);
     const accepted=owner?.flow.accepted===node.id;
-    const {root,show,listen,ready}=flowWorkspace('复核候选与定稿',
+    const {root,show,listen,ready,active}=flowWorkspace('复核候选与定稿',
       '<div class="flow-inline">' + flowControl('candidate','候选') + (oldBase || reference ? flowControl('compare','并排对照') : '') +
       (oldBase?flowControl('difference','局部差异'):'') + '</div>' +
       '<div class="flow-proportion-images"><canvas class="flow-canvas" data-flow-original tabindex="0" aria-label="候选复测关键点"></canvas>' +
       '<img data-flow-compare src="' + esc(oldBase || reference || node.dataUrl) + '" alt="' + (oldBase?'原底稿':'设计参考') + '" hidden></div>',
-      '<div class="flow-inline">' + flowControl('detect','本机复测（0 次）') +
+      flowGenerationWarning(node) + '<div class="flow-inline">' + flowControl('detect','本机复测（0 次）') +
       '<label>手校关键点 <select data-flow-control="point">' + Object.entries(flowPointLabels).filter(([id]) => id!=='hipLine')
         .map(([id,name]) => '<option value="' + id + '">' + name + '</option>').join('') + '</select></label>' +
       flowControl('clear-point','清除此点') + '</div>' +
-      '<div class="flow-measures" data-flow-measures></div>' +
-      '<label><input type="checkbox" data-flow-control="tail"> 测量双马尾（手标两端）</label>' +
+      '<div class="flow-measures" data-flow-measures role="status">复测中…</div>' +
+      '<label><input type="checkbox" data-flow-control="tail"> 手标双马尾两端（覆盖自动复测）</label>' +
       (checklist.length?'<details open><summary>角色设计清单</summary><div class="flow-checklist"></div></details>':'') +
       '<label>定稿备注<textarea data-flow-control="notes" placeholder="记录未测项、偏差和取舍"></textarea></label>' +
       '<div class="flow-inline">' + flowControl('repaint','局部重绘') + flowControl('local','局部修整') + flowControl('reshape','比例修型') +
       (node.flow.weights && oldBase?flowControl('adopt','局部采纳'):'') + (owner?.flow.accepted && !accepted?flowControl('keep','保留当前底稿'):'') + '</div>',
       flowControl('accept',accepted?'已是当前底稿':'选为底稿') + (accepted?flowControl('final','标为定稿'):'') +
       (owner?.flow.final===node.id?flowControl('download','保存定稿'):''));
-    const grid=await R.imagePixels(node.dataUrl);
-    if (!root.isConnected || lookup(node.id)!==node) return;
+    const sameImage=() => lookup(node.id)===node && G.flowImageRevision(node)===revision;
+    const current=() => active() && sameImage();
+    const [grid,tailGuide]=await Promise.all([R.imagePixels(node.dataUrl),flowReviewTailGuide(upstream,flat,reference)
+      .catch(() => ({reason:'无法读取双马尾分区，请手标两端。'}))]);
+    if (!current()) return;
     const thumb=flowSmallGrid(grid);
+    const foreground=RestyleFlow.reviewForeground(grid);
+    const autoTail=RestyleFlow.reviewTailSpan(grid,foreground,tailGuide.guide);
     const saved=node.flow.review;
     const review=saved?.sourceRevision===revision || (saved?.method==='变形映射' && !saved.sourceRevision) ? structuredClone(saved)
       : {points:{},manual:[],auto:{},checks:{},notes:'',tail:false,sourceRevision:revision};
@@ -1417,32 +1463,53 @@
     const surface=root.querySelector('[data-flow-original]');
     const compare=root.querySelector('[data-flow-compare]');
     const ui=(key) => root.querySelector(flowField(key));
+    const measures=root.querySelector('[data-flow-measures]');
+    const finalize=root.parentElement.querySelector(flowField('final'));
     ui('tail').checked=Boolean(review.tail);
     ui('notes').value=review.notes || '';
     const store=() => {
-      if (lookup(node.id)!==node || G.flowImageRevision(node)!==revision) return;
+      if (!sameImage()) return;
       node.flow.review=structuredClone(review);
       renderGraph(); persist();
     };
-    let view='candidate', difference=null, dragging=false;
+    let view='candidate', difference=null, dragging=false, detecting=true;
+    let footL,footR,autoFoot;
+    const measure=() => {
+      if (!autoFoot || footL!==review.points.footL || footR!==review.points.footR) {
+        ({footL,footR}=review.points);
+        autoFoot=RestyleFlow.reviewFootClearance(grid,foreground,review.points);
+      }
+      const metrics=RestyleWarp.flowMeasure(review.points,{width:grid.width,height:grid.height,tail:review.tail});
+      if (!review.tail && autoTail.span!=null) {
+        Object.assign(metrics,{span:autoTail.span,spanRatio:autoTail.span/grid.width,spanMethod:'颜色阈值'});
+      }
+      if (metrics.clearance==null && autoFoot.clearance!=null) {
+        Object.assign(metrics,{clearance:autoFoot.clearance,clearanceMethod:'前景像素'});
+      }
+      review.metrics=metrics;
+      const details=[
+        metrics.heads==null && '头身缺少可用的头冠、下巴或双脚底点。',
+        metrics.legRatio==null && '腿长缺少可用的颈根、双髋或双脚底点。',
+        metrics.span==null && '双马尾：'+(review.tail?'请手标两侧马尾外缘。':tailGuide.reason || autoTail.reason),
+        metrics.clearance==null && '脚底留白：'+autoFoot.reason,
+        metrics.clearance===0 && '着色足底贴住画布底边，请检查是否裁切。',
+        metrics.spanMethod==='颜色阈值' && tailGuide.sourceSpan!=null && '源图双马尾跨度 '+(tailGuide.sourceSpan*100).toFixed(1)+'%（同一颜色阈值）',
+      ].filter(Boolean);
+      return [flowMetricText(metrics),...details].join('\n');
+    };
     const draw=() => {
       compare.hidden=view!=='compare';
       flowCanvas(surface,view==='difference' && difference?difference:thumb);
       if (view!=='difference') {
         const context=surface.getContext('2d'), chosen=ui('point').value;
         for (const [key,[x,y]] of Object.entries(review.points)) if (flowPointLabels[key]) {
+          if (detecting && !review.manual.includes(key)) continue;
           context.fillStyle=review.manual.includes(key)?'#f5be79':'#76e9cb';
           context.strokeStyle=key===chosen?'white':'#353443';
           context.beginPath(); context.arc(x*(thumb.width-1),y*(thumb.height-1),4,0,Math.PI*2); context.fill(); context.stroke();
         }
       }
-      review.metrics=RestyleWarp.flowMeasure(review.points,{...grid,tail:review.tail});
-      const prepared=G.flowInputs(state,upstream || {id:''})[0]?.node?.flow.published;
-      const sourceSpan=prepared?.sourceMetrics?.spanRatio;
-      const currentSpan=review.metrics.spanRatio;
-      root.querySelector('[data-flow-measures]').textContent=(review.method==='变形映射'?'变形映射':review.manual.length?'手校':'估测')+
-        ' · ' + flowMetricText(review.metrics) +
-        (sourceSpan!=null && currentSpan!=null?'\n源图标签跨度 '+(sourceSpan*100).toFixed(1)+'% · 复测方法 '+review.metrics.spanMethod:'');
+      measures.textContent=detecting?'复测中…':(review.manual.length?'手校':'复测')+' · '+measure();
     };
     const mark=(point) => {
       const name=ui('point').value;
@@ -1484,20 +1551,30 @@
       review.manual=review.manual.filter((key) => key!==ui('point').value);
       draw(); store();
     });
-    listen(flowField('detect'),'click',async () => {
+    const detect=async () => {
+      detecting=true;
       ui('detect').disabled=true;
+      if (finalize) finalize.disabled=true;
+      draw();
       try {
         const vision=await R.bodyKeypoints(node.dataUrl);
-        if (!root.isConnected || G.flowImageRevision(node)!==revision) return;
+        if (!current()) return;
         const detected=RestyleDetect.detect({width:grid.width,height:grid.height,data:grid.pixels},{vision});
         review.auto=detected.points;
         review.confidence=detected.confidence;
         review.points=RestyleDetect.mergeKeep(review.points,detected,review.manual);
         review.method=review.manual.length?'手校':'估测';
-        draw(); store();
-        show('复测已更新，手校点已保留。');
-      } finally { ui('detect').disabled=false; }
-    });
+        show(vision?'复测已更新，手校点已保留。':'本机关键点服务未返回结果，已尝试像素估测。可手校缺少的点。');
+      } finally {
+        detecting=false;
+        if (current()) {
+          ui('detect').disabled=false;
+          if (finalize) finalize.disabled=false;
+          draw(); store();
+        }
+      }
+    };
+    listen(flowField('detect'),'click',detect);
     const checkContainer=root.querySelector('.flow-checklist');
     if (checkContainer) {
       for (const item of checklist) {
@@ -1518,9 +1595,9 @@
     });
     listen(flowField('final'),'click',async () => {
       const outstanding=checklist.filter((item) => review.checks[item]!=='通过');
-      const accepted=await askConfirm('标为定稿',flowMetricText(review.metrics) +
+      const accepted=await askConfirm('标为定稿',measure() +
         (outstanding.length?'。待核对：'+outstanding.join('、'):'') + (review.notes?'。取舍：'+review.notes:''),'标为定稿','check');
-      if (!accepted || lookup(node.id)!==node) return;
+      if (!accepted || !sameImage()) return;
       store(); step(() => G.flowPick(state,node,'final')); focusFlowCandidate(node);
       return openFlowResult(node);
     });
@@ -1541,8 +1618,8 @@
       focusFlowCandidate(reshape);
       return openFlowProportions(reshape);
     });
-    draw();
     ready();
+    detect().catch((error) => { if (current()) show(error.message); });
   }
 
   async function openFlowAdopt(node) {

@@ -4270,6 +4270,9 @@
       if (job.output?.background==='transparent' && (transparency==='native' || transparency==='matte')) {
         image.transparency = transparency;
       }
+      if (response.headers.get('X-Canvas-Generation-Warning')==='flat-reference-too-similar') {
+        image.generationWarning='flat-reference-too-similar';
+      }
       return image;
     }
 

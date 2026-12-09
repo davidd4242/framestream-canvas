@@ -947,6 +947,7 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 .flow-card-image { display:block; height:128px; width:100%; object-fit:contain; border-radius:8px; }
 .flow-card-status,.flow-nav { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .flow-card-status { font-size:12px; color:var(--muted); }
+.flow-generation-warning { margin:0; padding:7px 9px; border:1px solid #986b3d; border-radius:6px; background:#3d2d22; color:#ffdb9e; font-size:12px; line-height:1.5; }
 .flow-nav { padding:8px; }
 .flow-slots { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
 .flow-slots span { display:grid; place-items:center; text-align:center; padding:8px 4px; border:1px dashed #686774; border-radius:8px; font-size:11px; }

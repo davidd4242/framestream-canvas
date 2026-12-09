@@ -639,18 +639,22 @@ COLOR_KEY_OPTIONS = (
 )
 
 
-def reference_color_pixels(ffmpeg, source, image_format):
-    side = COLOR_SAMPLE_SIDE
+def generation_color_sample(ffmpeg, source, image_format, side, scaler):
     command = generation_image_input(ffmpeg, source, image_format)
     process = converter_process(
         [*command, "-xerror", "-map", "0:v:0", "-frames:v", "1", "-vf",
-         f"format=rgba,scale={side}:{side}:flags=neighbor",
+         f"format=rgba,scale={side}:{side}:flags={scaler}",
          "-pix_fmt", "rgba", "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo", "pipe:1"],
         10, source.parent, capture=True,
     )
     if process.returncode or len(process.stdout) != side * side * 4:
         return []
-    pixels = list(zip(*[iter(process.stdout)] * 4))
+    return list(zip(*[iter(process.stdout)] * 4))
+
+
+def reference_color_pixels(ffmpeg, source, image_format):
+    side = COLOR_SAMPLE_SIDE
+    pixels = generation_color_sample(ffmpeg, source, image_format, side, "neighbor")
     # Prefer sufficiently opaque pixels. A low-opacity subject can still supply a palette.
     opacity = 128 if any(alpha >= 128 for _, _, _, alpha in pixels) else 32
     visible = {index: pixel[:3] for index, pixel in enumerate(pixels) if pixel[3] >= opacity}
@@ -682,6 +686,35 @@ def reference_color_pixels(ffmpeg, source, image_format):
                 pending.append(neighbor)
     foreground = [pixel for index, pixel in visible.items() if index not in background_pixels]
     return foreground if len(foreground) >= len(visible) * 0.025 else list(visible.values())
+
+
+def resembles_flat_reference(reference, target, content_type):
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return False
+    try:
+        flat = generation_color_sample(ffmpeg, reference, reference.suffix[1:], 128, "area")
+        result = generation_color_sample(ffmpeg, target, content_type.removeprefix("image/"), 128, "area")
+    except (MediaError, OSError):
+        return False
+    if not flat or not result:
+        return False
+
+    def on_white(pixel):
+        alpha = pixel[3]
+        return tuple(255 - ((255 - channel) * alpha + 127) // 255 for channel in pixel[:3])
+
+    foreground = close = total_difference = 0
+    for first, second in zip(flat, result):
+        first, second = on_white(first), on_white(second)
+        if min(*first, *second) >= 240:
+            continue
+        distance = max(abs(value - other) for value, other in zip(first, second))
+        foreground += 1
+        close += distance <= 18
+        total_difference += distance
+    # Common white padding must not inflate similarity between different drawings.
+    return foreground >= 32 and close >= foreground * .92 and total_difference <= foreground * 11
 
 
 def color_distance(first, second):
@@ -847,7 +880,7 @@ def apply_reference_colors(processing, prompt, references, reference_paths, tran
     return PalettePrompt(prompt, safe_palette_key(prompt, foreground)) if foreground else prompt
 
 
-def generation_input(data, directory):
+def generation_input(data, directory, *, restyle=False):
     if not isinstance(data, dict):
         raise MediaError(400, "请从画布提交有效的生图任务。")
     prompt = data.get("prompt")
@@ -884,6 +917,18 @@ def generation_input(data, directory):
         raise MediaError(400, "参考图数据无效，请检查图片连线。")
     if len(references) > GENERATION_REFERENCE_LIMIT:
         raise MediaError(413, "一次最多可连接 16 张参考图。")
+    if restyle:
+        roles = [reference.get("role") if isinstance(reference, dict) else None for reference in references]
+        if roles not in (["构图参考", "画风参考"], ["构图参考", "画风参考", "画风参考"]):
+            raise MediaError(400, "画风迁移需要依次提供平涂设计图、主风格图和可选的脸部裁片。")
+        redraw = (
+            f"全新绘制一张 {width}×{height} 的白底全身动漫立绘。第一张平涂图只规定角色设计、服装、轮廓、"
+            "比例、构图和留白。按第二张主风格图的笔触完成线条、五官、材质与有层次的光影，"
+            "将平涂色块画成有体积的精细成图。保留角色自身的造型与配色。禁止原样输出或仅调色平涂参考。"
+        )
+        if len(roles) == 3:
+            redraw += "第三张裁片仅提供脸部画法。"
+        prompt = redraw + "\n\n" + prompt
     reference_paths = []
     reference_lines = []
     remaining = GENERATION_TOTAL_REFERENCE_BYTES
@@ -1189,9 +1234,9 @@ def transparent_background_prompt(prompt):
     )
 
 
-def generate_raster(directory, prompt, width, height, references, output_format, background):
+def generate_raster(directory, prompt, width, height, references, output_format, background, *, restyle=False):
     if background != "transparent":
-        source = request_model_image(directory, prompt, width, height, references, background)
+        source = request_model_image(directory, prompt, width, height, references, None if restyle else background)
         target, kind = format_generated_image(source, width, height, output_format, background)
         return target, kind, None
 
@@ -4874,7 +4919,13 @@ class Preview(BaseHTTPRequestHandler):
                     except (ValueError, RecursionError):
                         raise MediaError(400, "请从画布提交有效的生图任务。") from None
                     source.unlink()
-                    prompt, width, height, references, output_format, background = generation_input(data, directory)
+                    output = data.get("output") if isinstance(data, dict) else None
+                    # The canvas includes flowChecklist even when no design checklist was entered.
+                    restyle = (isinstance(output, dict) and isinstance(data.get("flowChecklist"), str)
+                               and output.get("format") != "svg" and output.get("background") != "transparent")
+                    prompt, width, height, references, output_format, background = generation_input(
+                        data, directory, restyle=restyle,
+                    )
                     processing = data.get("processing", {})
                     if output_format != "svg" and (
                         not isinstance(processing, dict) or type(processing.get("denoise", False)) is not bool
@@ -4891,10 +4942,15 @@ class Preview(BaseHTTPRequestHandler):
                     else:
                         target, content_type, transparency = generate_raster(
                             directory, prompt, width, height, references, output_format, background,
+                            restyle=restyle,
                         )
                         if processing.get("denoise", False):
                             target = denoise_generated_image(target, width, height, content_type)
-                    self.send_media_file(target, content_type, transparency)
+                    if restyle and resembles_flat_reference(Path(references[0]), target, content_type):
+                        self.send_media_file(target, content_type, transparency,
+                                             extra_headers={"X-Canvas-Generation-Warning": "flat-reference-too-similar"})
+                    else:
+                        self.send_media_file(target, content_type, transparency)
             finally:
                 GENERATION_SLOT.release()
         except MediaError as error:
