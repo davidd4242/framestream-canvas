@@ -2570,3 +2570,32 @@ test('W4 三档截图自查（VISION_SHOTS=1）', { skip: skip || (process.env.V
   }
   await cdp.viewport(1440, 900);
 });
+
+test('Agent panel: connecting a recognition to a generator goes through its text output (reused), other bad wires explain why', { skip, timeout: 40_000 }, async () => {
+  await boardWithVision('agent-bridge');
+  await runVision('甲结尾标记');
+  if (!(await cdp.eval(visible('#agent-panel')))) await cdp.eval("document.querySelector('[data-action=\"agent-toggle\"]').click()");
+  await cdp.until(visible('#agent-panel'), 'agent panel');
+  mock.agentActions = (body) => {
+    const vision = body.canvas.nodes.find((node) => node.type === 'vision');
+    const gen = body.canvas.nodes.find((node) => node.type === 'generate');
+    const ref = body.canvas.nodes.find((node) => node.type === 'reference');
+    return [
+      { type: 'connect', sourceId: vision.id, targetId: gen.id, role: null },
+      { type: 'connect', sourceId: vision.id, targetId: gen.id, role: null },
+      { type: 'connect', sourceId: gen.id, targetId: ref.id, role: null },
+    ];
+  };
+  const replies = await cdp.eval("document.querySelectorAll('#agent-panel .msg.bot:not(.pending)').length");
+  await cdp.eval("(() => { const field = document.getElementById('agent-input'); field.value = '把识别结果接到生图'; document.getElementById('agent-send').click(); })()");
+  await cdp.until(`document.querySelectorAll('#agent-panel .msg.bot:not(.pending)').length > ${replies}`, 'reply');
+  await sleep(150);
+  const texts = await cdp.eval("[...document.querySelectorAll('.node.text')].length");
+  assert.equal(texts, 1, 'one text output, reused by the second connect');
+  const states = await cdp.eval("[...[...document.querySelectorAll('#agent-panel .msg.bot')].at(-1).querySelectorAll('.agent-action')].map((card) => card.textContent)");
+  assert.equal(states.filter((text) => /失败/.test(text)).length, 1, 'only the generate → reference wire fails');
+  assert.match(states.at(-1), /不能连到.*：/, 'the failure says why');
+  if (!(await cdp.eval("document.querySelector('.node.vision [data-action=\"vision-output\"]')?.textContent.includes('定位')"))) assert.fail('the recognition now has its text output');
+  mock.agentActions = null;
+  assert.deepEqual(cdp.errors, []);
+});

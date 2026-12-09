@@ -7171,8 +7171,16 @@
       }
       case 'connect': {
         const source = need(action.sourceId), target = need(action.targetId);
-        if (!G.canConnect(state,source.id,target.id)) throw new Error('「' + source.name + '」不能连到「' + target.name + '」');
-        G.connect(state,source.id,target.id,action.role || undefined);
+        // 图像识别不能直接连生图：和手动操作一样，先「输出为文本节点」（已有就复用），再由文本连过去。
+        if (source.type==='vision' && !G.canConnect(state,source.id,target.id)) {
+          const text = G.ensureVisionText(state,source.id);
+          if (text.id!==target.id && G.canConnect(state,text.id,target.id)) {
+            G.connect(state,text.id,target.id);
+            return target;
+          }
+        }
+        try { G.connect(state,source.id,target.id,action.role || undefined); }
+        catch (error) { throw new Error('「' + source.name + '」不能连到「' + target.name + '」：' + error.message); }
         return target;
       }
       case 'disconnect': {
