@@ -6984,12 +6984,13 @@
       return;
     }
     const term = text.slice(start+1).trim().toLowerCase();
+    // 画布上有选中（含多选）时只列选中的节点；什么都没选时才列整张画布。
     const context = agentContextNodes();
-    const ordered = [...context,...state.nodes.filter((node) => !context.includes(node))];
-    const possible = ordered.filter((node) => node.name.toLowerCase().includes(term)).slice(0,12);
+    const pool = context.length ? context : state.nodes;
+    const possible = pool.filter((node) => node.name.toLowerCase().includes(term)).slice(0,12);
     if (!possible.length) { if (currentMenu?.kind==='chat-mention') closePopover(); return; }
-    placeMenu(field,'<div class="menu-title">提及画布节点</div>' +
-      possible.map((node) => '<button type="button" role="menuitem" class="menu-item mention-item' + (context.includes(node) ? ' is-context' : '') + '" data-action="choose-chat-mention" data-id="' + esc(node.id) +
+    placeMenu(field,'<div class="menu-title">' + (context.length ? '提及选中的节点（' + context.length + '）' : '提及画布节点') + '</div>' +
+      possible.map((node) => '<button type="button" role="menuitem" class="menu-item mention-item" data-action="choose-chat-mention" data-id="' + esc(node.id) +
         '" data-value="" aria-current="false">' + nodeMark(node,'mention-thumb') + '<span class="mention-name">@' + esc(node.name) + '</span>' +
         '<small class="menu-hint">' + esc(typeInfo[node.type]?.[0] || '') + '</small></button>').join(''),
       {kind:'chat-mention',field,start,end,up:true});
