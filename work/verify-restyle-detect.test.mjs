@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const D = new Function(readFileSync(new URL('./restyle-detect.js', import.meta.url), 'utf8') + '\nreturn RestyleDetect;')();
+const W = new Function(readFileSync(new URL('./restyle-warp.js', import.meta.url), 'utf8') + '\nreturn RestyleWarp;')();
+const phase2 = JSON.parse(readFileSync(new URL('./fixtures/restyle-keypoints-phase2.json', import.meta.url), 'utf8'));
 
 // 合成一张简化的动漫立绘：白底、肤色脸、两只深色眼睛、嘴、身体与两只脚。
 function figure({ eyeY = 175, w = 400, h = 900, pinkLegs = false } = {}) {
@@ -78,6 +80,53 @@ test('粉色腿部不会被当成脸；空白图返回未找到', () => {
 test('重新识别保留手动点', () => {
   const merged = D.mergeKeep({ chin: [0.1, 0.2], mouth: [0.3, 0.3] }, { points: { chin: [0.5, 0.5], mouth: [0.6, 0.6] } }, ['chin']);
   assert.deepEqual(merged, { chin: [0.1, 0.2], mouth: [0.6, 0.6] });
+});
+
+test('七张立绘的实测响应提供完整的规范点，并达到头身比误差门槛', () => {
+  const image = figure();
+  for (const sample of phase2) {
+    const { enhanced, name, truthHeads } = sample;
+    const result = D.detect(image, { vision: enhanced });
+    assert.deepEqual(Object.keys(result.points).sort(), [...W.pointNames].sort(), name);
+    for (const key of ['headTop', 'chin', 'footL', 'footR']) {
+      assert.equal(result.source[key], 'keypoints', name + ' ' + key);
+      assert.equal(result.confidence[key], enhanced.bodies[0].points[key][2], name + ' ' + key);
+    }
+    assert.equal(result.pose, 'standing', name);
+    const heads = W.measure(result.points, enhanced.width / enhanced.height).heads;
+    assert.ok(heads !== null && Math.abs(heads - truthHeads) <= 0.15, `${name}: ${heads} vs ${truthHeads}`);
+  }
+});
+
+test('按置信度合并规范点，保留 Vision、原图和显式 AI 的较可靠结果', () => {
+  const image = figure();
+  const native = { bodies: [{ points: {
+    left_shoulder_1_joint: [0.65, 0.3, 0.8], right_shoulder_1_joint: [0.35, 0.3, 0.8],
+  } }] };
+  const base = D.detect(image, { vision: native });
+  const invalid = { headTop: [0.48, 0.1, NaN], chin: [0.5, 0.27], footL: [0.2, 1.2, 0.99], footR: [0.8, 0.92, 0.2] };
+  const vision = (points) => ({ bodies: [{ points: { ...native.bodies[0].points, ...points } }] });
+  assert.deepEqual(D.detect(image, { vision: vision(invalid) }), base);
+  const corrected = vision({ chin: [0.5, 0.27, 0.7], shoulderL: [0.31, 0.30, 0.51], eyeLOut: [0.46, 0.2, 0.3] });
+  const updated = D.detect(image, { vision: corrected });
+  assert.deepEqual(updated.points.chin, [0.5, 0.27]);
+  assert.equal(updated.source.chin, 'keypoints');
+  assert.deepEqual(updated.points.shoulderL, base.points.shoulderL);
+  assert.deepEqual(updated.points.eyeLOut, base.points.eyeLOut);
+  const ai = { points: { ...base.points, chin: [0.5, 0.29] }, pose: 'standing' };
+  assert.equal(D.detect(image, { vision: corrected, ai }).source.chin, 'ai');
+});
+
+test('只有单侧脚底的增强响应不会触发双腿测量', () => {
+  const image = { width: 10, height: 20, data: new Uint8ClampedArray(800).fill(255) };
+  const vision = { bodies: [{ points: {
+    headTop: [0.50, 0.10, 0.8], chin: [0.50, 0.25, 0.8],
+    hipL: [0.40, 0.50, 0.8], hipR: [0.60, 0.50, 0.8], footL: [0.40, 0.90, 0.8],
+  } }] };
+  const result = D.detect(image, { vision });
+  assert.deepEqual(result.points.footL, [0.40, 0.90]);
+  assert.equal(result.points.footR, undefined);
+  assert.equal(result.pose, 'other');
 });
 
 test('2000 像素高的图识别在 300ms 内', () => {

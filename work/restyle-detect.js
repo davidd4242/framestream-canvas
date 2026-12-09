@@ -1,4 +1,4 @@
-// 画风迁移关键点识别：本地图像分析（肤色、眼睛色块、轮廓）+ 本机 Vision 关节 + 可选 AI 关键点，融合成带置信度的初始点。
+// 画风迁移关键点识别：本地图像分析、/keypoints 的 Vision 与规范点、可选 AI 关键点。
 // 坐标一律为 [0,1] 归一化、原点左上角，左右按画面左右。纯函数，可在 node 测试。
 const RestyleDetect = (() => {
   const LIMIT = 640;
@@ -379,6 +379,7 @@ const RestyleDetect = (() => {
     const { w, h } = cls;
     const toPx = (p) => [p[0] * w, p[1] * h];
     const joints = visionJoints(vision);
+    const canonical = vision?.bodies?.[0]?.points;
     const aiPoints = ai?.points || {};
     const aiEye = isPoint(aiPoints.eyeLOut) && isPoint(aiPoints.eyeROut) ? mid(aiPoints.eyeLOut, aiPoints.eyeROut)
       : isPoint(aiPoints.eyeLIn) && isPoint(aiPoints.eyeRIn) ? mid(aiPoints.eyeLIn, aiPoints.eyeRIn) : null;
@@ -390,6 +391,14 @@ const RestyleDetect = (() => {
       out[name] = [clamp(px[0] / w, 0, 1), clamp(px[1] / h, 0, 1)];
       confidence[name] = Math.round(conf * 100) / 100;
       source[name] = src;
+    };
+    const useCanonical = (name) => {
+      const p = canonical?.[name];
+      if (!isPoint(p) || p.length !== 3 || !Number.isFinite(p[2]) ||
+          p[0] < 0 || p[0] > 1 || p[1] < 0 || p[1] > 1 || p[2] < 0.3 || p[2] > 1 ||
+          source[name] === 'ai' || p[2] < (confidence[name] ?? 0)) return;
+      // 同置信度优先取按规范定义定位的点，例如下巴轮廓和脚底。
+      put(name, toPx(p), p[2], 'keypoints');
     };
     const useAI = (name, floor = 0.55) => {
       if (!isPoint(aiPoints[name])) return false;
@@ -441,17 +450,20 @@ const RestyleDetect = (() => {
     } else {
       for (const name of faceNames) useAI(name, 0.99);
     }
+    for (const name of faceNames) useCanonical(name);
+    const canonicalFace = source.headTop === 'keypoints' && source.chin === 'keypoints' &&
+      out.chin[1] > out.headTop[1] + 0.005;
     if (!out.chin || !out.headTop) {
       return { points: out, confidence, source, pose: ai?.pose || 'unknown', turned: Boolean(ai?.turned), found: false, sure: false };
     }
 
     const top = toPx(out.headTop), chin = toPx(out.chin);
     const headH = len(sub(chin, top));
-    const down = face ? face.down : [0, 1];
     // 颈：Vision 优先，其次 AI，否则下巴下方 0.35 个头高。
     if (joints.neck) put('neck', toPx(joints.neck), joints.neck[2], 'vision');
     else if (isPoint(aiPoints.neck)) put('neck', toPx(aiPoints.neck), 0.55, 'ai');
     else put('neck', add(chin, mul([0, 1], headH * 0.35)), 0.3, 'estimate');
+    useCanonical('neck');
     const neck = toPx(out.neck);
 
     const feet = findFeet(cls, neck[0], headH);
@@ -467,10 +479,19 @@ const RestyleDetect = (() => {
       if (isPoint(aiPoints[l]) && isPoint(aiPoints[r])) { put(l, toPx(aiPoints[l]), 0.55, 'ai'); put(r, toPx(aiPoints[r]), 0.55, 'ai'); have[key] = 'ai'; }
     }
     if (!have.foot && feet) { put('footL', feet[0], 0.5, 'edge'); put('footR', feet[1], 0.5, 'edge'); have.foot = 'edge'; }
+    const canonicalPair = (l, r) => {
+      useCanonical(l);
+      useCanonical(r);
+      return source[l] === 'keypoints' && source[r] === 'keypoints';
+    };
+    if (canonicalPair('footL', 'footR')) have.foot = 'keypoints';
+    if (canonicalPair('shoulderL', 'shoulderR')) have.shoulder = 'keypoints';
+    if (canonicalPair('hipL', 'hipR')) have.hip = 'keypoints';
+    if (canonicalPair('kneeL', 'kneeR')) have.knee = 'keypoints';
     if (!have.shoulder) {
       const y = chin[1] + headH * 0.5;
-      put('shoulderL', [neck[0] - headH * 0.65, y], 0.25, 'estimate');
-      put('shoulderR', [neck[0] + headH * 0.65, y], 0.25, 'estimate');
+      if (!out.shoulderL) put('shoulderL', [neck[0] - headH * 0.65, y], 0.25, 'estimate');
+      if (!out.shoulderR) put('shoulderR', [neck[0] + headH * 0.65, y], 0.25, 'estimate');
     }
     if (have.foot) {
       const fL = toPx(out.footL), fR = toPx(out.footR);
@@ -478,32 +499,32 @@ const RestyleDetect = (() => {
       if (!have.hip) {
         const y = top[1] + (feetY - top[1]) * 0.49;
         const cx = (neck[0] + (fL[0] + fR[0]) / 2) / 2;
-        put('hipL', [cx - headH * 0.5, y], 0.3, 'estimate');
-        put('hipR', [cx + headH * 0.5, y], 0.3, 'estimate');
+        if (!out.hipL) put('hipL', [cx - headH * 0.5, y], 0.3, 'estimate');
+        if (!out.hipR) put('hipR', [cx + headH * 0.5, y], 0.3, 'estimate');
       }
       if (!have.knee) {
         const hL = toPx(out.hipL), hR = toPx(out.hipR);
-        put('kneeL', mid(hL, fL), 0.3, 'estimate');
-        put('kneeR', mid(hR, fR), 0.3, 'estimate');
+        if (!out.kneeL) put('kneeL', mid(hL, fL), 0.3, 'estimate');
+        if (!out.kneeR) put('kneeR', mid(hR, fR), 0.3, 'estimate');
       }
     }
 
     // 姿势：AI 判断优先；否则只在证据充分时下结论。
     let pose = ai?.pose === 'standing' || ai?.pose === 'other' ? ai.pose : 'unknown';
     if (pose === 'unknown' && joints.crossed) pose = 'other';
-    if (pose === 'unknown' && face?.sure) {
-      if (out.footL && out.hipL) {
+    if (pose === 'unknown' && (face?.sure || canonicalFace)) {
+      if (out.footL && out.footR && out.hipL && out.hipR) {
         const fL = toPx(out.footL), fR = toPx(out.footR), hL = toPx(out.hipL), hR = toPx(out.hipR);
         const feetMid = mid(fL, fR), hipMid = mid(hL, hR);
         const tall = (feetMid[1] - top[1]) / headH;
         const lean = Math.abs(Math.atan2(hipMid[0] - neck[0], hipMid[1] - neck[1])) * 180 / Math.PI;
         if (tall < 2.2 || tall > 10 || lean > 25 || feetMid[1] < hipMid[1]) pose = 'other';
-        else if ((have.foot === true || have.foot === 'ai') && (have.hip === true || have.hip === 'ai')) pose = 'standing';
+        else if (have.foot && have.foot !== 'edge' && have.hip) pose = 'standing';
         else if (have.foot === 'edge' && Math.abs(feetMid[0] - top[0]) < headH * 0.8) pose = 'standing';
       } else pose = 'other';
     }
     const turned = typeof ai?.turned === 'boolean' ? ai.turned || Boolean(face?.turned) : Boolean(face?.turned);
-    return { points: out, confidence, source, pose, turned, found: Boolean(face), sure: Boolean(face?.sure) || Boolean(aiEye) };
+    return { points: out, confidence, source, pose, turned, found: Boolean(face) || canonicalFace, sure: Boolean(face?.sure || aiEye) || canonicalFace };
   }
 
   // 重新识别时保留用户手动调过的点。

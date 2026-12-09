@@ -3,9 +3,12 @@
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
+from math import dist
+import os
 from pathlib import Path
 import runpy
 import struct
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
@@ -128,6 +131,94 @@ class KeypointsTests(unittest.TestCase):
                 "run_native_reader": Mock(return_value=(0, json.dumps(data).encode())),
             }):
                 self.assertEqual(self.post()[0], 503)
+
+
+    def test_optional_refinement_preserves_protocol_and_exposes_canonical_points(self):
+        native = {"width": 64, "height": 40, "bodies": [{"points": {
+            "nose": [0.5, 0.35, 0.8], "right_foot_joint": [0.4, 0.82, 0.8],
+        }}], "humans": [[0.1, 0.1, 0.8, 0.8]]}
+        verified = {
+            "headTop": [0.5, 0.1, 0.63], "chin": [0.5, 0.2, 0.7],
+            "footL": [0.4, 0.95, 0.79], "eyeLOut": [0.4, 0.15, 0.59], "eyeLIn": [0.48, 0.16, 0.52],
+            "kneeL": [0.42, 0.7, 0.43], "kneeR": [0.6, 0.7, 0.43],
+            "unknown": [0, 1, 0.5], "footR": [0.6, 0.85, float("nan")],
+        }
+        with TemporaryDirectory() as directory:
+            assets = Path(directory)
+            for name in ("reader", "worker", "anime-face-v1.4-n.onnx", "dw-ll_ucoco_384.onnx"):
+                (assets / name).touch()
+            paths = {"KEYPOINTS_PYTHON": assets / "reader", "KEYPOINTS_WORKER": assets / "worker",
+                     "KEYPOINTS_MODELS": assets}
+            worker = Mock(return_value=(0, json.dumps({"width": 64, "height": 40, "points": verified})))
+            reader = Mock(return_value=(0, json.dumps(native)))
+            with patch.dict(CONFIG, paths | {"run_native_reader": reader, "run_text_process": worker}):
+                status, result = self.post()
+                self.assertEqual(status, 200, result)
+                self.assert_pose_result(result, 64, 40)
+                self.assertEqual(result["humans"], native["humans"])
+                points = result["bodies"][0]["points"]
+                self.assertEqual(points["nose"], native["bodies"][0]["points"]["nose"])
+                self.assertEqual(points["headTop"], verified["headTop"])
+                self.assertEqual(points["right_foot_joint"], [0.4, 0.82, 0.8])
+                self.assertEqual(points["footL"], verified["footL"])
+                self.assertEqual(points["right_leg_joint"], verified["kneeL"])
+                self.assertEqual(points["left_leg_joint"], verified["kneeR"])
+                self.assertNotIn("right_eye_joint", points)
+                self.assertNotIn("unknown", points)
+                self.assertNotIn("footR", points)
+                worker.assert_called_once()
+                for bad in (b"invalid", b'{"width":80,"height":40,"points":{}}'):
+                    worker.return_value = (0, bad)
+                    self.assertEqual(self.post(), (200, native))
+                worker.side_effect = CONFIG["MediaError"](504, "超时")
+                self.assertEqual(self.post(), (200, native))
+                many_people = native | {"bodies": native["bodies"] * 2}
+                reader.return_value = (0, json.dumps(many_people))
+                worker.reset_mock()
+                self.assertEqual(self.post(), (200, many_people))
+                worker.assert_not_called()
+
+    @unittest.skipUnless(os.environ.get("FRAMESTREAM_KEYPOINTS_TRUTH"), "requires the Phase 2 ruler set")
+    def test_standing_illustration_ruler_regression(self):
+        annotations = Path(os.environ["FRAMESTREAM_KEYPOINTS_TRUTH"]).resolve()
+        data = json.loads(annotations.read_text(encoding="utf-8"))["images"]
+        limits = {"headTop": .015, "chin": .015, "footL": .015, "footR": .015,
+                  "shoulderL": .03, "shoulderR": .03, "hipL": .03, "hipR": .03,
+                  "kneeL": .03, "kneeR": .03}
+        for name, sample in data.items():
+            with self.subTest(image=name):
+                source = annotations.parent / sample["image"]
+                width, height = sample["size"]
+                # Run real local ONNX inference. Supply its bytes to an HTTP
+                # request via the subprocess seam, so this also works when a
+                # sandboxed test runner cannot start a nested macOS sandbox.
+                raw = subprocess.check_output([
+                    str(CONFIG["KEYPOINTS_PYTHON"]), "-B", str(CONFIG["KEYPOINTS_WORKER"]),
+                    str(source), str(CONFIG["KEYPOINTS_MODELS"]),
+                ], timeout=25)
+                native = {"width": width, "height": height, "bodies": [], "humans": []}
+                with patch.dict(CONFIG, {
+                    "run_native_reader": Mock(return_value=(0, json.dumps(native))),
+                    "run_text_process": Mock(return_value=(0, raw)),
+                }):
+                    status, result = self.post(source.read_bytes())
+                self.assertEqual(status, 200, result)
+                self.assert_pose_result(result, width, height)
+                truth = sample["points"]
+                points = result["bodies"][0]["points"]
+                self.assertTrue(set(truth).issubset(points))
+                pixels = {key: (points[key][0] * width, points[key][1] * height) for key in truth}
+
+                def stature(p):
+                    return (p["footL"][1] + p["footR"][1]) / 2 - p["headTop"][1]
+
+                def heads(p):
+                    return stature(p) / (p["chin"][1] - p["headTop"][1])
+
+                for landmark, limit in limits.items():
+                    self.assertLessEqual(dist(truth[landmark], pixels[landmark]) / stature(truth), limit, landmark)
+                self.assertLessEqual(abs(heads(pixels) - heads(truth)), .15)
+
 
 
 if __name__ == "__main__":

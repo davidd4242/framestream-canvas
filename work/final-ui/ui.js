@@ -7231,6 +7231,16 @@
   // ---- 侧栏 Agent 动作执行器 ----
   const costlyAgentActions = new Set(['delete','run-generate','run-vision','run-agent']);
 
+  // Agent 常把连线用途写成一句说明（如「角色：动作与表情说明」）。参考图连生图只认四种用途（只用于连到生图节点）：
+  // 原样合法就用原样；否则取说明里最先出现的「角色 / 画风 / 构图 / 动作」（或近义词）；都没有就用默认的角色参考。
+  function agentRole(role) {
+    const text = String(role || '').trim();
+    if (!text) return undefined;
+    if (G.roles.includes(text)) return text;
+    const hits = G.roles.map((name) => ({name,at:text.indexOf(name.slice(0,2))})).filter((hit) => hit.at>=0).sort((a,b) => a.at-b.at);
+    return hits[0]?.name ?? (/风格|画师|笔触|上色|光影/.test(text) ? '画风参考' : /姿势|姿态|手势|表情/.test(text) ? '动作参考' : /构图|镜头|景别|布局/.test(text) ? '构图参考' : undefined);
+  }
+
   function agentRefId(message,value) {
     return typeof value==='string' && Object.hasOwn(message.refs || {},value) ? message.refs[value] : value;
   }
@@ -7268,7 +7278,7 @@
             return target;
           }
         }
-        try { G.connect(state,source.id,target.id,action.role || undefined); }
+        try { G.connect(state,source.id,target.id,target.type==='generate' ? agentRole(action.role) : action.role || undefined); }
         catch (error) { throw new Error('「' + source.name + '」不能连到「' + target.name + '」：' + error.message); }
         return target;
       }

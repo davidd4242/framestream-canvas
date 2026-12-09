@@ -18,6 +18,8 @@ const work = fileURLToPath(new URL('.', import.meta.url));
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2IoAAAAASUVORK5CYII=', 'base64');
 const dataUrl = `data:image/png;base64,${png.toString('base64')}`;
 const skip = existsSync(browser) ? false : 'Google Chrome is not installed';
+const restyleFixtures = JSON.parse(readFileSync(new URL('./fixtures/restyle-keypoints-phase2.json', import.meta.url), 'utf8'));
+const restyleImageRoot = process.env.RESTYLE_PHASE2_IMAGES;
 
 // ---- 测试用合成人物图（256×384）：后发 / 身体 / 脸三块纯色，叠放顺序后发 < 身体 < 脸 ----
 const charW = 256, charH = 384;
@@ -232,6 +234,18 @@ before(async () => {
   execFileSync('python3', [resolve(work, 'build.py'), '--ui-dir', resolve(work, 'final-ui'), '--output', output]);
   html = readFileSync(output);
   server = createServer(async (request, response) => {
+    const restyleSample = restyleFixtures.find(({ name }) => request.url === '/restyle-phase2/' + name + '.png');
+    if (request.method === 'GET' && restyleSample) {
+      const bitmap = restyleImageRoot ? readFileSync(resolve(restyleImageRoot, restyleSample.image)) : characterPng();
+      response.writeHead(200, { 'Content-Type': 'image/png' }).end(bitmap);
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/keypoints' && mock.keypoints) {
+      mock.keypointRequests++;
+      for await (const _chunk of request);
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(mock.keypoints));
+      return;
+    }
     if (request.method === 'GET' && request.url === '/demon-girl.png') {
       const file = resolve(work, 'real-split', 'demon-girl.png');
       response.writeHead(200, { 'Content-Type': 'image/png' }).end(readFileSync(file));
@@ -405,6 +419,80 @@ async function selectNode(type) {
   return node;
 }
 const toast = () => cdp.eval("document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent");
+
+test('画风迁移编辑器用七图的实测关键点计算头身比，保留手动点和草稿并兼容旧响应', { skip, timeout: 45_000 }, async () => {
+  await cdp.open(`${origin}/restyle-keypoints/${boardSeed}`);
+  const generations = mock.requests;
+  mock.keypointRequests = 0;
+  const open = (sample, params = 'CanvasGraph.normalizeRestyle({})') => cdp.eval(`(async () => {
+    const name = ${JSON.stringify(sample.name)};
+    const blob = await (await fetch('/restyle-phase2/' + name + '.png')).blob();
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    window.latestRestyle = null;
+    RestyleEditor.open({
+      name, params: ${params}, target: { name, dataUrl }, style: null,
+      onKeypoints: CanvasRuntime.bodyKeypoints,
+      onChange: (draft) => { window.latestRestyle = draft; },
+      onClose: () => {},
+    });
+  })()`);
+  const click = (selector) => cdp.eval(`document.querySelector(${JSON.stringify('.rs-editor ' + selector)}).click()`);
+  const headsText = () => cdp.eval("document.querySelector('.rs-editor [data-metric=heads]').closest('.rs-metric').querySelector('small').textContent.split(' / ')[0]");
+  try {
+    for (const sample of restyleFixtures) {
+      mock.keypoints = sample.enhanced;
+      await open(sample);
+      await cdp.until('window.latestRestyle?.points.target', sample.name + ' merged points');
+      const measured = await cdp.eval(`RestyleWarp.measure(latestRestyle.points.target, ${sample.enhanced.width / sample.enhanced.height},
+        { bodyUnmeasured: latestRestyle.bodyUnmeasured.target }).heads`);
+      assert.ok(measured !== null && Math.abs(measured - sample.truthHeads) <= 0.15, `${sample.name}: ${measured}`);
+      await click('[data-view=warp]');
+      assert.equal(await headsText(), measured.toFixed(1), sample.name);
+      await click('[data-close]');
+    }
+    assert.equal(mock.keypointRequests, restyleFixtures.length);
+
+    const sample = restyleFixtures[0];
+    mock.keypoints = sample.enhanced;
+    await open(sample);
+    await cdp.until('latestRestyle?.points.target', 'detected character');
+    await click('[data-point=chin]');
+    await cdp.eval("document.querySelector('.rs-editor').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', shiftKey: true }))");
+    const manual = await cdp.eval('latestRestyle.points.target.chin');
+    assert.notDeepEqual(manual, sample.enhanced.bodies[0].points.chin.slice(0, 2));
+    await cdp.eval('window.savedRestyle = JSON.parse(JSON.stringify(latestRestyle));');
+    await click('[data-auto]');
+    await cdp.until("!document.querySelector('.rs-editor [data-auto]').disabled", 'redetection completed');
+    assert.deepEqual(await cdp.eval('latestRestyle.points.target.chin'), manual);
+    await click('[data-close]');
+
+    const beforeReopen = mock.keypointRequests;
+    await open(sample, 'CanvasGraph.normalizeRestyle(window.savedRestyle)');
+    await cdp.until("!document.querySelector('.rs-editor [data-output]').disabled", 'draft image loaded');
+    assert.equal(mock.keypointRequests, beforeReopen);
+    await click('[data-view=warp]');
+    const savedHeads = await cdp.eval('RestyleWarp.measure(savedRestyle.points.target, 1).heads');
+    assert.equal(await headsText(), savedHeads.toFixed(1));
+    await click('[data-close]');
+
+    mock.keypoints = sample.native;
+    await open(sample);
+    await cdp.until('latestRestyle?.points.target', 'legacy route response accepted');
+    const legacy = await cdp.eval('latestRestyle.points.target');
+    assert.equal(Object.keys(legacy).length, 22);
+    assert.notDeepEqual(legacy.chin, sample.enhanced.bodies[0].points.chin.slice(0, 2));
+    assert.equal(mock.requests, generations);
+    assert.deepEqual(cdp.errors, []);
+  } finally {
+    await cdp.eval("document.querySelector('.rs-editor [data-close]')?.click()");
+    delete mock.keypoints;
+  }
+});
 
 test('K1/K2 a generated result survives an immediate reload, and plain clicks do not mark the draft dirty', { skip, timeout: 30_000 }, async () => {
   mock.mode = 'ok';
@@ -2645,5 +2733,31 @@ test('image preview: wheel zooms around the pointer, drag pans when zoomed, doub
   assert.equal(await scale(), 1);
   assert.deepEqual(await shift(), [0, 0]);
   await cdp.eval("document.querySelector('[data-action=\"close-dialog\"]').click()");
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('Agent panel: free-text wire roles from the Agent map to a valid reference role when wiring an image into a generator', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/agent-role/${boardSeed}`);
+  if (!(await cdp.eval(visible('#agent-panel')))) await cdp.eval("document.querySelector('[data-action=\"agent-toggle\"]').click()");
+  await cdp.until(visible('#agent-panel'), 'agent panel');
+  mock.agentActions = (body) => {
+    const ref = body.canvas.nodes.find((node) => node.type === 'reference');
+    return [
+      { type: 'create-generate', ref: '$1', name: '新生图', prompt: '测试', ratio: null, resolution: null, referenceIds: null, x: null, y: null },
+      { type: 'connect', sourceId: ref.id, targetId: '$1', role: '角色：画风、光影与比例说明' },
+      { type: 'create-generate', ref: '$2', name: '新生图二', prompt: '测试', ratio: null, resolution: null, referenceIds: null, x: null, y: null },
+      { type: 'connect', sourceId: ref.id, targetId: '$2', role: '这张图的笔触和上色' },
+      { type: 'create-generate', ref: '$3', name: '新生图三', prompt: '测试', ratio: null, resolution: null, referenceIds: null, x: null, y: null },
+      { type: 'connect', sourceId: ref.id, targetId: '$3', role: '随便看看' },
+    ];
+  };
+  const replies = await cdp.eval("document.querySelectorAll('#agent-panel .msg.bot:not(.pending)').length");
+  await cdp.eval("(() => { document.getElementById('agent-input').value = '连一下'; document.getElementById('agent-send').click(); })()");
+  await cdp.until(`document.querySelectorAll('#agent-panel .msg.bot:not(.pending)').length > ${replies}`, 'reply');
+  await sleep(150);
+  const states = await cdp.eval("[...[...document.querySelectorAll('#agent-panel .msg.bot')].at(-1).querySelectorAll('.agent-action')].map((card) => card.textContent)");
+  assert.equal(states.filter((text) => /失败/.test(text)).length, 0, states.join(' | '));
+  mock.agentActions = null;
   assert.deepEqual(cdp.errors, []);
 });

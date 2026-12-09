@@ -3886,6 +3886,59 @@ def parse_described_points(text):
     }
 
 
+ANIME_KEYPOINT_NAMES = {
+    "shoulderL": "right_shoulder_1_joint", "shoulderR": "left_shoulder_1_joint",
+    "hipL": "right_upLeg_joint", "hipR": "left_upLeg_joint",
+    "kneeL": "right_leg_joint", "kneeR": "left_leg_joint",
+}
+KEYPOINTS_WORKER = HERE / "anime-keypoints.py"
+KEYPOINTS_MODELS = HERE / "models"
+KEYPOINTS_PYTHON = CACHE / "keypoints-venv" / "bin" / "python"
+
+
+def refine_anime_keypoints(source, result):
+    if len(result["bodies"]) > 1 or not all(path.is_file() for path in (
+        KEYPOINTS_WORKER, KEYPOINTS_PYTHON, KEYPOINTS_MODELS / "anime-face-v1.4-n.onnx",
+        KEYPOINTS_MODELS / "dw-ll_ucoco_384.onnx",
+    )):
+        return result
+    command = [str(KEYPOINTS_PYTHON), "-B", str(KEYPOINTS_WORKER), str(source), str(KEYPOINTS_MODELS)]
+    sandbox = Path("/usr/bin/sandbox-exec")
+    if sandbox.is_file():
+        command = [str(sandbox), "-p", "(version 1) (allow default) (deny network*)", *command]
+    try:
+        status, output = run_text_process(
+            command, source.parent, 10, "本机动漫关键点识别超时。", capture=True,
+        )
+        if status:
+            return result
+        refined = json.loads(output)
+        if (refined["width"], refined["height"]) != (result["width"], result["height"]):
+            return result
+        points = {
+            name: point for name in DESCRIBE_POINT_NAMES
+            if (point := normalized_coordinates(refined["points"].get(name), 3)) is not None
+        }
+    except (MediaError, AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return result
+    if not points:
+        return result
+
+    # Give existing callers a complete shoulder/hip/knee pair if Vision
+    # supplied no usable pair. The editor still uses its original eye seeds
+    # and ankles. Canonical footL/footR mark the actual sole.
+    bodies = result["bodies"]
+    first = dict(bodies[0]["points"]) if bodies else {}
+    for joint in ("shoulder", "hip", "knee"):
+        left, right = joint + "L", joint + "R"
+        native_l, native_r = ANIME_KEYPOINT_NAMES[left], ANIME_KEYPOINT_NAMES[right]
+        if (left in points and right in points and
+                min(first.get(native_l, [0, 0, 0])[2], first.get(native_r, [0, 0, 0])[2]) < .3):
+            first[native_l], first[native_r] = points[left], points[right]
+    first.update(points)
+    return {**result, "bodies": [{"points": first}, *bodies[1:]]}
+
+
 def read_native_keypoints(source):
     status, output = run_native_reader(source, "pose", OCR_TIMEOUT, "本机姿态识别超时，请尝试较小的图片。")
     if status == 4:
@@ -3914,7 +3967,8 @@ def read_native_keypoints(source):
             raise ValueError
     except (KeyError, TypeError, ValueError, RecursionError):
         raise MediaError(503, "本机姿态识别返回了无效结果，请重试。") from None
-    return {"width": width, "height": height, "bodies": bodies, "humans": humans}
+    result = {"width": width, "height": height, "bodies": bodies, "humans": humans}
+    return refine_anime_keypoints(source, result)
 
 
 def can_read_docx_directory(source):
