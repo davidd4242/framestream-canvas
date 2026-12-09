@@ -2511,6 +2511,15 @@ REPAINT_SOURCE_PIXELS = 40_000_000
 REPAINT_MASK_SIDE = 2048
 REPAINT_REFERENCE_SIDE = 1280
 REPAINT_MASK_RUNS = re.compile(rb"\xff+|[\x01-\xfe]+")
+REPAINT_REMOVAL = re.compile(
+    r"移除|去掉|去除|除去|删掉|删除|拿掉|去下|脱掉|不要|取消|抹掉|擦掉"
+    r"|(?a:\b(?:remove|delete|erase|without|get\s+rid\s+of)\b)",
+    re.IGNORECASE,
+)
+
+
+def repaint_is_removal(prompt):
+    return REPAINT_REMOVAL.search(prompt) is not None
 
 
 def repaint_upload(item, directory, kind, *, full_size_mask=False):
@@ -2650,8 +2659,84 @@ def repaint_crop(bounds, width, height):
     return x, y, crop_width, crop_height
 
 
+def repaint_feather_radius(crop):
+    return max(3, min(24, round(0.015 * min(crop[2:]))))
+
+
+def repaint_feather_mask(ffmpeg, directory, mask, mask_width, size, columns, rows, bounds, radius):
+    width, height = size
+    left, top, right, bottom = bounds
+    # The disk and each feather pass have finite support. Work only within their reach.
+    margin = 2 * radius
+    left, top = max(0, left - margin), max(0, top - margin)
+    right, bottom = min(width, right + margin), min(height, bottom + margin)
+    region_width, region_height = right - left, bottom - top
+    mask_columns = columns[left:right]
+    incoming = directory / "mask-source-scale.raw"
+    previous_row = None
+    with incoming.open("wb") as output:
+        for row in rows[top:bottom]:
+            if row != previous_row:
+                row_start = row * mask_width
+                selected = mask[row_start:row_start + mask_width]
+                scaled_row = (
+                    selected[left:right] if mask_width == width
+                    else bytes(selected[column] for column in mask_columns)
+                )
+                previous_row = row
+            output.write(scaled_row)
+
+    disk = directory / "mask-disk.raw"
+    side = 2 * radius + 1
+    disk.write_bytes(bytes(
+        255 if x * x + y * y <= radius * radius else 0
+        for y in range(-radius, radius + 1) for x in range(-radius, radius + 1)
+    ))
+    # Each five-tap pass extends the fade by at most one pixel. Keep original solid pixels solid.
+    blur = "convolution=0m=0 1 0 1 4 1 0 1 0"
+    filters = (
+        "[0:v]split[original][input];[input][1:v]morpho=mode=dilate:planes=1,"
+        + ",".join([blur] * radius) + "[soft];[original][soft]blend=all_mode=lighten"
+    )
+    target = directory / "mask-feathered.raw"
+    command = repaint_raw_input(ffmpeg, incoming, region_width, region_height, "gray")
+    repaint_ffmpeg(
+        [*command, "-f", "rawvideo", "-pixel_format", "gray", "-video_size", f"{side}x{side}", "-i", str(disk),
+         "-filter_complex_threads", "2", "-filter_complex", filters, "-frames:v", "1",
+         "-pix_fmt", "gray", "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo", str(target)],
+        directory, target, (422, "无法扩张和羽化重绘蒙版。"), region_width * region_height,
+    )
+    if (region_width, region_height) == size:
+        return target.read_bytes()
+    expanded = bytearray(width * height)
+    with target.open("rb") as feathered:
+        for y in range(top, bottom):
+            offset = y * width
+            expanded[offset + left:offset + right] = feathered.read(region_width)
+    return expanded
+
+
+def repaint_context_is_opaque(source, width, channels, crop, mask):
+    # The feathered mask and the raw source share the original pixel grid.
+    x, y, crop_width, crop_height = crop
+    opaque = b"\xff" * crop_width
+    with source.open("rb") as original:
+        for row_y in range(y, y + crop_height):
+            start = row_y * width + x
+            weights = mask[start:start + crop_width]
+            if 0 not in weights:
+                continue
+            original.seek(start * channels)
+            pixels = original.read(crop_width * channels)
+            for channel in range(3 * channels // 4, channels):
+                alpha = pixels[channel::channels]
+                if alpha != opaque and any(value != 255 and not weight for value, weight in zip(alpha, weights)):
+                    return False
+    return True
+
+
 def repaint_references(ffmpeg, directory, source, size, pixel_format, crop, mask, mask_width, columns, rows,
-                       *, key_color=None):
+                       *, key_color=None, removal=False, opaque_context=False):
     width, height = size
     x, y, crop_width, crop_height = crop
     scale = min(1, REPAINT_REFERENCE_SIDE / max(crop_width, crop_height))
@@ -2670,7 +2755,10 @@ def repaint_references(ffmpeg, directory, source, size, pixel_format, crop, mask
     command = repaint_raw_input(ffmpeg, source, width, height, pixel_format)
     repaint_raw_output(command, context, "rgba", ref_width, ref_height, 4, error, filters)
     context_png, cutout_png, mask_png = (directory / f"{name}.png" for name in ("context", "cutout", "selection"))
-    repaint_png(ffmpeg, context, context_png, ref_width, ref_height, "rgba", error)
+    references = []
+    if not removal:
+        repaint_png(ffmpeg, context, context_png, ref_width, ref_height, "rgba", error)
+        references.append(str(context_png))
 
     # For the model mask, max-pool selection coverage when downsampling so thin marks survive.
     selected_columns = [columns[x + index * crop_width // scaled_width:
@@ -2679,6 +2767,7 @@ def repaint_references(ffmpeg, directory, source, size, pixel_format, crop, mask
     column_ranges = [(indices[0], indices[-1] + 1) for indices in selected_columns]
     cutout = bytearray(context.read_bytes())
     selection = bytearray(ref_width * ref_height)
+    fill = b"\x80\x80\x80\xff" if opaque_context else b"\0" * 4
     for ref_y in range(scaled_height):
         first_row = rows[y + ref_y * crop_height // scaled_height]
         last_row = rows[y + ceil((ref_y + 1) * crop_height / scaled_height) - 1]
@@ -2689,15 +2778,15 @@ def repaint_references(ffmpeg, directory, source, size, pixel_format, crop, mask
             weight = max(max(row[first:last]) for row in mask_rows)
             if weight:
                 pixel = start + ref_x
-                selection[pixel] = weight
-                # The cutout blanks the selected pixels so the model sees a true hole.
-                cutout[4 * pixel:4 * pixel + 4] = b"\0" * 4
+                selection[pixel] = 255 if removal else weight
+                cutout[4 * pixel:4 * pixel + 4] = fill
     cutout_raw, mask_raw = directory / "cutout.raw", directory / "selection.raw"
     cutout_raw.write_bytes(cutout)
     mask_raw.write_bytes(selection)
     repaint_png(ffmpeg, cutout_raw, cutout_png, ref_width, ref_height, "rgba", error)
     repaint_png(ffmpeg, mask_raw, mask_png, ref_width, ref_height, "gray", error)
-    return [str(context_png), str(cutout_png), str(mask_png)], (ref_width, ref_height), placement
+    references.extend((str(cutout_png), str(mask_png)))
+    return references, (ref_width, ref_height), placement
 
 
 def repaint_color_tables(source, replacement, crop, width, unpack, mask, mask_width, columns, rows):
@@ -2785,7 +2874,7 @@ def repaint_color_run(pixels, start, end, unpack, tables):
 
 
 def repaint_composite(source, replacement, crop, width, channels, mask, mask_width, columns, rows,
-                      *, match_context=True):
+                      *, match_context=True, preserve_alpha=False):
     x, y, crop_width, crop_height = crop
     unpack = struct.Struct("<4H" if channels == 8 else "4B")
     tables = (repaint_color_tables(source, replacement, crop, width, unpack, mask, mask_width, columns, rows)
@@ -2801,8 +2890,11 @@ def repaint_composite(source, replacement, crop, width, channels, mask, mask_wid
             row = bytearray(original.read(crop_width * channels))
             patch.seek((row_y - y) * crop_width * channels)
             edited = patch.read(crop_width * channels)
-            if tables:
+            if tables or preserve_alpha:
                 edited = bytearray(edited)
+            if preserve_alpha:
+                for channel in range(3 * channels // 4, channels):
+                    edited[channel::channels] = row[channel::channels]
             for match in REPAINT_MASK_RUNS.finditer(weights):
                 start, end = match.span()
                 if tables:
@@ -2860,17 +2952,45 @@ def repaint_image(data, directory):
         raise MediaError(422, "重绘蒙版的尺寸与原图比例不符。")
     columns, rows, bounds = repaint_mask_coordinates(mask, mask_width, mask_height, width, height)
     crop = repaint_crop(bounds, width, height)
+    removal = key_color is None and repaint_is_removal(prompt)
+    opaque_context = False
+    if key_color is None:
+        # Measure the original crop once, then recalculate bounds from the effective mask.
+        radius = repaint_feather_radius(crop)
+        mask = repaint_feather_mask(ffmpeg, directory, mask, mask_width, (width, height), columns, rows, bounds, radius)
+        mask_width, mask_height = width, height
+        columns, rows, bounds = repaint_mask_coordinates(mask, mask_width, mask_height, width, height)
+        crop = repaint_crop(bounds, width, height)
+        opaque_context = repaint_context_is_opaque(source_raw, width, channels, crop, mask)
     references, (ref_width, ref_height), placement = repaint_references(
         ffmpeg, directory, source_raw, (width, height), pixel_format, crop, mask, mask_width, columns, rows,
-        key_color=key_color)
-    model_prompt = (
-        "局部图片编辑，附件依次为原图裁片、挖去选区后的透明裁片、黑白选区蒙版。白色为重绘区，"
-        "黑色为保持区。用第一张图作为构图和坐标底图，只在白色选区实现下述修改。保留图中现有主体的位置、"
-        "透视、光照和肌理，沿用原图的色温、配色、曝光和对比度，保留重绘要求指定的颜色变化。"
-        "返回与附件同一取景范围的完整编辑后裁片，生成内容应在选区内与背景自然衔接。"
-        "不要显示蒙版、透明区标记或选区轮廓。\n\n重绘要求：" + prompt.strip()
-    )
-    if key_color:
+        key_color=key_color, removal=removal, opaque_context=opaque_context)
+    cutout_description = "灰色填充选区的裁片" if opaque_context else "挖去选区后的透明裁片"
+    if removal:
+        model_prompt = (
+            f"局部图片编辑，附件依次为{cutout_description}、黑白选区蒙版。白色为重绘区，黑色为保持区。"
+            "用第一张图作为构图和坐标底图。选区里原有的东西已经删掉，不要把它画回来。"
+            "按重绘要求把选区补成它被拿掉后的样子，露出下面的皮肤、身体、衣物或背景，"
+            "与选区外的线条、透视、光照和配色自然衔接。返回同一取景范围的完整编辑后裁片。"
+            "不要显示蒙版、透明区标记或选区轮廓。"
+        )
+    else:
+        edit_instructions = (
+            "保留图中现有主体的位置、透视、光照和肌理，" if key_color else
+            "选区外的内容保持不变；选区内按重绘要求修改，可以改变、替换或去掉选区内的物体；"
+        )
+        model_prompt = (
+            f"局部图片编辑，附件依次为原图裁片、{cutout_description}、黑白选区蒙版。白色为重绘区，"
+            "黑色为保持区。用第一张图作为构图和坐标底图，只在白色选区实现下述修改。"
+            + edit_instructions
+            + "沿用原图的色温、配色、曝光和对比度，保留重绘要求指定的颜色变化。"
+            "返回与附件同一取景范围的完整编辑后裁片，生成内容应在选区内与背景自然衔接。"
+            "不要显示蒙版、透明区标记或选区轮廓。"
+        )
+    if opaque_context:
+        model_prompt += "灰色区域为待补画的选区。"
+    model_prompt += "\n\n重绘要求：" + prompt.strip()
+    if key_color or opaque_context:
         generated = request_model_image(directory, model_prompt, ref_width, ref_height, references, "opaque")
     else:
         generated = request_model_image(directory, model_prompt, ref_width, ref_height, references)
@@ -2897,7 +3017,7 @@ def repaint_image(data, directory):
                        crop_width, crop_height, channels, error, filters)
     # The layer workflow keys and calibrates the patch using its own visible pixels in the browser.
     repaint_composite(source_raw, patch, crop, width, channels, mask, mask_width, columns, rows,
-                      match_context=key_color is None)
+                      match_context=key_color is None, preserve_alpha=opaque_context)
     target = directory / "result.png"
     repaint_png(ffmpeg, source_raw, target, width, height, pixel_format, (502, "无法导出重绘后的 PNG。"))
     return target
