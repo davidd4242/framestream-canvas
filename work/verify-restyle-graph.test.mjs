@@ -93,3 +93,105 @@ test('手动点、置信度、画风力度随卡片保存，互换时跟着图�
   for (const f of ['svg', 'svg-transparent']) assert.equal(G.normalizeRestyle({ format: f }).format, 'png');
   assert.equal(G.normalizeRestyle({ format: 'gif' }).format, 'png');
 });
+
+test('画风迁移模板一步撤销，专用连线和草稿可重开', () => {
+  const {state,a,b} = board();
+  const history = G.createHistory();
+  history.record(state);
+  const layers = G.makeRestyleFlow(state,a);
+  const id = layers.flow.id;
+  const step = (name) => state.nodes.find((node) => node.flow?.id===id && node.flow.step===name);
+  const flat = step('flat'), generate = step('generate'), proportions = step('proportions');
+  assert.equal(G.flowInputs(state,layers)[0].node,a);
+  assert.throws(() => G.connect(state,b.id,flat.id), /专用输入/);
+  assert.throws(() => G.connect(state,proportions.id,generate.id), /只接受平涂/);
+  assert.throws(() => G.connect(state,step('result').id,layers.id), /循环|一个来源|参考图/);
+  assert.throws(() => G.buildJob(state,generate.id), /确认平涂/);
+  layers.flow.draft = {part:'tail_L'};
+  const reloaded = G.create(JSON.parse(JSON.stringify(state)));
+  assert.equal(reloaded.edges.length,6);
+  assert.deepEqual(reloaded.nodes.find((node) => node.id===layers.id).flow.draft,{part:'tail_L'});
+  history.undo(state);
+  assert.equal(state.nodes.length,2);
+});
+
+test('空流程可分别载入原图与主风格图，复制后使用新流程 ID', () => {
+  const state = G.create(), layers = G.makeRestyleFlow(state);
+  const character = G.flowInputs(state,layers)[0].node;
+  const generator = state.nodes.find((node) => node.type==='generate');
+  assert.equal(G.flowSourceRevision(state,layers),'');
+  assert.equal(G.flowStyleInputs(state,generator).main.name,'主风格图');
+  Object.assign(character,{dataUrl:png,width:1,height:1});
+  assert.ok(G.flowSourceRevision(state,layers));
+  const copied = G.pasteNodes(state,G.copyNodes(state,state.nodes.map((node) => node.id)),{x:20,y:40});
+  const copiedGenerator = state.nodes.find((node) => copied.includes(node.id) && node.type==='generate');
+  assert.notEqual(copiedGenerator.flow.id,generator.flow.id);
+  assert.ok(copied.includes(G.flowStyleInputs(state,copiedGenerator).main.id));
+});
+
+test('阶段二分区的 12 个部位可排序，支持裁切标签和检测透明层冲突', () => {
+  const Flow = new Function('CanvasGraph',readFileSync(new URL('./restyle-flow.js',import.meta.url),'utf8') + '\nreturn RestyleFlow;')(G);
+  const parts = Flow.validateParts(Flow.phase2Parts);
+  assert.equal(parts.length,12);
+  assert.deepEqual(parts.map((part) => part.index),Array.from({length:12},(_,i) => i+1));
+  const layers = new Map([['back_hair',Uint8Array.of(255,0,255)],['leg_L',Uint8Array.of(0,255,255)]]);
+  const size = {width:3,height:1};
+  assert.deepEqual(Flow.partition(size,parts,null,layers),{labels:null,overlap:1,mismatches:0});
+  assert.deepEqual(Flow.partition(size,parts,null,layers,true).labels,Uint8Array.of(1,2,2));
+  assert.deepEqual(Flow.partition(size,[...parts].reverse(),null,layers,true).labels,Uint8Array.of(1,2,1));
+  assert.equal(Flow.partition(size,parts,Uint8Array.of(1,2,1),layers).mismatches,1);
+  assert.throws(() => Flow.partition(size,parts,Uint8Array.of(1,2,255),layers),/未声明/);
+});
+
+test('生图只使用已确认平涂、主风格、裁片，旧输入的结果不填充新占位', () => {
+  const {state,a,b} = board();
+  const layers=G.makeRestyleFlow(state,a), id=layers.flow.id;
+  const byStep=(step) => state.nodes.find((node) => node.flow?.id===id && node.flow.step===step);
+  const props=byStep('proportions'),flat=byStep('flat'),gen=byStep('generate'),slot=byStep('result'),main=byStep('style');
+  const asset={dataUrl:png,width:11,height:23};
+  Object.assign(main,asset);
+  G.connect(state,b.id,gen.id,'画风参考');
+  G.publishFlow(state,layers,G.flowSourceRevision(state,layers),asset);
+  G.publishFlow(state,props,G.flowSourceRevision(state,props),asset);
+  G.publishFlow(state,flat,G.flowSourceRevision(state,flat),asset);
+  gen.customWidth=1125;
+  gen.customHeight=2000;
+  const first=G.buildJob(state,gen.id), revision=G.flowSourceRevision(state,gen);
+  assert.deepEqual(first.references.map(({id,role}) => [id,role]),[[flat.id,'构图参考'],[main.id,'画风参考'],[b.id,'画风参考']]);
+  assert.deepEqual(first.output,{width:1125,height:2000,ratio:'custom',format:'png',background:'opaque'});
+  assert.equal(first.variants,1);
+  main.dataUrl=png.replace('go=','AA=');
+  const old=G.saveFlowGeneration(state,gen,first,asset,{id:'attempt-old',inputRevision:revision,sequence:1});
+  assert.equal(old.flow.archived,true);
+  assert.equal(slot.dataUrl,'');
+  const next=G.buildJob(state,gen.id);
+  assert.equal(G.saveFlowGeneration(state,gen,next,asset,{id:'attempt-new',inputRevision:G.flowSourceRevision(state,gen),sequence:2}),slot);
+  // Unpublished edits retain the published version until the upstream explicitly confirms.
+  layers.flow.draft={changed:true};
+  assert.equal(G.buildJob(state,gen.id).references[0].dataUrl,png);
+  G.publishFlow(state,layers,G.flowSourceRevision(state,layers),asset);
+  assert.throws(() => G.buildJob(state,gen.id),/确认平涂/);
+});
+
+test('已采纳候选和定稿可独立撤销，修整候选不覆盖旧稿', () => {
+  const {state,a} = board();
+  const entry=G.makeRestyleFlow(state,a);
+  const generator=state.nodes.find((node) => node.flow?.id===entry.flow.id && node.type==='generate');
+  const base=state.nodes.find((node) => node.flow?.id===entry.flow.id && node.type==='result');
+  Object.assign(base,{dataUrl:png,width:10,height:20,status:'ready'});
+  G.flowPick(state,base,'accept');
+  G.flowPick(state,base,'final');
+  const candidate=G.flowDerivedResult(state,base,{dataUrl:png,width:10,height:20},{effect:'copy'});
+  assert.equal(candidate.flow.baseId,base.id);
+  assert.equal(G.flowInputs(state,candidate)[0].edge.role,G.flowLocalRole);
+  const history=G.createHistory();
+  history.record(state);
+  G.flowPick(state,candidate,'accept');
+  assert.equal(generator.flow.final,base.id);
+  history.undo(state);
+  assert.equal(generator.flow.accepted,base.id);
+  const restored=G.create(JSON.parse(JSON.stringify(state)));
+  assert.equal(restored.nodes.find((node) => node.id===generator.id).flow.final,base.id);
+  assert.equal(restored.nodes.find((node) => node.id===base.id).dataUrl,png);
+  assert.throws(() => G.connect(state,candidate.id,base.id,G.flowLocalRole),/一个输入|循环/);
+});

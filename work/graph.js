@@ -19,6 +19,10 @@
   const relightSourceRole = '打光源图';
   const restyleTargetRole = '迁移目标图';
   const restyleStyleRole = '迁移风格图';
+  const flowLayerRole = '可见层与标签';
+  const flowProportionRole = '比例图与标签';
+  const flowLocalRole = '局部修整';
+  const flowSteps = ['character', 'layers', 'proportions', 'flat', 'generate', 'result'];
   const ocrRole = '图片转文字';
   const visionImageRole = '识别参考图';
   const visionTextRole = '识别文本';
@@ -39,10 +43,10 @@
   const maxOutputSide = 8192;
   const maxOutputPixels = 32_000_000;
   const historyLimit = 50;
-  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组', relight: '打光', restyle: '画风迁移' };
+  const nodeNames = { reference: '参考图', generate: '生图', result: '结果', text: '文本', vision: '图像识别', agent: 'Agent', layers: '图层组', relight: '打光', restyle: '画风迁移', 'restyle-proportions': '比例调整', 'restyle-flat': '平涂设计图' };
   const nodePins = {
     reference: '#67dfd0', generate: '#5faef2', result: '#efa270', text: '#c7a5e8', vision: '#c7a5e8', agent: '#9fa9f0', layers: '#e6bd72',
-    relight: '#f3d67a', restyle: '#f29ac0',
+    relight: '#f3d67a', restyle: '#f29ac0', 'restyle-proportions': '#f29ac0', 'restyle-flat': '#e6bd72',
   };
   const outgoingRoles = {
     reference: { generate: roles[0], text: ocrRole, vision: visionImageRole, agent: agentImageRole },
@@ -127,7 +131,7 @@
   }
 
   function hasImage(node) {
-    return /^data:image\/[\w.+-]+(?:;[^,]*)?,\S/iu.test(string(node.dataUrl));
+    return /^data:image\/[\w.+-]+(?:;[^,]*)?,\S/iu.test(string(node?.dataUrl));
   }
 
   function layerPreset(value) {
@@ -251,6 +255,7 @@
   }
 
   function mediaCardSize(node) {
+    if (node.flow && !['reference','result'].includes(node.type)) return { width: 296, height: 284 };
     if (node.type === 'generate') return { width: 296, height: 192 };
     if (node.type === 'vision') return { width: 312, height: 300 };
     if (node.type === 'relight' || node.type === 'restyle') return { width: 280, height: 260 };
@@ -807,6 +812,7 @@
       Object.assign(node, { dataUrl: '', width: 0, height: 0, sourceId: identifier(overrides.sourceId), relight: normalizeRelight(overrides.relight) });
     }
     if (type === 'restyle') Object.assign(node, { dataUrl: '', width: 0, height: 0, job: null, restyle: normalizeRestyle(overrides.restyle) });
+    if (isRecord(overrides.flow) && identifier(overrides.flow.id)) node.flow = cloneGraphValue(overrides.flow);
     state.nodes.push(node);
     return node;
   }
@@ -826,6 +832,9 @@
   }
 
   function rolesFrom(source, restoring = false) {
+    if (source.type === 'layers' && source.flow) return { 'restyle-proportions': flowLayerRole };
+    if (source.type === 'restyle-proportions') return source.flow?.step === 'reshape' ? { result: flowLocalRole } : { 'restyle-flat': flowProportionRole };
+    if (source.type === 'restyle-flat') return { generate: roles[2] };
     if (source.type === 'relight' || source.type === 'restyle') return relightOutgoing;
     if (source.type === 'result') return canReference(source) || restoring ? outgoingRoles.reference : undefined;
     return outgoingRoles[source.type];
@@ -859,6 +868,27 @@
       assertAcyclic(state, sourceId, targetId);
       return { purpose: wanted };
     }
+    if (target.type === 'restyle-proportions' && target.flow?.step === 'reshape' && source.type === 'result'
+        && source.flow?.id === target.flow.id && (restoring || canReference(source))) purpose = flowLocalRole;
+    if (role === flowLocalRole && source.type === 'result' && target.type === 'result'
+        && source.flow?.id && source.flow.id === target.flow?.id && (restoring || canReference(source))) purpose = flowLocalRole;
+    if (target.type === 'restyle-proportions' || target.type === 'restyle-flat' || purpose === flowLocalRole) {
+      if (!purpose || (role && role !== purpose)) throw new Error('请连接此步骤的专用输入');
+      if (state.edges.some((edge) => edge.target === targetId)) throw new Error('此步骤只接受一个输入');
+      if (source.flow?.id !== target.flow?.id) throw new Error('准备节点须属于同一流程');
+      assertAcyclic(state, sourceId, targetId);
+      return { purpose };
+    }
+    if (target.type === 'generate' && target.flow?.step === 'generate') {
+      const wanted = source.type === 'restyle-flat' && source.flow?.id === target.flow.id ? roles[2]
+        : source.type === 'reference' && (!role || role === roles[1]) ? roles[1] : null;
+      if (!wanted || (role && role !== wanted)) throw new Error('生图流程只接受平涂和画风参考');
+      const count = state.edges.filter((edge) => edge.target === targetId && edge.role === wanted).length;
+      if (count >= (wanted === roles[1] ? 2 : 1)) throw new Error('此类参考的数量已达上限');
+      assertAcyclic(state, sourceId, targetId);
+      return { purpose: wanted };
+    }
+    if (source.type === 'restyle-flat') throw new Error('平涂只连接本流程的生图节点');
     if (purpose === roles[0]) {
       purpose = role ?? purpose;
       if (!roles.includes(purpose)) throw new Error('请选择可用的参考用途');
@@ -929,6 +959,7 @@
     if (edge.role === role) return edge;
     if (!roles.includes(edge.role)) throw new Error(`${edge.role}连线没有参考用途`);
     if (!roles.includes(role)) throw new Error('请选择可用的参考用途');
+    if (nodeById(state, edge.target)?.flow) throw new Error('流程连线的用途固定');
     edge.role = role;
     return edge;
   }
@@ -1109,6 +1140,7 @@
       repaint: null,
       // A copy starts unconnected; the caller decides whether to wire it to the same image.
       ...(original.type === 'relight' ? { sourceId: '' } : {}),
+      ...(original.flow ? { flow: { id: uid('flow'), step: original.flow.step } } : {}),
     }, true);
   }
 
@@ -1142,6 +1174,7 @@
     const names = new Map();
     const replacements = new Map();
     const newIds = [];
+    const flowIds = new Map();
     for (const original of clip.nodes) {
       const x = point.x + (original.x - left);
       const y = point.y + (original.y - top);
@@ -1150,6 +1183,11 @@
         ...cloneGraphValue(original), id: null, x, y,
         status: original.status === 'running' ? undefined : original.status,
       }, true);
+      if (node.flow) {
+        if (!flowIds.has(node.flow.id)) flowIds.set(node.flow.id, uid('flow'));
+        node.flow.id = flowIds.get(node.flow.id);
+        delete node.flow.attempt;
+      }
       ids.set(original.id, node.id);
       names.set(node.id, original.name);
       replacements.set(node.id, node.name);
@@ -1166,7 +1204,25 @@
       if (purpose === layerRole || purpose === relightSourceRole) nodeById(staged, target).sourceId = source;
     }
 
-    for (const target of staged.nodes.slice(state.nodes.length)) {
+    const originalGraph = { nodes: clip.nodes, edges: clip.edges };
+    const copiedGraph = { nodes: staged.nodes, edges: staged.edges };
+    const copiedSources = new Map([...ids].map(([from,to]) => [to,nodeById(originalGraph,from)]));
+    const copies = staged.nodes.slice(state.nodes.length)
+      .sort((a,b) => flowSteps.indexOf(a.flow?.step)-flowSteps.indexOf(b.flow?.step));
+    for (const target of copies) {
+      if (target.flow) {
+        for (const key of ['accepted','final','baseId','mainStyle','faceStyle']) {
+          if (target.flow[key]) target.flow[key] = ids.get(target.flow[key]) || '';
+        }
+        const original=copiedSources.get(target.id);
+        if (target.flow.published && flowPublished(originalGraph,original)) {
+          const revision=flowSourceRevision(copiedGraph,target);
+          if (revision) target.flow.published.sourceRevision=revision;
+        }
+        const previous=flowSourceRevision(originalGraph,original);
+        const revision=flowSourceRevision(copiedGraph,target);
+        if (previous && revision && target.flow.draft?.sourceRevision===previous) target.flow.draft.sourceRevision=revision;
+      }
       if (target.type === 'layers' && !staged.edges.some((edge) => edge.target === target.id)) {
         target.sourceId = ids.get(target.sourceId) ?? target.sourceId;
       }
@@ -1206,7 +1262,7 @@
     }
     for (const edge of Array.isArray(source.edges) ? source.edges : []) {
       if (!edge) continue;
-      const role = roles.includes(edge.role) || [repaintRole, artCoachRole, upscaleRole, restyleTargetRole, restyleStyleRole].includes(edge.role) ? edge.role : undefined;
+      const role = roles.includes(edge.role) || [repaintRole, artCoachRole, upscaleRole, restyleTargetRole, restyleStyleRole, flowLayerRole, flowProportionRole, flowLocalRole].includes(edge.role) ? edge.role : undefined;
       try {
         connectNodes(state, identifier(edge.source), identifier(edge.target), role, identifier(edge.id), true);
       } catch {
@@ -1283,9 +1339,106 @@
       .join('\n').trim();
   }
 
+  function makeRestyleFlow(state, character, point = { x: 0, y: 0 }) {
+    if (character && (character.type !== 'reference' || !hasImage(character) || character.media?.kind === 'video')) {
+      throw new Error('请选择一张角色原图');
+    }
+    const id = uid('flow');
+    const x = character?.x ?? point.x;
+    const y = character?.y ?? point.y;
+    const add = (type, step, name, column, extra = {}) => addNode(state, type, {
+      name, x: x + column * 386, y, flow: { id, step }, ...extra,
+    });
+    const source = character || add('reference', 'character', '角色原图', 0);
+    if (!source.flow) source.flow = { id, step: 'character' };
+    const layers = add('layers', 'layers', '图层组', 1);
+    const proportions = add('restyle-proportions', 'proportions', '比例调整', 2);
+    const flat = add('restyle-flat', 'flat', '平涂设计图', 3);
+    const style = add('reference', 'style', '主风格图', 4, { y: y - 354 });
+    const generate = add('generate', 'generate', '生图', 4, { ratio: 'custom', customWidth: 1125, customHeight: 2000, outputFormat: 'png-opaque' });
+    generate.flow.mainStyle = style.id;
+    const result = add('result', 'result', '候选底稿', 5);
+    for (const [from,to,role] of [[source,layers], [layers,proportions], [proportions,flat], [flat,generate], [style,generate,roles[1]], [generate,result]]) {
+      connect(state, from.id, to.id, role);
+    }
+    return layers;
+  }
+
+  function flowInputs(state, node) {
+    return state.edges.filter((edge) => edge.target === node.id).map((edge) => ({ edge, node: nodeById(state, edge.source) })).filter((entry) => entry.node);
+  }
+
+  // A bounded cache avoids hashing large embedded images again during drawer and card renders.
+  const flowImageHashes = new Map();
+  function flowImageRevision(node) {
+    const url = node?.dataUrl;
+    if (!url) return '';
+    if (!flowImageHashes.has(url)) {
+      let hash = 2166136261;
+      for (let i = 0; i < url.length; i++) hash = Math.imul(hash ^ url.charCodeAt(i), 16777619);
+      if (flowImageHashes.size >= 20) flowImageHashes.delete(flowImageHashes.keys().next().value);
+      flowImageHashes.set(url, url.length + ':' + (hash >>> 0));
+    }
+    return [node.id, node.width, node.height, flowImageHashes.get(url)].join(':');
+  }
+
+  function flowSourceRevision(state, node) {
+    if (!node?.flow) return '';
+    const entries = flowInputs(state, node);
+    if (node.type === 'generate') {
+      const flat = entries.find((entry) => entry.edge.role === roles[2])?.node;
+      const { main, face } = flowStyleInputs(state, node);
+      return JSON.stringify([flat?.id, flowPublished(state, flat)?.revision, flowImageRevision(main), flowImageRevision(face),
+        node.customWidth, node.customHeight, node.fields, node.flow.draft?.checklist]);
+    }
+    const source = entries[0]?.node;
+    if (node.type === 'layers' || node.flow.step === 'reshape') return flowImageRevision(source);
+    const publication = flowPublished(state, source);
+    return publication ? source.id + ':' + publication.revision : '';
+  }
+
+  function flowPublished(state, node) {
+    const product = node?.flow?.published;
+    return product && product.sourceRevision && product.sourceRevision === flowSourceRevision(state, node) ? product : null;
+  }
+
+  function publishFlow(state, node, sourceRevision, value) {
+    if (!sourceRevision || sourceRevision !== flowSourceRevision(state, node)) throw new Error('上游版本已变化，请重新编辑并确认');
+    node.flow.published = { ...value, sourceRevision, revision: uid('revision') };
+    return node.flow.published;
+  }
+
+  function flowStyleInputs(state, node) {
+    const styles = flowInputs(state, node).filter(({edge}) => edge.role === roles[1]).map((entry) => entry.node);
+    const main = styles.find((item) => item.id === node.flow.mainStyle) || styles.find((item) => item.id !== node.flow.faceStyle);
+    return { main, face: styles.find((item) => item.id === node.flow.faceStyle && item !== main) || styles.find((item) => item !== main) };
+  }
+
+  function buildFlowJob(state, node) {
+    const flat = flowInputs(state, node).find(({ edge }) => edge.role === roles[2])?.node;
+    const product = flowPublished(state, flat);
+    const { main, face } = flowStyleInputs(state, node);
+    if (!product?.dataUrl) throw new Error('请先确认平涂设计图');
+    if (!hasImage(main) || main.media?.kind === 'video') throw new Error('请先载入主风格图');
+    if (hasImage(face) && face.media?.kind === 'video') throw new Error('脸部裁片须为图片');
+    const { width, height } = dimensions({ ...node, ratio: 'custom' });
+    const output = { width, height, ratio: 'custom', format: 'png', background: 'opaque' };
+    const references = [
+      imageBinding({ edge: { role: roles[2] }, node: { ...flat, ...product } }),
+      imageBinding({ edge: { role: roles[1] }, node: main }),
+      ...(hasImage(face) ? [imageBinding({ edge: { role: roles[1] }, node: face })] : []),
+    ];
+    const fields = fieldsFrom(node.fields);
+    const checklist = node.flow.draft?.checklist || product.checklist || '';
+    const prompt = ['以第一张平涂设计图为构图和角色设计规范。第二张图提供画法，第三张（如有）仅提供面部画法。保留角色比例、姿态、衣饰和站位。',
+      checklist && '设计清单：' + checklist, formatPrompt(fields, references, output)].filter(Boolean).join('\n');
+    return { version: 1, id: uid('job'), nodeId: node.id, nodeName: node.name, variants: 1, fields, output, references, prompt, flowChecklist: checklist };
+  }
+
   function buildJob(state, generateId) {
     const node = nodeById(state, generateId);
     if (node?.type !== 'generate') throw new Error('请选择要生成图像的节点');
+    if (node.flow) return buildFlowJob(state, node);
     const target = dimensions(node);
     // 8K/16K：模型按自身上限出图，结果节点再在本机放大到 target（SVG 不放大）。
     const upscale = target.upscale && node.outputFormat !== 'svg'
@@ -1327,11 +1480,19 @@
     return { x, y };
   }
 
+  function flowInputsForResult(state, generatorId) {
+    return state.edges.filter((edge) => edge.source === generatorId && edge.role === resultRole)
+      .map((edge) => nodeById(state, edge.target)).filter(Boolean);
+  }
+
   function makeResult(state, generateId, job = null) {
     const generator = nodeById(state, generateId);
     if (generator?.type !== 'generate') throw new Error('请选择要生成结果的生图节点');
+    const placeholder = generator.flow && flowInputsForResult(state, generator.id).find((node) => node.flow?.id===generator.flow.id && !node.flow.attempt && !hasImage(node));
+    if (placeholder) return Object.assign(placeholder, { job, width: job?.output?.width || 0, height: job?.output?.height || 0 });
     const result = addNode(state, 'result', {
       ...downstreamPosition(state, generator),
+      ...(generator.flow ? { flow: { id: generator.flow.id, step: 'result' } } : {}),
       name: `${generator.name}结果`,
       width: job?.output?.width,
       height: job?.output?.height,
@@ -1339,6 +1500,38 @@
     });
     connect(state, generator.id, result.id);
     return result;
+  }
+
+  function saveFlowGeneration(state, generator, job, image, attempt) {
+    if (generator?.type!=='generate' || !generator.flow || !hasImage(image)) throw new Error('无法保存流程候选。');
+    const archived=attempt.inputRevision!==flowSourceRevision(state,generator);
+    const result=archived ? addNode(state,'result',{
+      ...downstreamPosition(state,generator), name:'旧版本候选', flow:{id:generator.flow.id,step:'result'},
+    }) : makeResult(state,generator.id,job);
+    if (archived) connect(state,generator.id,result.id,resultRole);
+    Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',job});
+    Object.assign(result.flow,{archived,attempt,sourceRevision:attempt.inputRevision});
+    return result;
+  }
+
+  function flowDerivedResult(state, source, image, details = {}) {
+    if (!source?.flow || !hasImage(image)) throw new Error('请选择有图像的流程结果。');
+    const baseId = details.baseId || source.id;
+    const result=addNode(state,'result',{...downstreamPosition(state,source),name:details.name || '局部修整候选',
+      dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',
+      flow:{...details,id:source.flow.id,step:'result',baseId}});
+    connect(state,source.id,result.id,details.effect==='repaint' ? repaintRole : flowLocalRole);
+    return result;
+  }
+
+  function flowPick(state, node, action) {
+    const owner=state.nodes.find((item) => item.type==='generate' && item.flow?.id===node?.flow?.id);
+    if (!owner || node.type!=='result' || !hasImage(node)) throw new Error('请选择有图像的流程候选。');
+    if (action==='final' && owner.flow.accepted!==node.id) throw new Error('请先选为当前底稿。');
+    if (action==='final') owner.flow.final=node.id;
+    else if (action==='accept') owner.flow.accepted=node.id;
+    else throw new Error('未知的候选操作。');
+    return owner;
   }
 
   function makeRepaintResult(state, sourceId, settings) {
@@ -1708,6 +1901,10 @@
     if (!origin) return [];
     if (direction === 'out') return Object.keys(rolesFrom(origin) ?? {});
     if (direction !== 'in') return [];
+    if (origin.type === 'restyle-flat') return ['restyle-proportions'];
+    if (origin.type === 'restyle-proportions') return origin.flow?.step==='reshape' ? ['result'] : ['layers'];
+    if (origin.type === 'layers' && origin.flow) return ['reference'];
+    if (origin.type === 'generate' && origin.flow) return ['reference','restyle-flat'];
     if (origin.type === 'relight') return ['reference'];
     if (origin.type === 'result' && state.edges.some((edge) => edge.target === id)) return [];
     return Object.keys(outgoingRoles).filter((type) => outgoingRoles[type][origin.type]);
@@ -1731,8 +1928,11 @@
     }
 
     const { width, height } = mediaCardSize({ type });
+    const flow = origin.flow && (type==='reference' ? undefined : { id: origin.flow.id,
+      step: {'layers':'layers','restyle-proportions':'proportions','restyle-flat':'flat',generate:'generate',result:'result'}[type] });
     const node = addNode(state, type, {
       name: type === 'result' ? `${origin.name}结果` : undefined,
+      ...(flow?.step ? { flow } : {}),
       x: outgoing ? point.x : point.x - width,
       y: point.y - height / 2,
     });
@@ -1746,6 +1946,7 @@
   }
 
   globalThis.CanvasGraph = Object.freeze({
+    makeRestyleFlow, saveFlowGeneration, flowDerivedResult, flowPick, flowInputs, flowSteps, flowSourceRevision, flowPublished, publishFlow, flowStyleInputs, flowImageRevision, flowLocalRole,
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
     dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, makeArtCoachResult, normalizeArtCoach, artCoachRole,

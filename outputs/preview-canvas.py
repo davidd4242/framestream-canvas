@@ -2510,12 +2510,70 @@ REPAINT_REQUEST_BYTES = 4 * ceil((MAX_MEDIA_BYTES + REPAINT_MASK_BYTES) / 3) + 1
 REPAINT_SOURCE_PIXELS = 40_000_000
 REPAINT_MASK_SIDE = 2048
 REPAINT_REFERENCE_SIDE = 1280
+REPAINT_PREVIEW_SLOT = BoundedSemaphore(1)
 REPAINT_MASK_RUNS = re.compile(rb"\xff+|[\x01-\xfe]+")
 REPAINT_REMOVAL = re.compile(
     r"移除|去掉|去除|除去|删掉|删除|拿掉|去下|脱掉|不要|取消|抹掉|擦掉"
     r"|(?a:\b(?:remove|delete|erase|without|get\s+rid\s+of)\b)",
     re.IGNORECASE,
 )
+
+
+RESTYLE_FLAT_SLOT = BoundedSemaphore(1)
+RESTYLE_FLAT_REQUEST_BYTES = 64 * 1024 * 1024
+RESTYLE_FLAT_RUNNER = HERE / "restyle-flat.py"
+
+
+def restyle_flat_worker(directory, request):
+    result = directory / "response.json"
+    override = os.environ.get("CANVAS_RESTYLE_FLAT_PYTHON")
+    candidates = [Path(override).expanduser().absolute()] if override else [Path(sys.executable), art_coach_venv_python()]
+    for python in dict.fromkeys(candidates):
+        if not python.is_file():
+            continue
+        try:
+            process = subprocess.run(
+                [str(python), "-B", str(RESTYLE_FLAT_RUNNER), str(request), str(result)],
+                cwd=directory, env=local_image_environment(directory), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=75,
+            )
+        except (FileNotFoundError, PermissionError):
+            continue
+        except subprocess.TimeoutExpired:
+            return 503, {"error": "本机平涂处理超时，请缩小工作副本后重试。", "code": "worker-timeout"}
+        if process.returncode == 69:
+            continue
+        if process.returncode == 0:
+            reply = json.loads(result.read_bytes())
+            return reply["status"], reply["result"]
+        return 503, {"error": "本机平涂处理失败，可导入同尺寸平涂图。", "code": "worker-error"}
+    return 503, {"error": "本机平涂依赖不可用，可导入同尺寸平涂图。", "code": "missing-dependencies"}
+
+
+def post_restyle_flat(handler, query_string):
+    try:
+        if query_string:
+            raise MediaError(400, "平涂接口无需查询参数。")
+        length = handler.read_media_length(RESTYLE_FLAT_REQUEST_BYTES, "application/json")
+        if not RESTYLE_FLAT_SLOT.acquire(blocking=False):
+            handler.send_json({"error": "本机正在处理另一张平涂图。", "code": "worker-busy"}, 429)
+            return
+        try:
+            with TemporaryDirectory(prefix="restyle-flat-", dir=CACHE) as temporary:
+                directory = Path(temporary)
+                request = directory / "request.json"
+                handler.read_media_file(request, length)
+                status, result = restyle_flat_worker(directory, request)
+                handler.send_json(result, status)
+        finally:
+            RESTYLE_FLAT_SLOT.release()
+    except MediaError as error:
+        status = 400 if error.status == 415 else error.status
+        handler.send_json({"error": str(error), "code": "request-limit" if status == 413 else "invalid-request"}, status)
+    except ConnectionError:
+        pass
+    except (OSError, ValueError):
+        handler.send_json({"error": "本机无法保存平涂素材，可导入同尺寸平涂图。", "code": "worker-error"}, 503)
 
 
 def repaint_is_removal(prompt):
@@ -2914,7 +2972,82 @@ def repaint_composite(source, replacement, crop, width, channels, mask, mask_wid
             original.write(row)
 
 
-def repaint_image(data, directory):
+def repaint_mask_mode(data):
+    if not isinstance(data, dict):
+        raise MediaError(400, "请从画布提交有效的重绘任务。")
+    mode = data.get("maskMode", "auto")
+    if mode not in ("auto", "as-is"):
+        raise MediaError(400, "请选择自动羽化或原样使用蒙版。")
+    return mode
+
+
+def verify_repaint_gray_png(path):
+    with path.open("rb") as stream:
+        if stream.read(8) != PNG_SIGNATURE:
+            raise MediaError(422, "原尺寸软蒙版须为 8 位灰度 PNG。")
+        while True:
+            chunk = stream.read(8)
+            if len(chunk) != 8:
+                raise MediaError(422, "原尺寸软蒙版 PNG 不完整。")
+            length, kind = struct.unpack(">I4s", chunk)
+            if kind == b"IHDR":
+                header = stream.read(length) if length == 13 else b""
+                if len(header) != 13 or header[8:10] != b"\x08\x00":
+                    raise MediaError(422, "原尺寸软蒙版须为 8 位灰度 PNG。")
+                stream.seek(4, 1)
+                continue
+            if kind in (b"tRNS", b"acTL", b"eXIf"):
+                raise MediaError(422, "原尺寸软蒙版须为单帧、方向归一、不透明的灰度 PNG。")
+            if kind == b"IEND":
+                return
+            stream.seek(length + 4, 1)
+
+
+def prepare_repaint_mask(data, directory, mode, *, layer=False):
+    source, source_metadata = repaint_upload(data.get("source"), directory, "source")
+    mask_path, (_, mask_width, mask_height, _) = repaint_upload(
+        data.get("mask"), directory, "mask", full_size_mask=layer or mode == "as-is")
+    if mode == "as-is":
+        verify_repaint_gray_png(mask_path)
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise MediaError(503, "本机未找到用于局部重绘的 FFmpeg。")
+    mask_raw = directory / "mask.raw"
+    repaint_raw_output(repaint_image_input(ffmpeg, mask_path, "png"), mask_raw, "gray", mask_width,
+                       mask_height, 1, (422, "无法解码重绘蒙版。"), "format=rgba,extractplanes=r")
+    mask = mask_raw.read_bytes()
+    if not any(mask):
+        raise MediaError(400, "请在原图上涂抹要重绘的区域。")
+    source_raw, width, height, pixel_format, channels = repaint_source_pixels(ffmpeg, source, source_metadata, directory)
+    if mode == "as-is":
+        if (mask_width, mask_height) != (width, height):
+            raise MediaError(422, "原尺寸软蒙版必须与方向归一后的原图同尺寸。")
+    else:
+        expected_short = (mask_width * height / width if width >= height else mask_height * width / height)
+        actual_short = mask_height if width >= height else mask_width
+        if mask_width > width or mask_height > height or abs(actual_short - max(1, expected_short)) > 0.51:
+            raise MediaError(422, "重绘蒙版的尺寸与原图比例不符。")
+    columns, rows, bounds = repaint_mask_coordinates(mask, mask_width, mask_height, width, height)
+    crop = repaint_crop(bounds, width, height)
+    if not layer and mode == "auto":
+        radius = repaint_feather_radius(crop)
+        mask = repaint_feather_mask(ffmpeg, directory, mask, mask_width, (width, height), columns, rows, bounds, radius)
+        mask_width = width
+        columns, rows, bounds = repaint_mask_coordinates(mask, width, height, width, height)
+        crop = repaint_crop(bounds, width, height)
+    return ffmpeg, source_raw, width, height, pixel_format, channels, mask, mask_width, columns, rows, crop
+
+
+def repaint_preview_mask(data, directory):
+    mode = repaint_mask_mode(data)
+    (ffmpeg, _, width, height, _, _, mask, _, _, _, _) = prepare_repaint_mask(data, directory, mode)
+    raw, target = directory / "mask-preview.raw", directory / "mask-preview.png"
+    raw.write_bytes(mask)
+    repaint_png(ffmpeg, raw, target, width, height, "gray", (422, "无法导出重绘蒙版权重。"))
+    return target
+
+
+def repaint_image(data, directory, on_dispatch=None):
     prompt = data.get("prompt") if isinstance(data, dict) else None
     if not isinstance(prompt, str) or not prompt.strip() or "\0" in prompt:
         raise MediaError(400, "请填写有效的重绘提示词。")
@@ -2933,35 +3066,13 @@ def repaint_image(data, directory):
         key_color = layer_options.get("keyColor") if isinstance(layer_options, dict) else None
         if not isinstance(key_color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", key_color):
             raise MediaError(400, "图层补画的键色必须为六位十六进制颜色。")
-    source, source_metadata = repaint_upload(data.get("source"), directory, "source")
-    mask_path, (_, mask_width, mask_height, _) = repaint_upload(
-        data.get("mask"), directory, "mask", full_size_mask=key_color is not None)
-    ffmpeg = find_ffmpeg()
-    if not ffmpeg:
-        raise MediaError(503, "本机未找到用于局部重绘的 FFmpeg。")
-    mask_raw = directory / "mask.raw"
-    repaint_raw_output(repaint_image_input(ffmpeg, mask_path, "png"), mask_raw, "gray", mask_width,
-                       mask_height, 1, (422, "无法解码重绘蒙版。"), "format=rgba,extractplanes=r")
-    mask = mask_raw.read_bytes()
-    if not any(mask):
-        raise MediaError(400, "请在原图上涂抹要重绘的区域。")
-    source_raw, width, height, pixel_format, channels = repaint_source_pixels(ffmpeg, source, source_metadata, directory)
-    expected_short = (mask_width * height / width if width >= height else mask_height * width / height)
-    actual_short = mask_height if width >= height else mask_width
-    if mask_width > width or mask_height > height or abs(actual_short - max(1, expected_short)) > 0.51:
-        raise MediaError(422, "重绘蒙版的尺寸与原图比例不符。")
-    columns, rows, bounds = repaint_mask_coordinates(mask, mask_width, mask_height, width, height)
-    crop = repaint_crop(bounds, width, height)
+    mode = repaint_mask_mode(data)
+    if mode == "as-is" and key_color is not None:
+        raise MediaError(400, "图层补画须沿用其原有蒙版模式。")
+    (ffmpeg, source_raw, width, height, pixel_format, channels, mask, mask_width, columns, rows, crop
+     ) = prepare_repaint_mask(data, directory, mode, layer=key_color is not None)
     removal = key_color is None and repaint_is_removal(prompt)
-    opaque_context = False
-    if key_color is None:
-        # Measure the original crop once, then recalculate bounds from the effective mask.
-        radius = repaint_feather_radius(crop)
-        mask = repaint_feather_mask(ffmpeg, directory, mask, mask_width, (width, height), columns, rows, bounds, radius)
-        mask_width, mask_height = width, height
-        columns, rows, bounds = repaint_mask_coordinates(mask, mask_width, mask_height, width, height)
-        crop = repaint_crop(bounds, width, height)
-        opaque_context = repaint_context_is_opaque(source_raw, width, channels, crop, mask)
+    opaque_context = key_color is None and repaint_context_is_opaque(source_raw, width, channels, crop, mask)
     references, (ref_width, ref_height), placement = repaint_references(
         ffmpeg, directory, source_raw, (width, height), pixel_format, crop, mask, mask_width, columns, rows,
         key_color=key_color, removal=removal, opaque_context=opaque_context)
@@ -2990,6 +3101,8 @@ def repaint_image(data, directory):
     if opaque_context:
         model_prompt += "灰色区域为待补画的选区。"
     model_prompt += "\n\n重绘要求：" + prompt.strip()
+    if on_dispatch is not None:
+        on_dispatch()
     if key_color or opaque_context:
         generated = request_model_image(directory, model_prompt, ref_width, ref_height, references, "opaque")
     else:
@@ -3023,13 +3136,20 @@ def repaint_image(data, directory):
     return target
 
 
-def post_repaint(handler, query_string):
+def post_repaint(handler, query_string, *, preview=False):
+    slot = REPAINT_PREVIEW_SLOT if preview else GENERATION_SLOT
+    model_started = False
+
+    def mark_dispatched():
+        nonlocal model_started
+        model_started = True
+
     try:
         if query_string:
             raise MediaError(400, "重绘接口无需查询参数。")
         length = handler.read_media_length(REPAINT_REQUEST_BYTES, "application/json")
-        if not GENERATION_SLOT.acquire(blocking=False):
-            raise MediaError(429, "已有图片正在生成，请等待当前任务完成后重试。")
+        if not slot.acquire(blocking=False):
+            raise MediaError(429, "正在准备另一张重绘蒙版。" if preview else "已有图片正在生成，请等待当前任务完成后重试。")
         try:
             with TemporaryDirectory(prefix="repaint-", dir=CACHE) as temporary:
                 directory = Path(temporary)
@@ -3040,16 +3160,17 @@ def post_repaint(handler, query_string):
                 except (ValueError, RecursionError):
                     raise MediaError(400, "请从画布提交有效的重绘任务。") from None
                 request.unlink()
-                target = repaint_image(data, directory)
+                target = repaint_preview_mask(data, directory) if preview else repaint_image(data, directory, on_dispatch=mark_dispatched)
                 handler.send_media_file(target, "image/png")
         finally:
-            GENERATION_SLOT.release()
+            slot.release()
     except MediaError as error:
-        handler.send_json({"error": str(error)}, error.status)
+        handler.send_json({"error": str(error)}, error.status, model_dispatched=None if preview else model_started)
     except ConnectionError:
         pass
     except OSError:
-        handler.send_json({"error": "无法在本机读取重绘素材或保存结果，请检查磁盘空间。"}, 503)
+        handler.send_json({"error": "无法在本机读取重绘素材或保存结果，请检查磁盘空间。"}, 503,
+                          model_dispatched=None if preview else model_started)
 
 
 def save_relight_png(image, path, label, max_side, max_bytes):
@@ -4563,8 +4684,10 @@ class Preview(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
 
-    def send_payload(self, payload, kind, status=200, *, cache_control="no-store"):
+    def send_payload(self, payload, kind, status=200, *, cache_control="no-store", model_dispatched=None):
         self.payload_headers(len(payload), kind, status, cache_control=cache_control)
+        if model_dispatched is not None:
+            self.send_header("X-Canvas-Model-Dispatched", "1" if model_dispatched else "0")
         try:
             self.end_headers()
             if self.command != "HEAD":
@@ -4572,9 +4695,9 @@ class Preview(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def send_json(self, data, status=200):
+    def send_json(self, data, status=200, *, model_dispatched=None):
         self.send_payload(json.dumps(data, ensure_ascii=False).encode("utf-8"),
-                          "application/json; charset=utf-8", status)
+                          "application/json; charset=utf-8", status, model_dispatched=model_dispatched)
 
     def read_media_length(self, max_bytes=MAX_MEDIA_BYTES, content_type="application/octet-stream"):
         lengths = self.headers.get_all("Content-Length", [])
@@ -4734,6 +4857,7 @@ class Preview(BaseHTTPRequestHandler):
             self.send_json({"error": "无法在本机读取图片，请重新上传。"}, 503)
 
     def post_generation(self, query_string):
+        model_started = False
         try:
             if query_string:
                 raise MediaError(400, "生图接口无需查询参数。")
@@ -4758,6 +4882,7 @@ class Preview(BaseHTTPRequestHandler):
                         raise MediaError(400, "自动降噪设置必须为布尔值。")
                     del data
                     transparency = None
+                    model_started = True
                     if output_format == "svg":
                         target = request_vector_image(directory, prompt, width, height, references, background)
                         content_type = "image/svg+xml"
@@ -4773,11 +4898,12 @@ class Preview(BaseHTTPRequestHandler):
             finally:
                 GENERATION_SLOT.release()
         except MediaError as error:
-            self.send_json({"error": str(error)}, error.status)
+            self.send_json({"error": str(error)}, error.status, model_dispatched=model_started)
         except ConnectionError:
             pass
         except OSError:
-            self.send_json({"error": "无法在本机保存生图素材或读取结果，请检查磁盘空间。"}, 503)
+            self.send_json({"error": "无法在本机保存生图素材或读取结果，请检查磁盘空间。"}, 503,
+                           model_dispatched=model_started)
 
     def read_optimizer_input(self):
         lengths = self.headers.get_all("Content-Length", [])
@@ -4854,8 +4980,11 @@ class Preview(BaseHTTPRequestHandler):
         if endpoint == "/generate":
             self.post_generation(query_string)
             return
-        if endpoint == "/repaint":
-            post_repaint(self, query_string)
+        if endpoint == "/restyle/flat":
+            post_restyle_flat(self, query_string)
+            return
+        if endpoint in {"/repaint", "/repaint/preview-mask"}:
+            post_repaint(self, query_string, preview=endpoint.endswith("/preview-mask"))
             return
         if endpoint == "/relight":
             post_relight(self, query_string)

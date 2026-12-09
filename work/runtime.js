@@ -420,13 +420,44 @@
     return { text: textExcerpt(result.text.trim()), actions };
   }
 
-  async function repaintImage(job, { signal } = {}) {
-    const response = await postLocalText('/repaint',JSON.stringify(job),{
-      signal,service:'局部重绘',timeoutMs:425_000,contentType:'application/json',
+  async function restyleFlat(data, { signal } = {}) {
+    const body = JSON.stringify(data);
+    if (new Blob([body]).size > 64*1024*1024) throw new Error('平涂素材超过 64 MiB，请先制作等比工作副本。');
+    const response = await postLocalText('/restyle/flat',body,{
+      signal,service:'本机平涂',timeoutMs:85_000,contentType:'application/json',
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw Object.assign(new Error(result?.error || '本机平涂不可用，可导入同尺寸平涂图。'),{status:response.status,code:result?.code});
+    const image = result?.image;
+    if (result?.version!==1 || !image?.dataUrl?.startsWith('data:image/png;base64,') ||
+        image.width!==data.source.width || image.height!==data.source.height ||
+        !Array.isArray(result.palette) || !Array.isArray(result.warnings)) {
+      throw new Error('本机平涂返回了无效的尺寸或材质数据。');
+    }
+    const indices=new Set();
+    const ids=new Set();
+    const parts=new Set(data.parts.map((part) => part.id));
+    for (const entry of result.palette) {
+      if (!entry || typeof entry.id!=='string' || ids.has(entry.id) || indices.has(entry.index) ||
+          !Number.isInteger(entry.index) || entry.index<1 || entry.index>254 || !parts.has(entry.partId) ||
+          !/^#[0-9a-f]{6}$/i.test(entry.color) || typeof entry.locked!=='boolean') throw new Error('本机返回的材质表无效。');
+      ids.add(entry.id); indices.add(entry.index);
+    }
+    const [labels,decoded] = await Promise.all([decodeLabelMap(result.materialLabels,image),imagePixels(image.dataUrl,{signal})]);
+    if (labels.some((value) => value && !indices.has(value)) || decoded.width!==image.width || decoded.height!==image.height) {
+      throw new Error('本机平涂的像素网格或材质编号无效。');
+    }
+    return result;
+  }
+
+  async function repaintImage(job, { signal, preview = false } = {}) {
+    const response = await postLocalText(preview ? '/repaint/preview-mask' : '/repaint',JSON.stringify(job),{
+      signal,service:preview ? '重绘蒙版预览' : '局部重绘',timeoutMs:preview ? 75_000 : 425_000,contentType:'application/json',
     });
     if (!response.ok) {
       const result = await response.json().catch(() => null);
-      throw new Error(typeof result?.error==='string' ? result.error : '局部重绘失败，请重试。');
+      throw Object.assign(new Error(typeof result?.error==='string' ? result.error : '局部重绘失败，请重试。'),
+        {status:response.status,modelDispatched:response.headers.get('X-Canvas-Model-Dispatched')});
     }
     if (!/^image\/png(?:;|$)/iu.test(response.headers.get('Content-Type') || '')) {
       throw new Error('局部重绘接口没有返回 PNG。');
@@ -984,7 +1015,7 @@
     return { width, height };
   }
 
-  async function imagePixels(source, { signal, thumbnail } = {}) {
+  async function imagePixels(source, { signal, thumbnail, maxSide, maxPixels } = {}) {
     abortIfRequested(signal);
     const dataUrl = typeof source === 'string' ? source : source?.dataUrl;
     const bitmap = await layerBitmap(dataUrl);
@@ -993,6 +1024,9 @@
       abortIfRequested(signal);
       const naturalWidth = bitmap.naturalWidth ?? bitmap.width;
       const naturalHeight = bitmap.naturalHeight ?? bitmap.height;
+      if ((maxSide && Math.max(naturalWidth,naturalHeight)>maxSide) || (maxPixels && naturalWidth*naturalHeight>maxPixels)) {
+        throw new Error('请先制作等比工作副本（长边最多 4096 像素，总计最多 829 万像素）。');
+      }
       const size = thumbnail ? previewSize(naturalWidth, naturalHeight, thumbnail)
         : maskSize(source?.width ?? naturalWidth, source?.height ?? naturalHeight);
       const { width, height } = size;
@@ -1084,12 +1118,74 @@
     }
   }
 
+  async function readGrayPng(value, size) {
+    const decoded=atob(value.slice('data:image/png;base64,'.length));
+    const bytes=Uint8Array.from(decoded,(character) => character.charCodeAt(0));
+    if (bytes.length<33 || bytes[24]!==8 || bytes[25]!==0 || bytes[28]!==0) return null;
+    const header=new DataView(bytes.buffer);
+    if (header.getUint32(0)!==0x89504e47 || header.getUint32(4)!==0x0d0a1a0a || header.getUint32(12)!==0x49484452) {
+      throw new Error('无法读取灰度 PNG 蒙版。');
+    }
+    const {width,height}=maskSize(header.getUint32(16),header.getUint32(20));
+    if (size.width!==undefined && (width!==size.width || height!==size.height)) throw new Error('蒙版尺寸与原图不符。');
+    const chunks=[];
+    let end=false;
+    for (let i=8;i+12<=bytes.length;) {
+      const length=header.getUint32(i), tag=header.getUint32(i+4);
+      if (i+length+12>bytes.length) throw new Error('灰度 PNG 蒙版不完整。');
+      if (tag===0x49444154) chunks.push(bytes.subarray(i+8,i+8+length));
+      if (tag===0x74524e53 || tag===0x6163544c || tag===0x65584966) return null; // Transparency, frames or orientation use the bitmap decoder.
+      if (tag===0x49454e44) { end=true; break; }
+      i+=length+12;
+    }
+    if (!end || !chunks.length) throw new Error('灰度 PNG 蒙版不完整。');
+    const scan=new Uint8Array((width+1)*height);
+    const reader=new Blob(chunks).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+    let offset=0;
+    try {
+      while (true) {
+        const next=await reader.read();
+        if (next.done) break;
+        if (next.value.length>scan.length-offset) throw new Error('灰度 PNG 的像素数与尺寸不符。');
+        scan.set(next.value,offset);
+        offset+=next.value.length;
+      }
+    } finally { await reader.cancel(); }
+    if (offset!==scan.length) throw new Error('灰度 PNG 的像素数与尺寸不符。');
+    const pixels=emptyLabelMap(width,height);
+    for (let y=0;y<height;y++) {
+      const row=y*(width+1), filter=scan[row];
+      if (filter>4) throw new Error('灰度 PNG 的滤波格式无效。');
+      for (let x=0;x<width;x++) {
+        const i=y*width+x, left=x?pixels[i-1]:0, above=y?pixels[i-width]:0, corner=x && y?pixels[i-width-1]:0;
+        let predictor=0;
+        if (filter===1) predictor=left;
+        if (filter===2) predictor=above;
+        if (filter===3) predictor=(left+above)>>1;
+        if (filter===4) {
+          const p=left+above-corner;
+          const a=Math.abs(p-left),b=Math.abs(p-above),c=Math.abs(p-corner);
+          predictor=a<=b && a<=c?left:b<=c?above:corner;
+        }
+        pixels[i]=scan[row+x+1]+predictor;
+      }
+    }
+    return pixels;
+  }
+
   async function readMask(value, size = {}, binary = false) {
     if (value instanceof Uint8Array) {
       const { width, height } = maskDimensions(value, size);
       return maskMetadata(value, width, height, value.segments);
     }
     if (typeof value !== 'string' || !value.startsWith('data:image/png;base64,')) throw new Error('蒙版必须是灰度 PNG。');
+    if (typeof DecompressionStream==='function') {
+      const gray=await readGrayPng(value,size);
+      if (gray) {
+        if (binary) for (let i=0;i<gray.length;i++) if (gray[i]) gray[i]=255;
+        return gray;
+      }
+    }
     const { width, height, pixels } = await imagePixels(value, size);
     if (size.width !== undefined && (width !== size.width || height !== size.height)) throw new Error('蒙版尺寸与原图不符。');
     const result = emptyLabelMap(width, height);
@@ -4153,7 +4249,7 @@
       abortIfRequested(signal);
       const detail = typeof result?.error === 'string' ? result.error.trim() : '';
       // 带上状态码：前端据此判断是否值得自动重试（只有 500/502 这类偶发失败会重试）。
-      throw Object.assign(new Error(detail || `生成接口请求失败（HTTP ${response.status}）。`), { status: response.status });
+      throw Object.assign(new Error(detail || `生成接口请求失败（HTTP ${response.status}）。`), { status: response.status, modelDispatched: response.headers.get('X-Canvas-Model-Dispatched') });
     }
     const kind = response.headers.get('Content-Type')?.split(';',1)[0].trim().toLowerCase();
     if (job.output?.format==='svg') {
@@ -4282,6 +4378,141 @@
       };
       request.onerror = request.onblocked = () => finish(null);
     });
+  }
+
+  const flowCallStore = 'attempts';
+  const flowLeaseMs = 20_000;
+  let flowDatabase;
+
+  async function flowCallTransaction(workflowId, update) {
+    if (!flowDatabase) flowDatabase=connectDatabase('canvas-restyle-flow-calls',(db) => {
+      if (!db.objectStoreNames.contains(flowCallStore)) db.createObjectStore(flowCallStore,{keyPath:['workflowId','attemptId']});
+    });
+    const db=await flowDatabase;
+    if (!db) {
+      flowDatabase=null;
+      throw new Error('无法打开流程用量记录，请检查浏览器存储后重试。');
+    }
+    return new Promise((resolve,reject) => {
+      let transaction;
+      let result;
+      let failure;
+      try {
+        transaction=db.transaction(flowCallStore,'readwrite');
+        const store=transaction.objectStore(flowCallStore);
+        const range=IDBKeyRange.bound([workflowId,''],[workflowId,'\uffff']);
+        const request=store.getAll(range);
+        request.onsuccess=() => {
+          try {
+            result=update(request.result,(item) => store.put(item));
+          } catch (error) { failure=error; transaction.abort(); }
+        };
+      } catch (error) {
+        flowDatabase=null;
+        reject(new Error('无法写入流程用量记录，请检查浏览器存储后重试。',{cause:error}));
+        return;
+      }
+      transaction.oncomplete=() => resolve(result);
+      transaction.onabort=() => reject(failure || new Error('无法写入流程用量记录，请检查浏览器存储后重试。'));
+    });
+  }
+
+  const flowPending = (attempt) => attempt.outcome==='reserved' || attempt.outcome==='sent';
+  const flowLockName = (id) => 'canvas-restyle-flow:' + id;
+
+  function recoverFlowCalls(records,put,owned=false) {
+    for (const attempt of records) {
+      if (!flowPending(attempt) || (!owned && attempt.leaseUntil>Date.now())) continue;
+      attempt.outcome=attempt.outcome==='sent'?'unknown':'skipped';
+      attempt.detail=attempt.outcome==='unknown'?'页面中断，模型状态待确认':'发送前页面中断';
+      attempt.finishedAt=Date.now();
+      put(attempt);
+    }
+  }
+
+  function flowUsageFrom(records) {
+    const counts={partition:0,generate:0,repaint:0,total:0,unknown:0,pending:0};
+    for (const record of records) {
+      if (flowPending(record)) counts.pending++;
+      if (record.outcome==='skipped' || record.outcome==='reserved') continue;
+      if (Object.hasOwn(counts,record.stage)) counts[record.stage]++;
+      counts.total++;
+      if (record.outcome==='unknown') counts.unknown++;
+    }
+    return {counts,records:records.sort((a,b) => b.time-a.time)};
+  }
+
+  async function flowUsage(workflowId) {
+    const locks=globalThis.navigator?.locks;
+    if (locks) {
+      return locks.request(flowLockName(workflowId),{ifAvailable:true},(lock) =>
+        flowCallTransaction(workflowId,(records,put) => {
+          if (lock) recoverFlowCalls(records,put,true);
+          return flowUsageFrom(records);
+        }));
+    }
+    return flowCallTransaction(workflowId,(records,put) => {
+      recoverFlowCalls(records,put);
+      return flowUsageFrom(records);
+    });
+  }
+
+  async function runFlowAttempt(workflowId,details,work,{signal,onUsage}={}) {
+    const locked = async (lock) => {
+      if (lock===null) throw new Error('当前流程已有请求，完成后可再次确认提交。');
+      const attemptId=globalThis.crypto.randomUUID();
+      const initial=await flowCallTransaction(workflowId,(records,put) => {
+        recoverFlowCalls(records,put,Boolean(lock));
+        if (records.some(flowPending)) throw new Error('当前流程已有请求，完成后可再次确认提交。');
+        const usage=flowUsageFrom(records);
+        const attempt={...details,workflowId,attemptId,id:attemptId,time:Date.now(),outcome:'reserved',
+          sequence:usage.counts.total+1,leaseUntil:Date.now()+flowLeaseMs};
+        put(attempt);
+        return attempt;
+      });
+      const change=(outcome,detail,guard) => flowCallTransaction(workflowId,(records,put) => {
+        const record=records.find((item) => item.attemptId===attemptId);
+        if (!record || (guard && !guard(record))) return {attempt:record || initial,usage:flowUsageFrom(records)};
+        if (outcome) record.outcome=outcome;
+        if (detail) record.detail=detail;
+        if (flowPending(record)) record.leaseUntil=Date.now()+flowLeaseMs;
+        else record.finishedAt=Date.now();
+        put(record);
+        return {attempt:record,usage:flowUsageFrom(records)};
+      });
+      let dispatched=false;
+      let heartbeat;
+      try {
+        if (signal?.aborted) return null;
+        const started=await change('sent','',(record) => record.outcome==='reserved');
+        if (started.attempt.outcome!=='sent') throw new Error('该流程请求已被中断，请重新确认。');
+        if (signal?.aborted) return null;
+        heartbeat=setInterval(() => { change(null,'',flowPending).catch(() => {}); },4500);
+        onUsage?.(started.usage);
+        dispatched=true;
+        const image=await work(started.attempt);
+        const finished=await change('success','',flowPending);
+        onUsage?.(finished.usage);
+        return {image,attempt:finished.attempt};
+      } catch (error) {
+        const unstarted=!dispatched || error?.modelDispatched==='0' || (error?.status===429 && details.local &&
+          typeof error.message==='string' && error.message.includes('已有图片正在生成'));
+        const outcome=unstarted?'skipped':error?.status || error?.modelDispatched==='1'?'failed':'unknown';
+        try {
+          const {usage}=await change(outcome,error.message,flowPending);
+          onUsage?.(usage);
+        } catch { /* Keep the last durable record for recovery. */ }
+        throw error;
+      } finally {
+        clearInterval(heartbeat);
+        if (!dispatched) {
+          const {usage}=await change('skipped','发送前已取消',flowPending);
+          onUsage?.(usage);
+        }
+      }
+    };
+    const locks=globalThis.navigator?.locks;
+    return locks ? locks.request(flowLockName(workflowId),{ifAvailable:true},locked) : locked(undefined);
   }
 
   function readStoredDraft(database, key) {
@@ -4869,11 +5100,11 @@
     return { prompt: polishLocally(source), mode: 'local' };
   }
 
-  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, readDocument, artCoachStatus, artCoachImage, upscaleStatus, upscaleProgress, upscaleImage, originalUrl, originalExists, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
+  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, restyleFlat, readDocument, artCoachStatus, artCoachImage, upscaleStatus, upscaleProgress, upscaleImage, originalUrl, originalExists, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
-    cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
-    library, history, copyText, downloadJson, openStorage, readSeed, resolveImage, optimizePrompt,
+    imagePixels, pixelPng, cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
+    flowUsage, runFlowAttempt, library, history, copyText, downloadJson, openStorage, readSeed, resolveImage, optimizePrompt,
     relightImage, recomposeRelight, relightLimits, relightErrorMessage, prepareRelightSource, restoreRelightGeometry,
     measureRelightDrift, transferLighting, restoreRelightAlpha, relightPostprocess });
 })();

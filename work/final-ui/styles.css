@@ -938,3 +938,53 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 .zoom-level, .zoom-fit { height: 26px; padding: 0 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 12px; display: inline-flex; align-items: center; backdrop-filter: blur(8px); }
 .zoom-fit { border: 1px solid rgba(255, 255, 255, 0.2); cursor: pointer; }
 .zoom-fit:hover { background: rgba(255, 255, 255, 0.15); }
+
+/* 画风迁移流程 */
+.node.is-restyle-flow:not(.ref):not(.output) { width: 296px; }
+.flow-card { display:grid; gap:9px; padding:12px; color:var(--text); }
+.flow-card .node-media { height:auto; min-height:0; }
+.flow-card .node-media img { object-fit:contain; max-height:290px; }
+.flow-card-image { display:block; height:128px; width:100%; object-fit:contain; border-radius:8px; }
+.flow-card-status,.flow-nav { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.flow-card-status { font-size:12px; color:var(--muted); }
+.flow-nav { padding:8px; }
+.flow-slots { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.flow-slots span { display:grid; place-items:center; text-align:center; padding:8px 4px; border:1px dashed #686774; border-radius:8px; font-size:11px; }
+
+.flow-dialog { width:min(980px,calc(100vw - 24px)); max-width:none; }
+.flow-dialog .dialog-body { padding-bottom:0; }
+.flow-editor { min-width:0; margin:0; padding:0; border:0; }
+.flow-workspace { display:grid; grid-template-columns:minmax(0,1fr) minmax(250px,0.9fr); gap:16px; align-items:start; }
+.flow-stage { min-width:0; display:grid; justify-items:center; gap:8px; }
+.flow-stage img,.flow-canvas { display:block; width:auto; max-width:100%; max-height:50vh; object-fit:contain; border-radius:8px; background:#28262d; }
+.flow-canvas { cursor:crosshair; touch-action:none; }
+.flow-tools { display:grid; gap:10px; min-width:0; color:inherit; }
+.flow-file { display:grid; gap:4px; min-width:0; }
+.flow-file input { display:block; width:100%; min-width:0; min-height:32px; }
+.flow-tools input[type=number],.flow-tools input[type=text],.flow-tools textarea,.flow-tools select { color:inherit; background:#24252d; border:1px solid #585969; border-radius:5px; padding:5px; min-width:0; }
+.flow-tools textarea { width:100%; min-height:52px; resize:vertical; }
+.flow-inline { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.flow-parts { display:grid; gap:4px; max-height:25vh; overflow:auto; }
+.flow-part-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; align-items:center; gap:4px; }
+.flow-part-row label { display:flex; align-items:center; }
+.flow-part-row label span { width:14px; height:14px; border-radius:4px; background:var(--part); }
+.flow-save { position:sticky; bottom:0; z-index:2; display:flex; justify-content:flex-end; flex-wrap:wrap; padding:8px 0; gap:6px; background:var(--panel,#25242b); }
+@media (max-width: 720px) {
+  .flow-dialog { width:calc(100vw - 12px); }
+  .flow-workspace { grid-template-columns:minmax(0,1fr); gap:8px; }
+  .flow-stage img,.flow-canvas { max-height:min(34dvh,260px); }
+}
+
+.flow-proportion-images { display:flex; align-items:flex-start; justify-content:center; gap:6px; width:100%; overflow:auto; }
+.flow-proportion-images:not(:has(.flow-canvas[hidden])) .flow-canvas { max-width:calc(50% - 3px); }
+.flow-proportion-images .flow-zoomed { width:var(--flow-image-zoom,100%); flex-shrink:0; max-width:none; max-height:none; }
+.flow-proportion-images:has(.flow-zoomed) { justify-content:flex-start; max-height:45vh; }
+.flow-canvas[hidden] { display:none; }
+.flow-measures { white-space:pre-line; font-size:12px; line-height:1.65; }
+
+.flow-card-actions,.flow-checklist { display:flex; flex-wrap:wrap; gap:6px; }
+.flow-card-actions .button { min-height:26px; padding:2px 8px; font-size:11px; }
+.flow-use-records { margin:0; padding-inline-start:22px; font-size:12px; color:var(--muted); }
+.flow-checklist label { display:flex; align-items:center; gap:6px; }
+.flow-proportion-images > img:not([hidden]) { max-width:calc(50% - 3px); }
+.flow-proportion-images:has(> img:not([hidden])) > canvas { max-width:calc(50% - 3px); }

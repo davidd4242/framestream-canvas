@@ -490,7 +490,249 @@ var RestyleWarp = (() => {
     return height >= 16 ? { x: face.x, y, width: face.width, height } : null;
   }
 
+  const meanRow = (points,left,right) => isPoint(points?.[left]) && isPoint(points?.[right])
+    ? (points[left][1]+points[right][1])/2 : null;
+
+  function flowMeasure(points, { width=0,height=0,labels,silhouette,parts=[],tail=false } = {}) {
+    const feet=meanRow(points,'footL','footR');
+    const hips=meanRow(points,'hipL','hipR');
+    const crown=isPoint(points?.headTop) ? points.headTop[1] : null;
+    const chin=isPoint(points?.chin) ? points.chin[1] : null;
+    const neck=isPoint(points?.neck) ? points.neck[1] : null;
+    const pairedFeet=feet!==null && Math.abs(points.footL[0]-points.footR[0])>0.002;
+    const heads=pairedFeet && crown!==null && chin!==null && crown<chin && chin<feet ? (feet-crown)/(chin-crown) : null;
+    const legRatio=pairedFeet && neck!==null && hips!==null && neck<hips && hips<feet ? (feet-hips)/(feet-neck) : null;
+    const tails=parts.filter((part) => part.kind==='tail').map((part) => part.index);
+    const legs=parts.filter((part) => /^(?:leg|sock|foot|shoe)$/.test(part.kind)).map((part) => part.index);
+    const tailSet=new Set(tails), legSet=new Set(legs);
+    const seenTails=new Set();
+    let left=width,right=-1,bottom=-1;
+    if (labels || silhouette) for (let i=0;i<width*height;i++) {
+      const label=labels?.[i];
+      if (tailSet.has(label)) {
+        seenTails.add(label);
+        left=Math.min(left,i%width);
+        right=Math.max(right,i%width);
+      }
+      if (legSet.size ? legSet.has(label) : silhouette?.[i]) bottom=Math.floor(i/width);
+    }
+    const marked=tail && isPoint(points?.tailL) && isPoint(points?.tailR);
+    const span=seenTails.size>=2 ? right-left+1 : marked ? Math.round(Math.abs(points.tailL[0]-points.tailR[0])*(width-1))+1 : null;
+    const markedSoles=isPoint(points?.soleL) && isPoint(points?.soleR);
+    const measuredBottom=markedSoles ? Math.round(Math.max(points.soleL[1],points.soleR[1])*(height-1)) : bottom;
+    return {heads,legRatio,span,spanRatio:span===null || !width ? null : span/width,spanMethod:seenTails.size>=2?'标签':marked?'手标':null,
+      clearance:measuredBottom<0 ? null : height-1-measuredBottom,clearanceMethod:markedSoles?'手标':legSet.size?'腿足标签':'轮廓'};
+  }
+
+  function segmentValue(x, from, to) {
+    for (let i=1;i<from.length;i++) if (x<=from[i]) return to[i-1]+(to[i]-to[i-1])*(x-from[i-1])/(from[i]-from[i-1]);
+    return to.at(-1);
+  }
+
+  function flowPlan(points, { heads, legRatio, anchor='feet', skirtOnly=false } = {}) {
+    const measures=flowMeasure(points);
+    const controlsComplete=Object.values(points).filter(isPoint).every((point) => point[0]>=0 && point[0]<=1 && point[1]>=0 && point[1]<=1);
+    if (!controlsComplete) throw new Error('关键点超出画布。');
+    if (heads==null && legRatio==null && !skirtOnly) return {source:[0,1],target:[0,1],rows:[0,1],scales:[1,1],center:0.5,points};
+    const actualHeads=measures.heads, actualLeg=measures.legRatio;
+    if (actualHeads==null || actualLeg==null) throw new Error('请校准头冠、下巴、颈根、双髋和两只可见脚底。');
+    heads ??= actualHeads;
+    legRatio ??= actualLeg;
+    if (!Number.isFinite(heads) || heads<2 || heads>12 || !Number.isFinite(legRatio) || legRatio<=0.1 || legRatio>=0.95) {
+      throw new Error('目标头身须在 2–12 之间，目标腿长须在 10%–95% 之间。');
+    }
+    const top=points.headTop[1], chin=points.chin[1], neck=points.neck[1], center=points.chin[0];
+    const hip=meanRow(points,'hipL','hipR'), feet=meanRow(points,'footL','footR');
+    const knee=meanRow(points,'kneeL','kneeR') ?? (hip+feet)/2;
+    const ankle=meanRow(points,'ankleL','ankleR') ?? feet-(feet-knee)*0.22;
+    const scale=skirtOnly ? 1 : (feet-top)/(heads*(chin-top));
+    const lockFeet=anchor!=='crown' || skirtOnly;
+    const lockCrown=anchor!=='feet' || skirtOnly;
+    const targetTop=lockCrown ? top : top+(1-scale)*(chin-top)*0.25;
+    const targetFeet=skirtOnly ? (hip-legRatio*neck)/(1-legRatio) : lockFeet ? feet : feet+(1-scale)*(feet-neck)*0.08;
+    const headScale=skirtOnly ? 1 : (targetFeet-targetTop)/(heads*(chin-top));
+    const headY=(y) => targetTop+(y-top)*headScale;
+    const targetHip=targetFeet-(targetFeet-headY(neck))*legRatio;
+    let source, target, rows, scales;
+    if (skirtOnly) {
+      const hem=isPoint(points.hem) ? points.hem[1] : (hip+knee)/2;
+      const kneeTop=knee-(knee-hem)*0.12, kneeBottom=knee+(ankle-knee)*0.18;
+      const footShift=targetFeet-feet;
+      const kneeShift=footShift*0.46;
+      // Move the knee and the ankle/sole as continuous sections, with length
+      // distributed between their protected rows.
+      const footBottom=Math.max(points.footL[1],points.footR[1]);
+      source=[0,hem,kneeTop,kneeBottom,ankle,footBottom,1];
+      target=[0,hem,kneeTop+kneeShift,kneeBottom+kneeShift,ankle+footShift,footBottom+footShift,1];
+      rows=[0,1]; scales=[1,1];
+    } else {
+      const topOrnament=top*0.62;
+      const targetKnee=targetHip+(targetFeet-targetHip)*(knee-hip)/(feet-hip);
+      const targetAnkle=ankle+(targetFeet-feet);
+      source=[0,topOrnament,top,chin,neck,hip,knee,ankle,1];
+      target=[0,headY(topOrnament),targetTop,headY(chin),headY(neck),targetHip,targetKnee,targetAnkle,1];
+      const soleAnchors = [points.footL[1],points.footR[1]].filter((y) => y>ankle && y<1).sort((a,b) => a-b);
+      for (const y of new Set(soleAnchors)) {
+        source.splice(-1,0,y);
+        target.splice(-1,0,y+targetFeet-feet);
+      }
+      if (top===0 && targetTop===0) { source.splice(1,2); target.splice(1,2); }
+      rows=[0,chin,neck+(hip-neck)*0.75,hip,knee,1];
+      const taper=Math.max(0,1-headScale);
+      scales=[headScale,headScale,1-taper*0.065,1-taper*0.036,1-taper*0.05,1];
+    }
+    if (source.some((y,i) => i && y-source[i-1]<1e-7) || target.some((y,i) => i && y-target[i-1]<1e-7)) {
+      throw new Error('锚点顺序或目标比例导致映射折回，请调整锚点或减小变化。');
+    }
+    const mapPoint=([x,y]) => [center+(x-center)*segmentValue(y,rows,scales),segmentValue(y,source,target)];
+    const mapped=Object.fromEntries(Object.entries(points).filter(([,p]) => isPoint(p)).map(([key,p]) => [key,mapPoint(p)]));
+    return {source,target,rows,scales,center,points:mapped,skirtOnly};
+  }
+
+  function sampleFlowColor(input, output, offset, width, height, x, y) {
+    const x0=Math.floor(x),y0=Math.floor(y);
+    const xx=x-x0, yy=y-y0;
+    let alpha=0,red=0,green=0,blue=0;
+    for (let j=0;j<2;j++) for (let i=0;i<2;i++) {
+      if (x0+i<0 || x0+i>=width || y0+j<0 || y0+j>=height) continue;
+      const at=((y0+j)*width+x0+i)*4;
+      const weight=(i?xx:1-xx)*(j?yy:1-yy)*input[at+3];
+      alpha+=weight;
+      red+=input[at]*weight; green+=input[at+1]*weight; blue+=input[at+2]*weight;
+    }
+    output[offset+3]=alpha;
+    if (alpha) {
+      output[offset]=red/alpha; output[offset+1]=green/alpha; output[offset+2]=blue/alpha;
+    }
+  }
+
+  function flowRender(grid, plan) {
+    const {width,height,pixels,labels,silhouette}=grid;
+    const color=new Uint8ClampedArray(pixels.length);
+    const mappedLabels=labels && new Uint8Array(labels.length);
+    const mappedSolid=silhouette && new Uint8Array(silhouette.length);
+    const lastX=Math.max(1,width-1),lastY=Math.max(1,height-1);
+    let cropped=false;
+    for (let y=0;y<height;y++) {
+      const sourceY=segmentValue(y/lastY,plan.target,plan.source);
+      const scale=segmentValue(sourceY,plan.rows,plan.scales);
+      const yy=sourceY*lastY,sy=Math.round(yy);
+      for (let x=0;x<width;x++) {
+        const sx=(plan.center+(x/lastX-plan.center)/scale)*lastX;
+        const ix=Math.round(sx), offset=y*width+x;
+        sampleFlowColor(pixels,color,offset*4,width,height,sx,yy);
+        if (ix<0 || ix>=width) continue;
+        if (mappedLabels) mappedLabels[offset]=labels[sy*width+ix];
+        if (mappedSolid) mappedSolid[offset]=silhouette[sy*width+ix];
+      }
+      if (!silhouette) continue;
+      const scaleAtSource=segmentValue(y/lastY,plan.rows,plan.scales);
+      if (scaleAtSource>1) for (let x=0;x<width;x++) if (silhouette[y*width+x]) {
+        const forward=plan.center+(x/lastX-plan.center)*scaleAtSource;
+        if (forward<0 || forward>1) cropped=true;
+      }
+    }
+    return {width,height,pixels:color,labels:mappedLabels,silhouette:mappedSolid,cropped};
+  }
+
+  function flowPatch(image, settings, base = null) {
+    const {width,height,pixels}=image;
+    const {mode,region,destination,dx=0,dy=0,scaleX=1,scaleY=1,angle=0,axis=0,feather=8,
+      side='left',fixed=0.8,restore}=settings;
+    const rect=(value) => {
+      const [x0,y0,x1,y1]=Array.isArray(value) ? value : [];
+      if ([x0,y0,x1,y1].some((v) => !Number.isFinite(v) || v<0 || v>1) || x1<=x0 || y1<=y0) {
+        throw new Error('请先框出有效范围。');
+      }
+      return [x0*width,y0*height,x1*width,y1*height];
+    };
+    const bounds=rect(region);
+    const restoreBounds=restore ? rect(restore) : null;
+    const [left,top,right,bottom]=bounds;
+    const center=[(left+right)/2,(top+bottom)/2];
+    const patch=pixels.slice(), replacement=new Uint8ClampedArray(4);
+    const edge=(x,y,box,soft=feather) => {
+      const distance=Math.min(x-box[0],y-box[1],box[2]-x,box[3]-y);
+      if (distance<0) return 0;
+      return soft<=0 ? 1 : clamp((distance+0.5)/soft,0,1);
+    };
+    const blendPixel=(at,source,weight,sourceOffset=0) => {
+      const oldAlpha=patch[at+3]*(1-weight), newAlpha=source[sourceOffset+3]*weight;
+      const sum=oldAlpha+newAlpha;
+      if (sum) for (let channel=0;channel<3;channel++) {
+        patch[at+channel]=(patch[at+channel]*oldAlpha+source[sourceOffset+channel]*newAlpha)/sum;
+      }
+      patch[at+3]=sum;
+    };
+    if (![dx,dy,scaleX,scaleY,angle,axis,feather,fixed].every(Number.isFinite) || !['edge','transform','copy'].includes(mode) ||
+        scaleX<0.05 || scaleY<0.05 || scaleX>6 || scaleY>6 || feather<0 || fixed<=0 || fixed>=1) throw new Error('局部变换参数无效。');
+    if (mode==='edge') {
+      const limit=(right-left)*fixed;
+      if (Math.abs(dx)>=limit*0.45) throw new Error('位移过大会折回，请扩大选区或减小位移。');
+      for (let y=Math.max(0,Math.ceil(top));y<Math.min(height,Math.ceil(bottom));y++) {
+        for (let x=Math.max(0,Math.ceil(left));x<Math.min(width,Math.ceil(right));x++) {
+          const fromEdge=side==='right'?right-x:x-left;
+          const ramp=clamp(fromEdge/limit,0,1);
+          const weight=1-ramp*ramp*(3-2*ramp);
+          const transition=edge(x,y,bounds,Math.max(1,feather));
+          if (!weight || !transition || !dx) continue;
+          const sx=clamp(x-dx*weight*transition,left,right-1);
+          sampleFlowColor(pixels,replacement,0,width,height,sx,y);
+          patch.set(replacement,4*(y*width+x));
+        }
+      }
+    } else {
+      const target=destination?.length===2 && destination.every((v) => Number.isFinite(v) && v>=0 && v<=1)
+        ? [destination[0]*width+dx,destination[1]*height+dy] : [center[0]+dx,center[1]+dy];
+      const rotate=([x,y],a) => [Math.cos(a)*x-Math.sin(a)*y,Math.sin(a)*x+Math.cos(a)*y];
+      const axisRad=axis*Math.PI/180, rad=angle*Math.PI/180;
+      const forward=(x,y) => {
+        const aligned=rotate([x-center[0],y-center[1]],-axisRad);
+        const projected=rotate([aligned[0]*scaleX,aligned[1]*scaleY],axisRad+rad);
+        return [target[0]+projected[0],target[1]+projected[1]];
+      };
+      const corners=[[left,top],[right,top],[left,bottom],[right,bottom]].map(([x,y]) => forward(x,y));
+      const targetRect=[Math.min(...corners.map(([x]) => x)),Math.min(...corners.map(([,y]) => y)),
+        Math.max(...corners.map(([x]) => x)),Math.max(...corners.map(([,y]) => y))];
+      if (targetRect[0]<0 || targetRect[1]<0 || targetRect[2]>width || targetRect[3]>height) throw new Error('变换后的选区会被画布裁切。');
+      if (mode==='transform') {
+        // Clear the old patch using a same-grid base when available. Otherwise extend the nearest edge.
+        for (let y=Math.ceil(top);y<Math.min(height,Math.ceil(bottom));y++) for (let x=Math.ceil(left);x<Math.min(width,Math.ceil(right));x++) {
+          const at=4*(y*width+x);
+          if (base?.length===patch.length) blendPixel(at,base,edge(x,y,bounds),at);
+          else {
+            const weights=[x-left,y-top,right-x,bottom-y];
+            const nearest=weights.indexOf(Math.min(...weights));
+            const rx=nearest===0?left-1:nearest===2?right+1:x;
+            const ry=nearest===1?top-1:nearest===3?bottom+1:y;
+            sampleFlowColor(pixels,replacement,0,width,height,clamp(rx,0,width-1),clamp(ry,0,height-1));
+            blendPixel(at,replacement,edge(x,y,bounds));
+          }
+        }
+      }
+      for (let y=Math.floor(targetRect[1]);y<Math.ceil(targetRect[3]);y++) for (let x=Math.floor(targetRect[0]);x<Math.ceil(targetRect[2]);x++) {
+        const aligned=rotate([x-target[0],y-target[1]],-axisRad-rad);
+        const [u,v]=rotate([aligned[0]/scaleX,aligned[1]/scaleY],axisRad);
+        const sx=center[0]+u,sy=center[1]+v;
+        const amount=edge(sx,sy,bounds,feather/Math.max(scaleX,scaleY));
+        if (!amount) continue;
+        sampleFlowColor(pixels,replacement,0,width,height,sx,sy);
+        blendPixel(4*(y*width+x),replacement,amount);
+      }
+    }
+    if (restoreBounds) {
+      const original=base?.length===patch.length ? base : pixels;
+      const [a,b,c,d]=restoreBounds;
+      for (let y=Math.ceil(b);y<Math.ceil(d);y++) for (let x=Math.ceil(a);x<Math.ceil(c);x++) {
+        const at=4*(y*width+x);
+        blendPixel(at,original,edge(x,y,restoreBounds),at);
+      }
+    }
+    return {width,height,pixels:patch};
+  }
+
   return Object.freeze({
+    flowMeasure, flowPlan, flowRender, flowPatch,
     buildPrompt, averageMetrics, parseGrades, cleanNotes, remapPoints, faceBox, patchBox,
     pointNames, bodyPoints, metricKeys, bodyMetrics, limits, presets,
     silhouette, autoPoints, measure, blend, targetPoints, controls, buildGrid, foldCheck, render, plan,

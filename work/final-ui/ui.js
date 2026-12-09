@@ -76,8 +76,8 @@
   const formatTitles = {'png-transparent':'透明 PNG','png-opaque':'不透明 PNG','svg':'SVG'};
   const transparencyTitles = {native:'原生透明 PNG',matte:'本地去底 PNG'};
   const correctionFields = [['saturation','饱和度'],['brightness','明度'],['contrast','对比度']];
-  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent'],layers:['图层组','layers','layers'],relight:['打光','relight','relight'],restyle:['画风迁移','swap','restyle']};
-  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点',relight:'打光卡片',restyle:'画风迁移卡片'};
+  const typeInfo = {reference:['参考图','image','ref'],generate:['图片生成','spark','gen'],result:['结果','output','output'],text:['文本','document','text'],vision:['图像识别','scan','vision'],agent:['Agent','network','agent'],layers:['图层组','layers','layers'],relight:['打光','relight','relight'],restyle:['画风迁移','swap','restyle'],'restyle-proportions':['比例调整','swap','flow-node'],'restyle-flat':['平涂设计图','layers','flow-node']};
+  const nodeMenuLabels = {reference:'图片 · 参考图',generate:'图片生成',result:'图片 · 结果',text:'文字节点',vision:'图像识别节点',agent:'Agent 节点',relight:'打光卡片',restyle:'画风迁移卡片','restyle-proportions':'比例调整','restyle-flat':'平涂设计图'};
 
   const jobsInFlight = new Map();
   const optimizingPrompts = new Set();
@@ -630,6 +630,7 @@
       tools = (image ? floatTool('preview','preview','预览',id) : '') +
         (canRepaint(node) ? floatTool('edit','repaint-open','局部重绘',id) : '') +
         (canRelight(node) ? floatTool('relight','relight-open','重新打光（按住 ⌥ 点击总是新建一张）',id) : '') +
+        (node.type==='reference' && canRestyle(node) ? floatTool('network','flow-new','画风迁移流程',id) : '') +
         (canRestyle(node) ? floatTool('swap','restyle-new','画风迁移（以此图为目标）',id) : '') +
         (canArtCoach(node) ? floatTool('wand','artcoach-open','精修去 AI 味（本机算法 · 0 次调用）',id) : '') +
         (canUpscale(node) ? floatTool('upscale','upscale-open','放大到 8K / 16K（本机超分 · 0 次调用）',id) : '') +
@@ -638,6 +639,8 @@
         (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
         (canSplitNode(node) ? floatTool('layers','layer-split','图层拆分',id) : '') +
         floatTool('copy','node-copy','复制',id);
+    } else if (node.flow && node.type==='layers') {
+      tools = floatTool('edit','flow-open','编辑分区',id) + floatTool('copy','node-copy','复制',id);
     } else if (node.type==='layers') {
       tools = floatTool('layers','layer-view','图层视图（双击）',id) +
         (maskKernel() && node.labelMap && !layerRuns.has(node.id) ? floatTool('edit','layer-edit-mask','编辑蒙版',id) : '') + floatTool('copy','node-copy','复制',id);
@@ -701,7 +704,7 @@
   }
 
   function port(node,direction) {
-    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口',restyle:'画风迁移输入端口（目标图、风格图 1–4 张）'};
+    const inputs = {layers:'角色原图输入端口','restyle-proportions':'可见层输入端口','restyle-flat':'比例图输入端口',generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口',restyle:'画风迁移输入端口（目标图、风格图 1–4 张）'};
     const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口',relight:'打光结果输出端口',restyle:'比例图输出端口'};
     const label = direction === 'in' ? inputs[node.type] : outputs[node.type] || '输出端口';
     return '<button type="button" class="port ' + direction + '" data-port="' + direction + '" aria-label="' + esc(node.name + ' ' + label) + '" aria-haspopup="menu" title="' +
@@ -923,6 +926,7 @@
 
   function nodeVisualKey(node) {
     const common = [node.name,node.type,node.pin,node.mark || '',node.color || ''];
+    if (node.flow) return common.concat(flowVisualKey(node));
     if (node.type==='generate') {
       return common.concat(node.fields.subject,node.ratio,node.resolution,node.outputFormat,variantsOf(node),
         promptBindings(node).flatMap(({id,name,role}) => [id,name,role]));
@@ -984,13 +988,16 @@
     nodeElement.dataset.node = node.id;
     nodeElement.setAttribute('aria-label',node.name + ' · ' + label);
     nodeElement.className = 'node ' + type + (node.type==='vision' && node.text?' has-result':'') + (node.type==='relight' && relightRuns.has(node.id)?' is-running':'') + (active?' selected':'') + (hoverRef===node.id?' mentioned':'');
+    nodeElement.classList.toggle('is-restyle-flow',Boolean(node.flow));
     nodeElement.tabIndex = 0;
     nodeElement.style.cssText = 'left:' + node.x + 'px;top:' + node.y + 'px;--pin:' + pin(node) + (node.type==='text' && node.color ? ';--note-color:' + node.color : '');
     applyCardBox(nodeElement,node);
 
     let content;
     let cardClass = '';
-    if (node.type === 'generate') {
+    if (node.flow && node.type!=='reference') {
+      content = flowCard(node);
+    } else if (node.type === 'generate') {
       content = '<div class="gen-body"><span class="empty-mark">' + icon('image') + '</span></div>';
     } else if (node.type === 'vision') {
       content = '<div class="note-body"><p class="item-note vision-status">' + esc(visionStatus(node)) + '</p>' +
@@ -1044,8 +1051,8 @@
       '</header>' +
       '<div class="node-card' + cardClass + '">' + content + '</div>' +
       (node.mark ? '<span class="mark-badge ' + (node.mark==='ok' ? 'ok' : 'ng') + '" title="' + (node.mark==='ok' ? '已标为 OK' : '已标为 NG') + '">' + icon(node.mark==='ok' ? 'check' : 'close') + '</span>' : '') +
-      (node.type!=='reference' && node.type!=='layers'?port(node,'in'):'') +
-      ((node.type==='result' && !canSeeImage(node)) || node.type==='layers'?'':port(node,'out')) +
+      (node.type!=='reference' && (node.type!=='layers' || node.flow)?port(node,'in'):'') +
+      ((node.type==='result' && !canSeeImage(node)) || (node.type==='layers' && !node.flow)?'':port(node,'out')) +
       (active?selectedExtras(node):'');
     loadCardImages(nodeElement);
     return nodeElement;
@@ -1416,7 +1423,8 @@
     renderRelightPanel();
     const node = selected?.kind === 'node' ? lookup(selected.id) : null;
     const splitting = Boolean(layerSplit && node && layerSplit.id===node.id);
-    const kind = splitting ? 'split' : node?.type==='generate' ? 'generate' : node?.type==='agent' ? 'agent' : '';
+    const flow = node && flowNav(node);
+    const kind = flow ? 'flow' : splitting ? 'split' : node?.type==='generate' ? 'generate' : node?.type==='agent' ? 'agent' : '';
     promptBar.hidden = !kind || editorOpen();
     if (layerView) renderLayerView();
     if (!kind || editorOpen()) {
@@ -1425,7 +1433,7 @@
       return;
     }
     promptBar.dataset.kind = kind;
-    setDetails(kind==='split' ? splitHtml(node) : kind==='agent' ? agentBarHtml(node) : barHtml(node));
+    setDetails(kind==='flow' ? flow : kind==='split' ? splitHtml(node) : kind==='agent' ? agentBarHtml(node) : barHtml(node));
     loadCardImages(details);
     positionBar();
     if (kind!=='generate') dockNodeAboveBar(node);
@@ -1720,6 +1728,7 @@
       (image ? row('new-vision-from','连接图像识别','scan') : '') +
       (canSplitNode(node) ? row('layer-split','图层拆分','layers') : '') +
       (canRelight(node) ? row('relight-open','重新打光','relight') : '') +
+      (node.type==='reference' && canRestyle(node) ? row('flow-new','画风迁移流程','network') : '') +
       (canRestyle(node) ? row('restyle-new','画风迁移','swap') : '') +
       (canArtCoach(node) ? row('artcoach-open','精修去 AI 味','wand','0 次调用') : '') +
       (canUpscale(node) ? row('upscale-open','放大到 8K / 16K','upscale','0 次调用') : '') +
@@ -1923,6 +1932,7 @@
 
   function openRepaint(node) {
     if (!canRepaint(node)) return;
+    if (node.type==='result' && node.flow) return openFlowRepaint(node);
     if (!localGenerationEndpoint) return toast('请在本机预览中使用局部重绘');
     const id = esc(node.id);
     showDialog('局部重绘 · ' + node.name,
@@ -2336,6 +2346,7 @@
 
   function fileForNode(node) {
     if (!node || node.status==='running') return;
+    if (node.type==='result' && node.flow) return openFlowEditor(node);
     if (dialog.open) dialog.close();
     fileTarget = {id:node.id};
     fileInput.accept = referenceFileTypes;
@@ -2796,6 +2807,7 @@
   }
 
   async function generate(node, retryResult, prepared) {
+    if (node?.type==='generate' && node.flow) return openFlowEditor(node);
     if (!node || jobsInFlight.has(node.id)) return;
     const job = retryResult?.job ?? prepared ?? G.buildJob(state,node.id);
     if (!job.references.length && !job.textReferences?.length && !Object.values(job.fields).some((value) => value.trim())) throw new Error('请先填写提示词或连接参考素材');
@@ -4044,6 +4056,7 @@
   }
 
   function openLayerView(node) {
+    if (node?.flow) return openFlowLayers(node);
     if (!node || node.type!=='layers' || layerEditor) return;
     layerView = {nodeId:node.id,solo:false,token:0,paintKey:'',repaint:null,confirmDelete:null,stale:false};
     layerBitmaps.clear();
@@ -4657,6 +4670,7 @@
 
   let editorOpening = false;
   async function openLayerEditor(node,stepNumber=1,options = {}) {
+    if (node?.flow) return openFlowLayers(node);
     if (!node || node.type!=='layers' || !maskKernel() || layerEditor || editorOpening) return;
     const source = lookup(node.sourceId);
     if (!canSeeImage(source)) return toast('找不到原图，无法编辑蒙版');
@@ -5471,6 +5485,7 @@
     if (!keepMenuOpen.has(command)) closePopover();
     // K4: a menu can outlive its node (deleted, undone); node actions then do nothing.
     if (nodeActions.has(command) && !node) { closePopover(); return; }
+    if (command.startsWith('flow-')) return flowAction(command,node,value,control);
     switch (command) {
       case 'new-menu': return openNewMenu(control);
       case 'new':
@@ -6929,7 +6944,10 @@
     } else {
       body = '<div class="template-list"><div class="template-card"><div class="template-art" aria-hidden="true">' + icon('network') + '</div><div><strong>雨夜信使</strong>' +
         '<p class="item-note">角色参考 + 场景参考 → 图片生成 → 结果预览。载入后接在当前内容下方，可撤销。</p>' +
-        '<button type="button" class="button" data-action="template-load" data-value="demo">' + icon('plus') + '载入画布</button></div></div></div>';
+        '<button type="button" class="button" data-action="template-load" data-value="demo">' + icon('plus') + '载入画布</button></div></div>' +
+        '<div class="template-card"><div class="template-art" aria-hidden="true">' + icon('layers') + '</div><div><strong>画风迁移流程</strong>' +
+        '<p class="item-note">角色原图 → 图层组 → 比例调整 → 平涂设计图 → 生图 → 定稿</p>' +
+        '<button type="button" class="button" data-action="flow-new">' + icon('plus') + '创建空流程</button></div></div></div>';
     }
     sidePanel.innerHTML = head + '<div class="panel-body">' + body + '</div>';
     renderAssetGrid();
@@ -6991,6 +7009,8 @@
     persistNow();
     toast('已载入「' + config.title + '」');
   }
+
+  /* RESTYLE_FLOW_UI */
 
   // ---- right-hand Agent panel: the agent only proposes, "应用" does the editing ----
   const agentSuggestions = [
@@ -8165,7 +8185,9 @@
     $('#drop-overlay').hidden = true;
     const files = event.dataTransfer.files;
     const node = lookup(event.target.closest(nodeSelector)?.dataset.node);
-    if (node?.type === 'text' && files.length === 1 && isTextDocument(files[0])) {
+    if (node?.flow && files.length === 1 && ['reference','generate'].includes(node.type)) {
+      flowDrop(node,files[0],event.target.closest('[data-flow-slot]')?.dataset.flowSlot).catch(report);
+    } else if (node?.type === 'text' && files.length === 1 && isTextDocument(files[0])) {
       anchorDocument(node,files[0]).catch(report);
     } else {
       importReferences(files,{point:worldPoint(localPoint(event.clientX,event.clientY))}).catch(report);

@@ -146,3 +146,53 @@ test('多张风格图：提示词写明同一位画师，单张时不写', () =>
   const one = W.buildPrompt({ notes: '', detail: 'balanced', styleNames: ['画风脸部'] });
   assert.doesNotMatch(one, /同一位画师/);
 });
+
+test('分段变形对齐原图和标签，固定双脚并返回目标比例', () => {
+  const fixture = {headTop:[0.52,0.155],chin:[0.512,0.27191],neck:[0.512,0.2892],
+    hipL:[0.435,0.475],hipR:[0.589,0.475],kneeL:[0.435,0.66173],kneeR:[0.59,0.66173],
+    footL:[0.466,0.9065],footR:[0.567,0.903]};
+  const plan = W.flowPlan(fixture,{heads:6.8,legRatio:0.7088,anchor:'both'});
+  const result = W.flowMeasure(plan.points);
+  near(result.heads,6.8,1e-8,'头身');
+  near(result.legRatio,0.7088,1e-8,'腿长');
+  near(plan.points.footL[1],fixture.footL[1],1e-8,'左脚');
+  near(plan.points.footR[1],fixture.footR[1],1e-8,'右脚');
+  const width=40,height=80, labels=new Uint8Array(width*height),pixels=new Uint8ClampedArray(width*height*4);
+  for (let y=13;y<73;y++) for (let x=12;x<26;x++) {
+    const i=y*width+x;
+    labels[i]=x<20?11:12;
+    pixels.set([labels[i],0,80,255],i*4);
+  }
+  const warped=W.flowRender({width,height,pixels,labels,silhouette:labels.map((n) => n?255:0)},plan);
+  assert.equal(warped.cropped,false);
+  assert.ok(warped.labels.includes(11) && warped.labels.includes(12));
+  for (let i=0;i<labels.length;i++) {
+    assert.equal(Boolean(warped.labels[i]),Boolean(warped.silhouette[i]));
+    if (warped.labels[i]) assert.ok(warped.pixels[i*4+3]>=64);
+  }
+  assert.equal(W.flowMeasure({...fixture,footR:undefined}).legRatio,null);
+  assert.throws(() => W.flowPlan({...fixture,kneeL:[0.4,0.98],kneeR:[0.6,0.99]},{heads:8,legRatio:0.7}),/折回/);
+  const expansive=W.flowPlan(fixture,{heads:3,legRatio:0.7,anchor:'both'});
+  assert.equal(W.flowRender({width,height,pixels,labels,silhouette:new Uint8Array(width*height).fill(255)},expansive).cropped,true);
+});
+
+test('尾缘位移、双轴指段变换和旋转复制只修改各自的风险区', () => {
+  const width=100,height=100,pixels=new Uint8ClampedArray(width*height*4);
+  for (let i=0;i<width*height;i++) pixels.set([i%width,Math.floor(i/width),i%255,255],i*4);
+  const frame={width,height,pixels};
+  const original=pixels.slice();
+  const edge=W.flowPatch(frame,{mode:'edge',region:[0.05,0.15,0.35,0.5],dx:6,feather:3});
+  const fit=W.flowPatch(frame,{mode:'transform',region:[0.2,0.25,0.4,0.45],scaleX:0.55,scaleY:0.57,axis:16,feather:2});
+  const copy=W.flowPatch(frame,{mode:'copy',region:[0.1,0.2,0.2,0.3],destination:[0.7,0.7],angle:22,scaleX:0.7,scaleY:0.7,feather:0});
+  assert.notDeepEqual(edge.pixels,original);
+  assert.notDeepEqual(fit.pixels,original);
+  assert.notDeepEqual(copy.pixels,original);
+  for (const [result,limits] of [[edge,[5,15,35,50]],[fit,[20,25,40,45]],[copy,[64,64,76,76]]]) {
+    assert.equal(result.width,width);
+    for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+      if (x>=limits[0] && x<limits[2] && y>=limits[1] && y<limits[3]) continue;
+      const i=(y*width+x)*4;
+      assert.deepEqual(result.pixels.subarray(i,i+4),original.subarray(i,i+4));
+    }
+  }
+});

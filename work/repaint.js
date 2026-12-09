@@ -127,5 +127,28 @@
     };
   }
 
-  globalThis.CanvasRepaint = Object.freeze({ mount });
+  function adoptPixels(original, candidate, effective, selection) {
+    if (original.length!==candidate.length || effective.length*4!==original.length || selection.length!==effective.length) {
+      throw new Error('底稿、候选和蒙版须使用同一像素网格。');
+    }
+    const output=original.slice();
+    for (let i=0;i<effective.length;i++) {
+      if (!effective[i] || !selection[i]) continue;
+      const at=i*4;
+      if (selection[i]===255) {
+        output.set(candidate.subarray(at,at+4),at);
+        continue;
+      }
+      const weight=selection[i]/255;
+      const oldAlpha=original[at+3]*(1-weight), newAlpha=candidate[at+3]*weight;
+      const alpha=oldAlpha+newAlpha;
+      output[at+3]=alpha;
+      if (alpha) for (let channel=0;channel<3;channel++) {
+        output[at+channel]=(original[at+channel]*oldAlpha+candidate[at+channel]*newAlpha)/alpha;
+      }
+    }
+    return output;
+  }
+
+  globalThis.CanvasRepaint = Object.freeze({ mount, adoptPixels });
 })();

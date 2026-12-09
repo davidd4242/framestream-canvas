@@ -416,3 +416,46 @@ with TemporaryDirectory(prefix='verify-repaint-') as temp:
             if top <= y < bottom:
                 assert row[left*4:right*4] == replacement * (right-left)
         print('4600x7000 PSD-style flattened PNG exact outside and dimensionally intact:', round(monotonic()-start, 1), 'seconds', flush=True)
+
+    preview_request = {'source': request['source'], 'mask': request['mask']}
+    before = len(calls)
+    status, mime, body = http(preview_request, endpoint='/repaint/preview-mask')
+    assert status == 200 and mime == 'image/png' and len(calls) == before, (status, body[:150])
+    effective_path = path/'effective-preview.png'
+    effective_path.write_bytes(body)
+    effective, ew, eh = decode(effective_path, 'gray', 1)
+    assert (ew, eh) == (97, 121) and any(0 < weight < 255 for weight in effective)
+    auto = http(request)
+    as_is = http({**request, 'mask': as_data(effective_path), 'maskMode': 'as-is'})
+    assert auto[0] == as_is[0] == 200 and auto[2] == as_is[2], (auto[0], as_is[0], as_is[2][:150])
+    assert len(calls) == before + 2
+    result = path/'preview-check-result.png'
+    result.write_bytes(as_is[2])
+    output, _, _ = decode(result)
+    original, _, _ = decode(source_path)
+    for i, weight in enumerate(effective):
+        if weight == 0:
+            assert output[4*i:4*i+4] == original[4*i:4*i+4]
+
+    exif_weights = bytearray(24*32)
+    exif_weights[-5:] = bytes([25, 75, 125, 175, 225])
+    soft = png(path/'exif-soft.png', 24, 32, exif_weights, 'gray')
+    exif_job = {'source': as_data(portrait, 'image/jpeg'), 'mask': as_data(soft), 'maskMode': 'as-is'}
+    assert http(exif_job, endpoint='/repaint/preview-mask')[0] == 200
+    exif_preview = path/'exif-effective.png'
+    exif_preview.write_bytes(http(exif_job, endpoint='/repaint/preview-mask')[2])
+    assert decode(exif_preview, 'gray', 1) == (bytes(exif_weights), 24, 32)
+    assert len(calls) == before + 2
+    old_grid = png(path/'exif-old-grid.png', 32, 24, exif_weights, 'gray')
+    assert http({**exif_job,'mask':as_data(old_grid)}, endpoint='/repaint/preview-mask')[0] == 422
+    rgba_mask = png(path/'rgba-mask.png', 24, 32, bytes([50,50,50,255])*24*32)
+    assert http({**exif_job,'mask':as_data(rgba_mask)}, endpoint='/repaint/preview-mask')[0] == 422
+    assert http({**exif_job,'maskMode':'invalid'}, endpoint='/repaint/preview-mask')[0] == 400
+    backend.GENERATION_SLOT.acquire()
+    try:
+        status, _, body = http(request)
+        assert status == 429 and '已有图片正在生成' in json.loads(body)['error']
+        assert http(preview_request, endpoint='/repaint/preview-mask')[0] == 200
+    finally:
+        backend.GENERATION_SLOT.release()
+    print('通过：预览 0 次模型调用，自动羽化与原样实际贴回一致，EXIF 网格和保护区像素保持。', flush=True)
