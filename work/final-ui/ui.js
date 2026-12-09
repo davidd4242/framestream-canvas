@@ -145,6 +145,12 @@
   let snapGrid = false;
   let hideEdges = false;
   let nodeClip = null;
+  // 复制节点时同时往系统剪贴板写入这个标记，粘贴时据此判断剪贴板里是不是这次复制的节点。
+  let nodeClipToken = null;
+  // 框选 / ⇧点选得到的多选（两张及以上时生效；单选仍用 selected）。
+  const groupSel = new Set();
+  let groupBar = null;
+  let marqueeEl = null;
   let panelKind = null;
   let libraryCategory = '全部';
   let librarySearch = '';
@@ -157,6 +163,14 @@
   let agentMessages = [];
   let agentChatRun = null;
   let agentContextOff = false;
+  // 侧栏对话的模型 / 推理强度 / 自动执行（存在本机）。
+  const chatSettings = (() => {
+    try { return {agentModel:'',agentEffort:'',auto:true,...JSON.parse(localStorage.getItem('canvas-agent-chat') || '{}')}; }
+    catch { return {agentModel:'',agentEffort:'',auto:true}; }
+  })();
+  function saveChatSettings() {
+    try { localStorage.setItem('canvas-agent-chat',JSON.stringify(chatSettings)); } catch { /* storage is optional */ }
+  }
   let recognition = null;
   let voiceTarget = null;
   const assetUrls = new Map();
@@ -455,6 +469,7 @@
     $('#grid').style.backgroundSize = spacing + 'px ' + spacing + 'px';
     $('#grid').style.backgroundPosition = (x % spacing) + 'px ' + (y % spacing) + 'px';
     positionBar();
+    positionGroupBar();
     if (panning) updateMiniViewport();
     else drawMini();
   }
@@ -685,7 +700,7 @@
   }
 
   function port(node,direction) {
-    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口',restyle:'画风迁移输入端口（目标图、风格图）'};
+    const inputs = {generate:'参考输入端口',result:'生成结果输入端口',text:'文本输入端口',vision:'图像识别输入端口',agent:'Agent 输入端口',relight:'打光源图输入端口',restyle:'画风迁移输入端口（目标图、风格图 1–4 张）'};
     const outputs = {vision:'识别文本输出端口',agent:'Agent 文本输出端口',relight:'打光结果输出端口',restyle:'比例图输出端口'};
     const label = direction === 'in' ? inputs[node.type] : outputs[node.type] || '输出端口';
     return '<button type="button" class="port ' + direction + '" data-port="' + direction + '" aria-label="' + esc(node.name + ' ' + label) + '" aria-haspopup="menu" title="' +
@@ -725,6 +740,90 @@
 
   const agentEffortTitles = {minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大',ultra:'Ultra'};
 
+  // 模型 / 推理强度：节点用自己的设置，侧栏对话用 chatSettings；「自动」时显示解析后的实际值。
+  function agentModelOf(target) {
+    return agentCatalog?.models.find(({id}) => id===(target.agentModel || agentCatalog.defaultModel));
+  }
+  function agentModelLabel(target) {
+    const model = agentModelOf(target);
+    return model ? (model.label || model.id) : (target.agentModel || '自动模型');
+  }
+  function agentEffortLabel(target) {
+    const value = target.agentEffort || agentModelOf(target)?.defaultEffort || '';
+    return value ? '推理 ' + (agentEffortTitles[value] || value) : '推理 自动';
+  }
+
+  function agentMenuHtml(kind,target,id) {
+    const loading = !agentCatalog ? '<p class="item-note">' + esc(agentCatalogError || '正在读取本机 Codex 模型…') + '</p>' +
+      (agentCatalogError ? menuItem('reload-agent-models','重试加载',id) : '') : '';
+    if (kind==='model') {
+      return '<div class="menu-title">Codex 模型</div>' + loading +
+        (agentCatalog ? menuItem('set-agent-model','自动 · ' + (agentCatalog.defaultModel || '默认'),id,'',!target.agentModel) +
+          agentCatalog.models.map((model) => menuItem('set-agent-model',model.label || model.id,id,model.id,target.agentModel===model.id)).join('') : '');
+    }
+    const model = agentModelOf(target);
+    return '<div class="menu-title">推理强度</div>' + loading +
+      (agentCatalog ? menuItem('set-agent-effort','自动 · ' + (agentEffortTitles[model?.defaultEffort] || model?.defaultEffort || '默认'),id,'',!target.agentEffort) +
+        (model?.efforts || []).map((effort) => menuItem('set-agent-effort',agentEffortTitles[effort] || effort,id,effort,target.agentEffort===effort)).join('') : '');
+  }
+
+  function agentSettingsTarget(id) {
+    return id==='__chat' ? chatSettings : lookup(id);
+  }
+
+  function openAgentMenu(anchor,id,kind) {
+    const target = agentSettingsTarget(id);
+    if (!target) return;
+    if (currentMenu?.kind==='agent-' + kind && currentMenu.id===id) return closePopover();
+    loadAgentCatalog();
+    placeMenu(anchor,agentMenuHtml(kind,target,id),{kind:'agent-' + kind,id,up:true});
+  }
+
+  function setAgentSetting(id,key,value) {
+    const target = agentSettingsTarget(id);
+    if (!target) return;
+    if (id!=='__chat') checkpoint();
+    target[key] = value || '';
+    if (key==='agentModel' && target.agentEffort && !agentModelOf(target)?.efforts.includes(target.agentEffort)) target.agentEffort = '';
+    closePopover();
+    if (id==='__chat') { saveChatSettings(); renderAgent(); return; }
+    renderGraph();
+    renderBar();
+    persist();
+  }
+
+  // 选中 Agent 节点时，卡片下方的填空栏。
+  function agentBarHtml(node) {
+    const id = esc(node.id);
+    const busy = agentRuns.has(node.id);
+    const flag = (key,label,title) => '<button type="button" class="bar-pill toggle-pill' + (node[key]!==false ? ' on' : '') + '" data-action="agent-flag" data-id="' + id +
+      '" data-value="' + key + '" aria-pressed="' + (node[key]!==false) + '" title="' + esc(title) + '"><i class="dot"></i><span>' + label + '</span></button>';
+    return '<label class="field main-prompt agent-prompt"><textarea aria-label="Agent 指令" data-agent-id="' + id +
+        '" placeholder="输入要 Agent 处理的任务，例如：看看画布上的角色，写一段生图提示词（⌘↩ 运行）" spellcheck="false">\n' + esc(node.instruction) + '</textarea></label>' +
+      (node.error ? '<p class="item-note agent-error">' + esc(node.error) + '</p>' : '') +
+      '<div class="bar-bottom">' +
+        '<button type="button" class="bar-pill" data-action="agent-model-menu" data-id="' + id + '" aria-haspopup="menu" title="选择 Codex 模型">' + icon('network') + '<span>' + esc(agentModelLabel(node)) + '</span>' + icon('chevron') + '</button>' +
+        '<button type="button" class="bar-pill" data-action="agent-effort-menu" data-id="' + id + '" aria-haspopup="menu" title="推理强度">' + icon('sliders') + '<span>' + esc(agentEffortLabel(node)) + '</span>' + icon('chevron') + '</button><i class="bar-sep"></i>' +
+        flag('agentCanvas','读整张画布','没连线也把画布上的节点和缩略图一起发给 Agent') +
+        flag('agentOutput','输出到文本','运行完把结果写进下游的文本节点（没有就新建）') +
+        '<span class="bar-spacer"></span>' +
+        (busy ? '<button type="button" class="send-pill running" data-action="cancel-agent" data-id="' + id + '" aria-label="取消 Agent">' + icon('stop') + '<span>取消</span></button>' :
+          '<button type="button" class="send-pill" data-action="run-agent" data-id="' + id + '" aria-label="运行 Agent"><span class="send-mode">运行</span><span class="send-arrow">' + icon('arrowup') + '</span></button>') +
+      '</div>';
+  }
+
+  function focusAgentBar(node) {
+    if (!node) return;
+    if (!(selected?.kind==='node' && selected.id===node.id)) setSelection('node',node.id);
+    loadAgentCatalog();
+    requestAnimationFrame(() => {
+      const field = $('textarea[data-agent-id]',details);
+      if (!field) return;
+      field.focus({preventScroll:true});
+      field.setSelectionRange(field.value.length,field.value.length);
+    });
+  }
+
   function agentPicker(node) {
     const model = effectiveAgentModel(node);
     const catalog = agentCatalog?.models || [];
@@ -763,6 +862,12 @@
     }).finally(() => {
       agentCatalogRequest = null;
       refreshAgentPicker();
+      if (['agent-model','agent-effort'].includes(currentMenu?.kind)) {
+        const target = agentSettingsTarget(currentMenu.id);
+        if (target) popover.innerHTML = agentMenuHtml(currentMenu.kind.slice(6),target,currentMenu.id);
+      }
+      if (state) { renderGraph(); if (lookup(selected?.id)?.type==='agent' && !$('textarea[data-agent-id]:focus',details)) renderBar(); }
+      if (agentOpen) renderAgentTools();
     });
   }
 
@@ -823,7 +928,7 @@
     }
     if (node.type==='text') return common.concat(G.textContent(state,node.id),node.document?.name,Boolean(node.document),editingNote===node.id);
     if (node.type==='vision') return common.concat(visionStatus(node),node.text,visionRuns.has(node.id),visionOutput(node)?.id || '');
-    if (node.type==='agent') return common.concat(node.instruction,node.agentModel,node.agentEffort,node.text,node.error,agentRuns.has(node.id));
+    if (node.type==='agent') return common.concat(node.instruction,node.agentModel,node.agentEffort,node.text,node.error,agentRuns.has(node.id),Boolean(agentCatalog));
     if (node.type==='layers') {
       return common.concat(node.width,node.height,node.stage || '',layerRuns.get(node.id)?.kind || '',layerCompare?.id===node.id && layerCompare.before,
         layerList(node).flatMap((layer) => [layer.id,layer.name,layer.status,layerVisible(layer),layer.dataUrl ? layer.dataUrl.length : 0,layer.rawDataUrl ? layer.rawDataUrl.length : 0,layer.error || '',layer.attempts || 0,layer.alignmentWarning || '']));
@@ -833,8 +938,9 @@
       return common.concat(source?.id || '',source?.name || '',relightRunText(node),relightRuns.has(node.id));
     }
     if (node.type==='restyle') {
-      const {target,style} = G.restyleSources(state,node.id);
-      return common.concat(target?.id || '',target?.name || '',target?.dataUrl?.length || 0,style?.id || '',style?.name || '',style?.dataUrl?.length || 0,JSON.stringify([node.restyle?.strength,node.restyle?.preset]));
+      const {target,style,styles} = G.restyleSources(state,node.id);
+      return common.concat(target?.id || '',target?.name || '',target?.dataUrl?.length || 0,style?.id || '',style?.name || '',style?.dataUrl?.length || 0,
+        styles.map((item) => item.id + ':' + (item.dataUrl?.length || 0)).join(','),JSON.stringify([node.restyle?.strength,node.restyle?.preset,node.restyle?.ratioFrom]));
     }
     return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),node.artCoach?.strength ?? '',node.artCoach?.version || '',
       node.original?.id || '',node.upscale?.width || 0,upscaleRuns.has(node.id) ? upscaleText(node) : '',
@@ -897,10 +1003,10 @@
           '<div class="gen-brief note-preview note-scroll" data-id="' + id + '" aria-label="文本内容">' + notePreview(node) + '</div>') +
         (node.document ? '<div class="note-attachment" title="' + esc(node.document.name) + '">' + icon('document') + '<span>' + esc(node.document.name) + '</span></div>' : '') + '</div>';
     } else if (node.type==='agent') {
-      const setting = [node.agentModel || '自动模型',node.agentEffort && (agentEffortTitles[node.agentEffort] || node.agentEffort)].filter(Boolean).join(' · ');
+      const setting = agentModelLabel(node) + ' · ' + agentEffortLabel(node);
       content = '<div class="note-body"><p class="item-note vision-status">' + esc(setting) + '</p>' +
         '<button type="button" class="gen-brief note-preview agent-instruction" data-action="edit-agent" data-id="' + id + '" aria-label="编辑 Agent 指令">' + agentInstruction(node) + '</button>' +
-        (node.error || node.text ? '<p class="item-note agent-result-preview">' + esc((node.error || node.text).slice(0,140)) + '</p>' : '') +
+        (node.error || node.text ? '<div class="agent-output note-scroll' + (node.error ? ' is-error' : '') + '" aria-label="Agent 输出">' + cardText(node.error || node.text,'连到文本节点查看全文') + '</div>' : '') +
         '<div class="note-actions">' + agentButton(node) + '</div></div>';
     } else if (node.type==='layers') {
       content = layersCard(node);
@@ -955,6 +1061,8 @@
 
   function renderGraph() {
     if (!state) return;
+    for (const id of groupSel) if (!lookup(id)) groupSel.delete(id);
+    if (groupSel.size<2) groupSel.clear();
     const live = new Set();
     for (const node of state.nodes) {
       live.add(node.id);
@@ -986,6 +1094,7 @@
         if (element.style.top!==node.y+'px') element.style.top = node.y+'px';
         applyCardBox(element,node);
       }
+      renderedCards.get(node.id)?.element.classList.toggle('group-selected',groupSel.has(node.id));
     }
     for (const [id,view] of renderedCards) if (!live.has(id)) {
       view.element.remove();
@@ -999,6 +1108,7 @@
     drawEdges();
     drawMini();
     positionBar();
+    positionGroupBar();
   }
 
   function customSize(node) {
@@ -1304,7 +1414,7 @@
     renderRelightPanel();
     const node = selected?.kind === 'node' ? lookup(selected.id) : null;
     const splitting = Boolean(layerSplit && node && layerSplit.id===node.id);
-    const kind = splitting ? 'split' : node?.type==='generate' ? 'generate' : '';
+    const kind = splitting ? 'split' : node?.type==='generate' ? 'generate' : node?.type==='agent' ? 'agent' : '';
     promptBar.hidden = !kind || editorOpen();
     if (layerView) renderLayerView();
     if (!kind || editorOpen()) {
@@ -1313,7 +1423,7 @@
       return;
     }
     promptBar.dataset.kind = kind;
-    setDetails(kind==='split' ? splitHtml(node) : barHtml(node));
+    setDetails(kind==='split' ? splitHtml(node) : kind==='agent' ? agentBarHtml(node) : barHtml(node));
     loadCardImages(details);
     positionBar();
     if (kind!=='generate') dockNodeAboveBar(node);
@@ -1328,7 +1438,7 @@
     const node = lookup(selected?.id);
     if (!node) return;
     const canvasW = canvas.clientWidth;
-    const barW = Math.max(280,Math.min(promptBar.dataset.kind==='generate' ? 680 : 520,canvasW - 16));
+    const barW = Math.max(280,Math.min(['generate','agent'].includes(promptBar.dataset.kind) ? 680 : 520,canvasW - 16));
     promptBar.style.width = barW + 'px';
     const {w,h} = dimensionsOf(node);
     const {x,y,scale} = state.view;
@@ -1425,6 +1535,7 @@
   }
 
   function setSelection(kind,id) {
+    groupSel.clear();
     selected = id ? {kind,id} : null;
     if (layerSplit && layerSplit.id!==id) layerSplit = null;
     if (layerSel && layerSel.id!==id) layerSel = null;
@@ -2357,7 +2468,12 @@
     if (dialog.open && node?.type==='text' && anchors) anchors.innerHTML = visionAnchors(node);
   }
 
+  // Agent 不再用全屏弹窗：编辑改在卡片下方的填空栏里。
   function openAgentDialog(node) {
+    return focusAgentBar(node);
+  }
+
+  function legacyAgentDialog(node) {
     showDialog('Agent · ' + node.name,'<label class="field"><span>Agent 指令</span><textarea class="note-editor" data-agent-id="' + esc(node.id) +
       '" placeholder="输入要 Codex 处理的任务">\n' + esc(node.instruction) + '</textarea></label>' +
       '<div class="agent-picker" id="agent-picker">' + agentPicker(node) + '</div>' +
@@ -2394,33 +2510,104 @@
     renderGraph();
   }
 
+  // 画布节点的精简描述，发给 Agent 当上下文（不含图片本身）。
+  function agentNodeSummary(item,extra=false) {
+    const summary = {id:item.id,type:item.type,name:item.name};
+    if (item.type==='generate' && item.fields?.subject) summary.prompt = item.fields.subject.slice(0,400);
+    if (item.type==='agent' && item.instruction) summary.prompt = item.instruction.slice(0,400);
+    const text = item.type==='text' ? G.textContent(state,item.id) : item.type==='relight' && relightMath() ? CanvasRelightMath.caption(item.relight) : item.text;
+    if (typeof text==='string' && text.trim()) summary.text = text.trim().slice(0,400);
+    if (extra) {
+      const {w,h} = dimensionsOf(item);
+      Object.assign(summary,{x:Math.round(item.x),y:Math.round(item.y),w:Math.round(w),h:Math.round(h),status:String(item.status || '')});
+      if (item.type==='generate') Object.assign(summary,{ratio:String(item.ratio || ''),resolution:String(item.resolution || ''),count:variantsOf(item)});
+    }
+    return summary;
+  }
+
+  async function shrinkImage(dataUrl,max=512) {
+    // 用 <img> 解码：页面的 CSP 不一定允许 fetch(data:)。
+    const bitmap = new Image();
+    bitmap.src = dataUrl;
+    await bitmap.decode();
+    const scale = Math.min(1,max/Math.max(bitmap.width,bitmap.height));
+    const surface = Object.assign(document.createElement('canvas'),{width:Math.max(1,Math.round(bitmap.width*scale)),height:Math.max(1,Math.round(bitmap.height*scale))});
+    const context = surface.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0,0,surface.width,surface.height);
+    context.drawImage(bitmap,0,0,surface.width,surface.height);
+    return surface.toDataURL('image/jpeg',0.85);
+  }
+
+  // 读整张画布：节点概览 + 没连线的图片缩略图（连线的输入排在前面，合计不超过 16 张）。
+  async function agentCanvasContext(node,inputs) {
+    const linked = new Set(state.edges.filter((edge) => edge.target===node.id).map((edge) => edge.source));
+    const canvasInfo = {
+      self:node.id,
+      nodes:state.nodes.slice(0,120).map((item) => ({...agentNodeSummary(item),...(linked.has(item.id) ? {linked:true} : {})})),
+      edges:state.edges.slice(0,400).map(({source,target,role}) => ({source,target,role:String(role || '')})),
+    };
+    const taken = new Set(inputs.references.map((item) => item.id));
+    const room = Math.max(0,Math.min(8,16-inputs.references.length));
+    const thumbs = [];
+    for (const item of state.nodes) {
+      if (thumbs.length>=room) break;
+      if (item.id===node.id || taken.has(item.id) || !canSeeImage(item)) continue;
+      try { thumbs.push({name:'画布：' + item.name,role:'Agent 参考图',dataUrl:await shrinkImage(item.dataUrl)}); }
+      catch { /* 读不出的图跳过 */ }
+    }
+    return {canvasInfo,thumbs};
+  }
+
+  // 输出到文本：确保 Agent 右侧连着一个文本节点（文本节点自动显示 Agent 输出）。
+  function ensureAgentText(node) {
+    const existing = state.edges.filter((edge) => edge.source===node.id && edge.role==='Agent 输出').map((edge) => lookup(edge.target)).find((item) => item?.type==='text');
+    if (existing) return existing;
+    const {w} = dimensionsOf(node);
+    const {node:text} = step(() => G.createAtWireEnd(state,node.id,'out',{x:node.x+w+110,y:node.y+cardSize/2},'text'));
+    text.y = node.y;
+    text.name = node.name + ' · 输出';
+    return text;
+  }
+
   async function runCanvasAgent(node) {
     if (node?.type!=='agent' || agentRuns.has(node.id)) return;
     if (!node.instruction.trim()) {
-      openAgentDialog(node);
+      focusAgentBar(node);
       return toast('请先输入 Agent 指令');
     }
     const controller = new AbortController();
     const {signal} = controller;
-    const inputs = G.agentInputs(state,node.id);
-    const job = {instruction:node.instruction,model:node.agentModel,effort:node.agentEffort,...inputs};
     agentRuns.set(node.id,controller);
     node.status = 'running';
     node.error = '';
     refreshNote(node);
+    if (lookup(selected?.id)===node) renderBar();
     try {
+      const inputs = G.agentInputs(state,node.id);
+      const job = {instruction:node.instruction,model:node.agentModel,effort:node.agentEffort,texts:inputs.texts,references:inputs.references};
+      if (node.agentCanvas!==false) {
+        const {canvasInfo,thumbs} = await agentCanvasContext(node,inputs);
+        job.canvas = canvasInfo;
+        job.references = [...inputs.references,...thumbs];
+      }
+      if (signal.aborted) return;
       const text = await R.runAgent(job,{signal});
       if (signal.aborted || lookup(node.id)!==node) return;
       node.text = text;
       node.status = 'ready';
-      toast('Agent 已返回文本');
+      if (node.agentOutput!==false) {
+        const output = ensureAgentText(node);
+        renderGraph();
+        toast('Agent 已返回，结果写进了「' + output.name + '」');
+      } else toast('Agent 已返回文本');
     } catch (error) {
       if (signal.aborted || lookup(node.id)!==node) return;
       node.status = 'error';
       node.error = error.message || 'Agent 运行失败，请重试。';
       report(error);
     } finally {
-      agentRuns.delete(node.id);
+      if (agentRuns.get(node.id)===controller) agentRuns.delete(node.id);
       if (lookup(node.id)===node) {
         refreshNote(node);
         if (node.status==='ready') persistNow();
@@ -2674,11 +2861,11 @@
     toast('已取消生成');
   }
 
-  function removeNode(node) {
+  function removeNode(node,batch=false) {
     closePopover();
     if (!node || !lookup(node.id)) return;
     if (drag?.id===node.id) endPointer({pointerId:drag.pointer},true);
-    checkpoint();
+    if (!batch) checkpoint();
     visionRuns.get(node.id)?.abort();
     agentRuns.get(node.id)?.abort();
     repaintRuns.get(node.id)?.abort();
@@ -2700,6 +2887,7 @@
     if (selected?.id===node.id) selected = null;
     if (editingNote===node.id) editingNote = null;
     if (refPick?.gen===node.id) exitMode();
+    if (batch) return;
     renderGraph();
     renderBar();
     updateBanner();
@@ -2802,7 +2990,152 @@
       return reveal(copy);
     }
     nodeClip = G.copyNodes(state,[node.id]);
+    writeClipToken();
     toast('已复制「' + node.name + '」，按 ⌘V 粘贴');
+  }
+
+  // 覆盖系统剪贴板里之前的图片 / 文字，否则 ⌘V 会先粘贴那些旧内容。
+  function writeClipToken() {
+    const token = 'frameflow-nodes:' + Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+    nodeClipToken = navigator.clipboard?.writeText ? token : null;
+    navigator.clipboard?.writeText?.(token).catch(() => { if (nodeClipToken===token) nodeClipToken = null; });
+  }
+
+  function copyGroup(ids) {
+    if (!hasFn(G,'copyNodes')) return toast('需要更新内核后才能复制多个节点');
+    nodeClip = G.copyNodes(state,ids);
+    writeClipToken();
+    toast('已复制 ' + ids.length + ' 个节点，按 ⌘V 粘贴');
+  }
+
+  // ---- 多选：框选、整组移动 / 复制 / 删除 / 对齐 ----
+  function currentIds() {
+    if (groupSel.size) return [...groupSel];
+    return selected?.kind==='node' ? [selected.id] : [];
+  }
+
+  function setGroup(ids) {
+    const list = [...new Set(ids)].filter((id) => lookup(id));
+    if (list.length<2) return setSelection(list.length ? 'node' : null,list[0] || null);
+    setSelection(null,null);
+    for (const id of list) groupSel.add(id);
+    renderGraph();
+  }
+
+  function groupBounds() {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const id of groupSel) {
+      const node = lookup(id);
+      if (!node) continue;
+      const {w,h} = dimensionsOf(node);
+      left = Math.min(left,node.x); top = Math.min(top,node.y);
+      right = Math.max(right,node.x+w); bottom = Math.max(bottom,node.y+h);
+    }
+    return left===Infinity ? null : {left,top,right,bottom};
+  }
+
+  function positionGroupBar() {
+    if (!state || groupSel.size<2) { if (groupBar) groupBar.hidden = true; return; }
+    if (!groupBar) {
+      groupBar = document.createElement('div');
+      groupBar.className = 'group-bar';
+      groupBar.setAttribute('role','toolbar');
+      groupBar.setAttribute('aria-label','多选操作');
+      groupBar.addEventListener('click',(event) => {
+        const button = event.target.closest('button[data-group]');
+        if (!button) return;
+        const ids = [...groupSel];
+        if (button.dataset.group==='copy') copyGroup(ids);
+        else if (button.dataset.group==='delete') deleteGroup();
+        else alignGroup(button.dataset.group);
+      });
+      canvas.append(groupBar);
+    }
+    if (groupBar.dataset.count!==String(groupSel.size)) {
+      groupBar.dataset.count = String(groupSel.size);
+      groupBar.innerHTML = '<span class="group-count">已选 ' + groupSel.size + ' 个</span>' +
+        '<button type="button" data-group="copy">复制</button>' +
+        '<button type="button" data-group="left" title="左边缘对齐">左对齐</button>' +
+        '<button type="button" data-group="top" title="上边缘对齐">顶对齐</button>' +
+        '<button type="button" data-group="row" title="按左右顺序等间距排开">横向等距</button>' +
+        '<button type="button" data-group="column" title="按上下顺序等间距排开">纵向等距</button>' +
+        '<button type="button" data-group="delete" class="danger">删除</button>';
+    }
+    groupBar.hidden = false;
+    const box = groupBounds();
+    if (!box) return;
+    const {x,y,scale} = state.view;
+    const half = groupBar.offsetWidth/2;
+    const center = Math.max(half+8,Math.min(canvas.clientWidth-half-8,(box.left+box.right)/2*scale+x));
+    // 优先放在整组上方；上方放不下就放下方；整组比画面还高时固定在顶部，不压住底部的小地图和缩放条。
+    const barH = groupBar.offsetHeight;
+    const above = box.top*scale+y-barH-14, below = box.bottom*scale+y+14;
+    const top = above>=64 ? above : below+barH<=visibleHeight()-72 ? below : 64;
+    groupBar.style.left = center + 'px';
+    groupBar.style.top = top + 'px';
+  }
+
+  function deleteGroup() {
+    const doomed = [...groupSel].map((id) => lookup(id)).filter(Boolean);
+    if (!doomed.length) return;
+    askConfirm('删除 ' + doomed.length + ' 个节点','选中的 ' + doomed.length + ' 个节点和它们的连线会一起删除，可以用 ⌘Z 撤销。','删除')
+      .then((accepted) => {
+        if (!accepted) return;
+        checkpoint();
+        for (const node of doomed) if (lookup(node.id)) removeNode(node,true);
+        groupSel.clear();
+        renderGraph();
+        renderBar();
+        updateBanner();
+        persist();
+        toast('已删除 ' + doomed.length + ' 个节点');
+      });
+  }
+
+  function alignGroup(mode) {
+    const nodes = [...groupSel].map((id) => lookup(id)).filter(Boolean);
+    if (nodes.length<2) return;
+    step(() => alignNodes(nodes,mode));
+    renderGraph();
+  }
+
+  function alignNodes(nodes,mode) {
+    {
+      if (mode==='left' || mode==='top') {
+        const key = mode==='left' ? 'x' : 'y';
+        const edge = Math.min(...nodes.map((node) => node[key]));
+        for (const node of nodes) node[key] = edge;
+        return;
+      }
+      const horizontal = mode==='row';
+      const key = horizontal ? 'x' : 'y';
+      const size = (node) => horizontal ? dimensionsOf(node).w : dimensionsOf(node).h;
+      const sorted = [...nodes].sort((a,b) => a[key]-b[key]);
+      const start = sorted[0][key];
+      const end = Math.max(...sorted.map((node) => node[key]+size(node)));
+      const total = sorted.reduce((sum,node) => sum+size(node),0);
+      const gap = Math.max(24,(end-start-total)/(sorted.length-1));
+      let at = start;
+      for (const node of sorted) { node[key] = at; at += size(node)+gap; }
+    }
+  }
+
+  function drawMarquee(box) {
+    if (!marqueeEl) {
+      marqueeEl = document.createElement('div');
+      marqueeEl.className = 'marquee';
+      canvas.append(marqueeEl);
+    }
+    const left = Math.min(box.start.x,box.point.x), top = Math.min(box.start.y,box.point.y);
+    const right = Math.max(box.start.x,box.point.x), bottom = Math.max(box.start.y,box.point.y);
+    Object.assign(marqueeEl.style,{left:left+'px',top:top+'px',width:(right-left)+'px',height:(bottom-top)+'px'});
+    const a = worldPoint({x:left,y:top}), b = worldPoint({x:right,y:bottom});
+    box.hits = state.nodes.filter((node) => {
+      const {w,h} = dimensionsOf(node);
+      return node.x<b.x && node.x+w>a.x && node.y<b.y && node.y+h>a.y;
+    }).map((node) => node.id);
+    const lit = new Set([...box.base,...box.hits]);
+    for (const [id,view] of renderedCards) view.element.classList.toggle('group-selected',lit.has(id));
   }
 
   function pasteClip(at) {
@@ -2813,7 +3146,8 @@
     try { ids = step(() => G.pasteNodes(state,nodeClip,spot)); }
     catch (error) { return report(error); }
     const first = lookup(ids?.[0]);
-    if (first) { setSelection('node',first.id); reveal(first); }
+    if (first && ids.length>1) { reveal(first); setGroup(ids); }
+    else if (first) { setSelection('node',first.id); reveal(first); }
     else renderGraph();
     toast('已粘贴 ' + (ids?.length || 0) + ' 个节点');
   }
@@ -5016,14 +5350,14 @@
 
   const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
     'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
-    'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','vision-output','vision-copy','run-agent','edit-agent','anchor-document','download-document','detach-document',
+    'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','vision-output','vision-copy','run-agent','edit-agent','agent-model-menu','agent-effort-menu','agent-flag','cancel-agent','anchor-document','download-document','detach-document',
     'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-run','upscale-open','upscale-run','focus-ref','mention','edit-prompt','upload-node',
     'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
     'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
     'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
     'layer-edit-mask-one','layer-edit-fill-one','camera-clear-all']);
   // Openers toggle themselves and in-place updaters keep their popover on screen, so these do not close it first.
-  const keepMenuOpen = new Set(['artcoach-run','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
+  const keepMenuOpen = new Set(['agent-model-menu','agent-effort-menu','chat-model-menu','chat-effort-menu','artcoach-run','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
     'share-menu','search-open','ref-role','set-ratio','set-resolution','set-output-format','camera-clear-all']);
 
   function focusPrompt() {
@@ -5364,7 +5698,24 @@
         if (dialog.open) dialog.close();
         return runCanvasAgent(node);
       case 'reload-agent-models': return loadAgentCatalog(true);
-      case 'edit-agent': return openAgentDialog(node);
+      case 'edit-agent': return focusAgentBar(node);
+      case 'agent-model-menu': return openAgentMenu(control,node.id,'model');
+      case 'agent-effort-menu': return openAgentMenu(control,node.id,'effort');
+      case 'agent-flag': {
+        if (!['agentCanvas','agentOutput'].includes(value)) return;
+        checkpoint();
+        node[value] = node[value]===false;
+        renderBar();
+        return persist();
+      }
+      case 'cancel-agent': {
+        agentRuns.get(node.id)?.abort();
+        agentRuns.delete(node.id);
+        node.status = node.text ? 'ready' : 'waiting';
+        refreshNote(node);
+        renderBar();
+        return toast('已取消 Agent');
+      }
       case 'anchor-document': return chooseDocument(node);
       case 'download-document': return downloadDocument(node);
       case 'detach-document':
@@ -5476,6 +5827,16 @@
         return renderAgent();
       case 'agent-suggest': return agentSend(value);
       case 'agent-apply': return applyAgentAction(Number(control.dataset.msg),Number(control.dataset.index));
+      case 'agent-confirm': return confirmAgentAction(Number(control.dataset.msg),Number(control.dataset.index));
+      case 'agent-undo': return undoAgentMessage(Number(control.dataset.msg));
+      case 'agent-auto':
+        chatSettings.auto = !chatSettings.auto;
+        saveChatSettings();
+        return renderAgent();
+      case 'set-agent-model': return setAgentSetting(id,'agentModel',value);
+      case 'set-agent-effort': return setAgentSetting(id,'agentEffort',value);
+      case 'chat-model-menu': return openAgentMenu(control,'__chat','model');
+      case 'chat-effort-menu': return openAgentMenu(control,'__chat','effort');
       case 'agent-context':
         agentContextOff = !agentContextOff;
         return renderAgent();
@@ -5525,9 +5886,9 @@
   let restyleEditor = null;
 
   function restyleInputs(card) {
-    const {target,style} = G.restyleSources(state,card.id);
+    const {target,style,styles} = G.restyleSources(state,card.id);
     const usable = (node) => node && canSeeImage(node) ? {name:node.name,dataUrl:node.dataUrl} : null;
-    return {target:usable(target),style:usable(style)};
+    return {target:usable(target),style:usable(style),styles:styles.filter((node) => canSeeImage(node)).map((node) => ({id:node.id,name:node.name,dataUrl:node.dataUrl}))};
   }
 
   function restyleCardHtml(node) {
@@ -5535,7 +5896,8 @@
     const sources = G.restyleSources(state,node.id);
     const slot = (source,label) => '<div class="rs-slot">' + (source && canSeeImage(source) ? '<img alt="" data-image-node="' + esc(source.id) + '">' : '<span>连接' + label + '</span>') + '<small>' + label + '</small></div>';
     const params = G.normalizeRestyle(node.restyle);
-    return '<div class="rl-card"><div class="rs-slots">' + slot(sources.target,'目标图') + slot(sources.style,'风格图') + '</div>' +
+    const styleLabel = sources.styles.length > 1 ? '风格图 ×' + sources.styles.length : '风格图';
+    return '<div class="rl-card"><div class="rs-slots">' + slot(sources.target,'目标图') + slot(sources.style,styleLabel) + '</div>' +
       '<footer class="rl-cardfoot"><span>比例强度 ' + Math.round(params.strength*100) + '% · 0 次调用</span>' +
       '<button type="button" data-action="restyle-open" data-id="' + id + '">打开</button></footer></div>';
   }
@@ -6538,18 +6900,57 @@
     ['看看下一步做什么','spark','请看一下当前画布内容，帮我判断最清晰的下一步创作方向。'],
     ['找点视觉灵感','style','请基于这个项目，帮我发散几个有潜力的视觉方向。'],
   ];
-  const actionTitles = {'create-text':'新建文本节点','create-generate':'新建图片生成节点','set-prompt':'修改提示词'};
+  const actionTitles = {'create-text':'新建文本节点','create-generate':'新建图片生成节点','create-agent':'新建 Agent 节点','create-restyle':'新建画风迁移节点',
+    connect:'连线',disconnect:'断开连线','set-prompt':'修改提示词','set-params':'修改参数','set-text':'修改文字',move:'移动节点',arrange:'排版',focus:'定位节点',
+    delete:'删除节点','run-generate':'生成图片','run-vision':'识别图像','run-agent':'运行 Agent 节点'};
+  const actionIcons = {'create-text':'document','create-generate':'image','create-agent':'network','create-restyle':'swap',connect:'link',disconnect:'link',
+    'set-prompt':'edit','set-params':'fit','set-text':'edit',move:'fit',arrange:'fit',focus:'fit',delete:'trash','run-generate':'spark','run-vision':'scan','run-agent':'spark'};
+  const arrangeNames = {left:'左对齐',top:'顶对齐',row:'横向等距',column:'纵向等距'};
 
   function agentContextNode() {
     return selected?.kind==='node' ? lookup(selected.id) : null;
   }
 
   function actionCard(action,messageIndex,index) {
-    const detail = action.type==='create-text' ? action.text : action.prompt;
-    const target = action.type==='set-prompt' ? lookup(action.nodeId)?.name : action.name;
-    return '<div class="agent-action"><span class="aa-icon">' + icon(action.type==='create-text' ? 'document' : action.type==='set-prompt' ? 'edit' : 'image') + '</span>' +
-      '<div class="aa-text"><strong>' + esc(actionTitles[action.type] || '建议') + (target ? ' · ' + esc(target) : '') + '</strong><small>' + esc(String(detail || '').slice(0,90)) + '</small></div>' +
-      '<button type="button" class="aa-apply" data-action="agent-apply" data-msg="' + messageIndex + '" data-index="' + index + '"' + (action.applied ? ' disabled' : '') + '>' + (action.applied ? '已应用' : '应用') + '</button></div>';
+    const message = agentMessages[messageIndex];
+    const nameOf = (value) => { const node = lookup(agentRefId(message,value)); return node ? node.name : String(value || ''); };
+    const target = action.name || (action.nodeId ? nameOf(action.nodeId) : action.sourceId ? nameOf(action.sourceId) + ' → ' + nameOf(action.targetId) : '');
+    const detail = action.type==='arrange' ? (arrangeNames[action.mode] || action.mode) + ' · ' + (action.nodeIds || []).map(nameOf).join('、') :
+      action.type==='set-params' ? [action.ratio,action.resolution,action.count && action.count + ' 张'].filter(Boolean).join(' · ') :
+      action.type==='connect' && action.role ? '角色：' + action.role :
+      action.text || action.prompt || action.instruction || '';
+    const ids = ' data-msg="' + messageIndex + '" data-index="' + index + '"';
+    let control;
+    if (action.state==='done') control = '<span class="aa-state">已执行</span>';
+    else if (action.state==='undone') control = '<span class="aa-state">已撤销</span>';
+    else if (action.state==='failed') control = '<span class="aa-state failed" title="' + esc(action.error || '') + '">失败</span>';
+    else if (costlyAgentActions.has(action.type)) {
+      const node = lookup(agentRefId(message,action.nodeId));
+      const label = action.type==='delete' ? '确认删除' : action.type==='run-generate' ? '调用 ' + (node?.type==='generate' ? variantsOf(node) : 1) + ' 次' :
+        action.type==='run-vision' ? '调用 1 次' : '运行（Codex）';
+      control = '<button type="button" class="aa-apply' + (action.type==='delete' ? ' danger' : ' costly') + '" data-action="agent-confirm"' + ids + '>' + label + '</button>';
+    } else control = '<button type="button" class="aa-apply" data-action="agent-apply"' + ids + '>应用</button>';
+    return '<div class="agent-action' + (action.state==='failed' ? ' is-failed' : '') + '"><span class="aa-icon">' + icon(actionIcons[action.type] || 'edit') + '</span>' +
+      '<div class="aa-text"><strong>' + esc(actionTitles[action.type] || '动作') + (target ? ' · ' + esc(target) : '') + '</strong><small>' +
+        esc(action.state==='failed' ? action.error || '' : String(detail).slice(0,90)) + '</small></div>' + control + '</div>';
+  }
+
+  function agentSummary(message,index) {
+    const done = message.actions.filter((action) => action.state==='done' && !costlyAgentActions.has(action.type)).length;
+    const waiting = message.actions.filter((action) => action.state==='pending' && costlyAgentActions.has(action.type)).length;
+    if (!done && !waiting) return '';
+    return '<div class="agent-summary">' + (done ? '已执行 ' + done + ' 步' : '') + (done && waiting ? '，' : '') + (waiting ? waiting + ' 项等你确认' : '') +
+      (message.undo ? '<button type="button" class="aa-undo" data-action="agent-undo" data-msg="' + index + '">撤销</button>' : '') + '</div>';
+  }
+
+  function renderAgentTools() {
+    const tools = $('#agent-tools');
+    if (!tools) return;
+    tools.innerHTML = '<button type="button" class="agent-pill" data-action="chat-model-menu" aria-haspopup="menu" title="Codex 模型">' + esc(agentModelLabel(chatSettings)) + icon('chevron') + '</button>' +
+      '<button type="button" class="agent-pill" data-action="chat-effort-menu" aria-haspopup="menu" title="推理强度">' + esc(agentEffortLabel(chatSettings)) + icon('chevron') + '</button>' +
+      '<button type="button" class="agent-pill toggle-pill' + (chatSettings.auto ? ' on' : '') + '" data-action="agent-auto" aria-pressed="' + chatSettings.auto + '" title="打开后，建节点、连线、改参数、排版直接执行；删除和生成仍要你确认"><i class="dot"></i>自动执行</button>';
+    const hint = $('.agent-hint');
+    if (hint) hint.textContent = chatSettings.auto ? '编辑直接执行，生图和删除先确认' : '每条建议点「应用」才执行';
   }
 
   function renderAgent() {
@@ -6561,15 +6962,18 @@
     const fullButton = $('[data-action="agent-full"]');
     fullButton.setAttribute('aria-pressed',String(agentFull));
     if (!agentOpen) return;
+    renderAgentTools();
+    loadAgentCatalog();
     const body = $('#agent-body');
     if (!agentMessages.length && !agentChatRun) {
-      body.innerHTML = '<div class="agent-welcome"><h2>今天一起创作点什么？</h2><p class="item-note">Agent 能读懂画布，给出建议并替你准备节点；真正生图仍由你点击发送。</p>' +
+      body.innerHTML = '<div class="agent-welcome"><h2>今天一起创作点什么？</h2><p class="item-note">Agent 能读懂画布，直接替你建节点、连线、改提示词和排版；生图、识别和删除会先让你确认。</p>' +
         agentSuggestions.map(([title,mark,text]) => '<button type="button" class="suggest-card" data-action="agent-suggest" data-value="' + esc(text) + '">' + icon(mark) +
           '<span><strong>' + title + '</strong><small>' + esc(text) + '</small></span>' + icon('arrow') + '</button>').join('') + '</div>';
     } else {
       body.innerHTML = agentMessages.map((message,index) => message.role==='user' ?
         '<div class="msg user"><p>' + esc(message.text) + '</p></div>' :
         '<div class="msg bot' + (message.error ? ' error' : '') + '"><p>' + esc(message.text || (message.actions?.length ? '我准备了这些建议：' : '（没有内容）')) + '</p>' +
+          (message.actions?.length ? agentSummary(message,index) : '') +
           (message.actions || []).map((action,actionIndex) => actionCard(action,index,actionIndex)).join('') + '</div>').join('') +
         (agentChatRun ? '<div class="msg bot pending"><p>正在思考…</p></div>' : '');
       body.scrollTop = body.scrollHeight;
@@ -6597,10 +7001,8 @@
     return {
       canvas:{
         selected:attach ? [node.id] : [],
-        nodes:state.nodes.slice(0,80).map((item) => ({id:item.id,type:item.type,name:item.name,
-          ...(item.type==='generate' && item.fields.subject ? {prompt:item.fields.subject.slice(0,400)} : {}),
-          ...(item.type==='text' && item.text ? {text:item.text.slice(0,400)} : {}),
-          ...(item.type==='relight' ? {lighting:relightMath() ? CanvasRelightMath.caption(item.relight) : ''} : {})})),
+        nodes:state.nodes.slice(0,120).map((item) => agentNodeSummary(item,true)),
+        edges:state.edges.slice(0,400).map(({source,target,role}) => ({source,target,role:String(role || '')})),
       },
       references:attach && canSeeImage(node) ? [{name:node.name,dataUrl:node.dataUrl}] : [],
     };
@@ -6629,11 +7031,14 @@
       const payload = {
         messages:agentMessages.slice(-40).map(({role,text:value}) => ({role,text:String(value || '').slice(0,4000)})).filter((message) => message.text),
         ...canvasContext(),
-        model:'',effort:'',
+        model:chatSettings.agentModel || '',effort:chatSettings.agentEffort || '',
       };
       const result = await callAgentChat(payload,{signal:controller.signal});
       if (controller.signal.aborted) return;
-      agentMessages.push({role:'assistant',text:String(result?.text || ''),actions:(Array.isArray(result?.actions) ? result.actions : []).map((item) => ({...item,applied:false}))});
+      const message = {role:'assistant',text:String(result?.text || ''),refs:{},actions:(Array.isArray(result?.actions) ? result.actions : []).map((item) => ({...item,state:'pending'}))};
+      agentMessages.push(message);
+      // 自动执行：不花调用次数的动作直接执行（合成一步撤销）；删除和运行留给用户确认。
+      if (chatSettings.auto && message.actions.length) runAgentActions(message,message.actions.map((_item,index) => index));
     } catch (error) {
       agentMessages.push({role:'assistant',text:controller.signal.aborted ? '已取消。' : (error.message || 'Agent 出错，请重试。'),error:!controller.signal.aborted});
     } finally {
@@ -6642,37 +7047,135 @@
     }
   }
 
-  // Applying an action edits the graph through one undo step and never starts a generation.
-  function applyAgentAction(messageIndex,index) {
-    const action = agentMessages[messageIndex]?.actions?.[index];
-    if (!action || action.applied || !state) return;
-    let target;
-    try {
-      step(() => {
-        const spot = freeSpot();
-        if (action.type==='create-text') {
-          target = G.addNode(state,'text',{name:String(action.name || 'Agent 笔记'),text:String(action.text || ''),x:spot.x,y:spot.y});
-        } else if (action.type==='create-generate') {
-          target = G.addNode(state,'generate',{name:String(action.name || '图片生成'),fields:{subject:String(action.prompt || '')},ratio:action.ratio,resolution:action.resolution,x:spot.x,y:spot.y});
-          for (const id of Array.isArray(action.referenceIds) ? action.referenceIds : []) {
-            if (lookup(id) && G.canConnect(state,id,target.id)) G.connect(state,id,target.id);
-          }
-        } else if (action.type==='set-prompt') {
-          target = lookup(action.nodeId);
-          if (target?.type!=='generate') throw new Error('目标节点已不存在，或不是图片生成节点');
-          target.fields.subject = String(action.prompt || '');
-        } else {
-          throw new Error('暂不支持这种建议');
+  // ---- 侧栏 Agent 动作执行器 ----
+  const costlyAgentActions = new Set(['delete','run-generate','run-vision','run-agent']);
+
+  function agentRefId(message,value) {
+    return typeof value==='string' && Object.hasOwn(message.refs || {},value) ? message.refs[value] : value;
+  }
+
+  // 只改画布数据，不发起任何调用；失败抛出中文原因。
+  function mutateByAgent(message,action) {
+    const need = (value,types,label='节点') => {
+      const node = lookup(agentRefId(message,value));
+      if (!node) throw new Error('找不到' + label + (typeof value==='string' && value.startsWith('$') ? '（' + value + ' 还没建出来）' : ''));
+      if (types && !types.includes(node.type)) throw new Error('「' + node.name + '」不是' + types.map((type) => typeInfo[type]?.[0] || type).join('或') + '节点');
+      return node;
+    };
+    const spot = () => Number.isFinite(action.x) && Number.isFinite(action.y) ? {x:action.x,y:action.y} : freeSpot();
+    const created = (node) => { if (action.ref) message.refs[action.ref] = node.id; return node; };
+    switch (action.type) {
+      case 'create-text': { const at = spot(); return created(G.addNode(state,'text',{name:action.name,text:action.text,x:at.x,y:at.y})); }
+      case 'create-agent': { const at = spot(); return created(G.addNode(state,'agent',{name:action.name,instruction:action.instruction,x:at.x,y:at.y})); }
+      case 'create-restyle': { const at = spot(); return created(G.addNode(state,'restyle',{name:action.name,x:at.x,y:at.y})); }
+      case 'create-generate': {
+        const at = spot();
+        const node = created(G.addNode(state,'generate',{name:action.name,fields:{subject:action.prompt},...(action.ratio ? {ratio:action.ratio} : {}),...(action.resolution ? {resolution:action.resolution} : {}),x:at.x,y:at.y}));
+        for (const ref of action.referenceIds || []) {
+          const source = lookup(agentRefId(message,ref));
+          if (source && G.canConnect(state,source.id,node.id)) G.connect(state,source.id,node.id);
         }
-      });
-    } catch (error) {
-      return report(error);
+        return node;
+      }
+      case 'connect': {
+        const source = need(action.sourceId), target = need(action.targetId);
+        if (!G.canConnect(state,source.id,target.id)) throw new Error('「' + source.name + '」不能连到「' + target.name + '」');
+        G.connect(state,source.id,target.id,action.role || undefined);
+        return target;
+      }
+      case 'disconnect': {
+        const source = need(action.sourceId), target = need(action.targetId);
+        const edges = state.edges.filter((edge) => edge.source===source.id && edge.target===target.id);
+        if (!edges.length) throw new Error('这两个节点之间没有连线');
+        for (const edge of edges) G.removeEdge(state,edge.id);
+        return target;
+      }
+      case 'set-prompt': {
+        const node = need(action.nodeId,['generate','agent','text']);
+        if (node.type==='generate') node.fields.subject = action.prompt;
+        else if (node.type==='agent') node.instruction = action.prompt;
+        else node.text = action.prompt;
+        return node;
+      }
+      case 'set-text': { const node = need(action.nodeId,['text']); node.text = action.text; return node; }
+      case 'set-params': {
+        const node = need(action.nodeId,['generate']);
+        if (action.ratio && action.ratio!=='custom') node.ratio = action.ratio;
+        if (action.resolution) node.resolution = action.resolution;
+        if (Number.isInteger(action.count)) node.variants = Math.max(1,Math.min(4,action.count));
+        return node;
+      }
+      case 'move': { const node = need(action.nodeId); node.x = action.x; node.y = action.y; return node; }
+      case 'arrange': {
+        const nodes = [...new Set((action.nodeIds || []).map((value) => need(value)))];
+        alignNodes(nodes,action.mode);
+        return nodes[0];
+      }
+      case 'focus': return need(action.nodeId);
+      default: throw new Error('暂不支持这种动作');
     }
-    action.applied = true;
-    setSelection('node',target.id);
-    reveal(target);
+  }
+
+  function runAgentActions(message,indexes) {
+    const free = indexes.filter((index) => message.actions[index]?.state==='pending' && !costlyAgentActions.has(message.actions[index].type));
+    if (!free.length) return renderAgent();
+    let last = null, done = 0;
+    step(() => {
+      for (const index of free) {
+        const action = message.actions[index];
+        try {
+          last = mutateByAgent(message,action) || last;
+          action.state = 'done';
+          done++;
+        } catch (error) {
+          action.state = 'failed';
+          action.error = error.message || '执行失败';
+        }
+      }
+    });
+    message.undo = done ? JSON.stringify(G.snapshotGraph(state)) : '';
+    renderGraph();
+    if (last && lookup(last.id)) { setSelection('node',last.id); reveal(last); }
+    else renderBar();
     renderAgent();
-    toast('已应用：' + (actionTitles[action.type] || '建议') + '（⌘Z 可撤销）');
+  }
+
+  function applyAgentAction(messageIndex,index) {
+    const message = agentMessages[messageIndex];
+    if (!message?.actions?.[index] || !state) return;
+    message.refs ||= {};
+    runAgentActions(message,[index]);
+    const action = message.actions[index];
+    if (action.state==='done') toast('已应用：' + (actionTitles[action.type] || '动作') + '（⌘Z 可撤销）');
+    else if (action.state==='failed') toast('没能执行：' + action.error);
+  }
+
+  // 删除和运行：用户在卡片上点确认后才执行。
+  async function confirmAgentAction(messageIndex,index) {
+    const message = agentMessages[messageIndex];
+    const action = message?.actions?.[index];
+    if (!action || action.state!=='pending' || !costlyAgentActions.has(action.type)) return;
+    const node = lookup(agentRefId(message,action.nodeId));
+    const fail = (text) => { action.state = 'failed'; action.error = text; renderAgent(); };
+    if (!node) return fail('找不到节点');
+    action.state = 'done';
+    renderAgent();
+    if (action.type==='delete') return removeNode(node);
+    setSelection('node',node.id);
+    reveal(node);
+    if (action.type==='run-generate') { if (node.type!=='generate') return fail('不是图片生成节点'); return generate(node); }
+    if (action.type==='run-vision') { if (node.type!=='vision') return fail('不是图像识别节点'); return describeNode(node); }
+    if (action.type==='run-agent') { if (node.type!=='agent') return fail('不是 Agent 节点'); return runCanvasAgent(node); }
+  }
+
+  function undoAgentMessage(messageIndex) {
+    const message = agentMessages[messageIndex];
+    if (!message?.undo) return;
+    if (JSON.stringify(G.snapshotGraph(state))!==message.undo) return toast('画布在这之后又改过，请用 ⌘Z 逐步撤销');
+    applyHistory(-1);
+    message.undo = '';
+    for (const action of message.actions) if (action.state==='done' && !costlyAgentActions.has(action.type)) action.state = 'undone';
+    renderAgent();
   }
 
   // The panel column changes the canvas width: keep the view centre where it was.
@@ -6913,9 +7416,12 @@
     if (current.kind==='move') {
       const node = lookup(current.id);
       if (node && current.moved) {
-        node.x = current.initial.x;
-        node.y = current.initial.y;
+        for (const item of current.group || [{id:node.id,...current.initial}]) {
+          const member = lookup(item.id);
+          if (member) { member.x = item.x; member.y = item.y; }
+        }
         history.discard();
+        if (current.group) { current.moved = false; endPointer({pointerId:current.pointer},true); renderGraph(); return; }
       }
       current.moved = false;
       endPointer({pointerId:current.pointer},true);
@@ -6936,6 +7442,15 @@
     endPointer({pointerId:current.pointer},true);
   }
 
+  // Agent 填空栏：⌘↩ / Ctrl↩ 运行。
+  document.addEventListener('keydown',(event) => {
+    if (event.key!=='Enter' || !(event.metaKey || event.ctrlKey) || event.isComposing) return;
+    const field = event.target instanceof Element ? event.target.closest('textarea[data-agent-id]') : null;
+    if (!field || !details.contains(field)) return;
+    event.preventDefault();
+    runCanvasAgent(lookup(field.dataset.agentId)).catch(report);
+  });
+
   document.addEventListener('keydown',(event) => {
     // F3: keys that belong to an IME composition (confirming or cancelling a candidate) are not shortcuts.
     if (event.isComposing || event.keyCode===229) return;
@@ -6950,6 +7465,7 @@
       else if (layerSplit) exitSplit();
       else if (refPick || focusEdit) exitMode();
       else if (editingNote) endNoteEdit();
+      else if (groupSel.size) setSelection(null,null);
       else if (relightCard()) closeRelightPanel(true);
       else if (libraryPickFor) { libraryPickFor = null; renderPanel(); }
       else if (agentFull) { agentFull = false; renderAgent(); }
@@ -6977,8 +7493,9 @@
     }
     // ⌘C copies the selected node (unless the user is selecting text somewhere).
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase()==='c' && !typing(event.target) && !dialog.open &&
-        selected?.kind==='node' && !String(getSelection())) {
+        (selected?.kind==='node' || groupSel.size>1) && !String(getSelection())) {
       event.preventDefault();
+      if (groupSel.size>1) return copyGroup([...groupSel]);
       const target = lookup(selected.id);
       if (target) copyNode(target);
       return;
@@ -6988,13 +7505,14 @@
       event.preventDefault();
       spaceHeld = true;
       document.body.classList.add('pan-ready');
-    } else if ((event.key==='Delete' || event.key==='Backspace') && selected) {
+    } else if ((event.key==='Delete' || event.key==='Backspace') && (selected || groupSel.size>1)) {
       // F2: only when focus is on the canvas, the page body or a node card (not a button or menu).
       const focus = event.target;
       // 没有图片的卡面本身是按钮：点它选中卡片后焦点留在按钮上，也算在卡片上。
       if (!(focus===document.body || focus===document.documentElement || focus===canvas ||
-          (focus instanceof Element && (focus.matches(nodeSelector) || (focus.matches(emptyMediaSelector) && focus.closest(nodeSelector)?.dataset.node===selected.id))))) return;
+          (focus instanceof Element && (focus.matches(nodeSelector) || (focus.matches(emptyMediaSelector) && focus.closest(nodeSelector)?.dataset.node===selected?.id))))) return;
       event.preventDefault();
+      if (groupSel.size>1) { deleteGroup(); return; }
       if (selected.kind==='node') {
         const doomed = lookup(selected.id);
         // 打光结果在打光任务里是逐张请求的：删掉一张已失败 / 已完成的结果不会取消任务，不用确认。
@@ -7087,8 +7605,19 @@
     const canPan = event.button===1 || (event.button===0 && (spaceHeld || panTool || touchPan));
     if (canPan) {
       closePopover();
-      drag = {kind:'pan',point,initial:{...state.view},pointer:event.pointerId,touch:event.pointerType==='touch',travel:0};
+      const pan = {kind:'pan',point,initial:{...state.view},pointer:event.pointerId,touch:event.pointerType==='touch',travel:0};
+      drag = pan;
       document.body.classList.add('is-panning');
+      // 触屏：在空白处按住约 0.4 秒不动，转为框选。
+      if (touchPan) setTimeout(() => {
+        if (drag!==pan || pan.travel>=6 || pinch) return;
+        state.view = {...pan.initial};
+        showView();
+        document.body.classList.remove('is-panning');
+        drag = {kind:'marquee',start:pan.point,point:pan.point,pointer:pan.pointer,additive:false,base:[],hits:[],travel:0};
+        navigator.vibrate?.(12);
+        drawMarquee(drag);
+      },400);
     } else if (portEl && node) {
       closePopover();
       const direction = portEl.dataset.port;
@@ -7104,18 +7633,35 @@
         else toast('请点选一张已生成的图片');
         return;
       }
-      setSelection('node',node.id);
+      // ⇧ / ⌘ 点卡片：加入或移出多选。
+      if (event.button===0 && (event.shiftKey || event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        const ids = new Set(currentIds());
+        if (ids.has(node.id)) ids.delete(node.id);
+        else ids.add(node.id);
+        setGroup([...ids]);
+        return;
+      }
+      const inGroup = groupSel.has(node.id);
+      if (!inGroup) setSelection('node',node.id);
+      // 按下卡片会阻止浏览器默认行为，旧的文字选区不会自动清掉，之后 ⌘C 会误以为在复制文字。
+      if (!typing(document.activeElement)) getSelection()?.removeAllRanges();
       // 按下即选中；原地松开仍是原来的点击（预览 / 载入），拖出 4px 才移动卡片。
-      const previewClick = event.button===0 && (emptyMedia || Boolean(event.target.closest('[data-preview]')));
-      drag = {kind:'move',id:node.id,point,initial:{x:node.x,y:node.y},pointer:event.pointerId,previewClick};
+      const previewClick = !inGroup && event.button===0 && (emptyMedia || Boolean(event.target.closest('[data-preview]')));
+      const group = inGroup ? [...groupSel].map((id) => lookup(id)).filter(Boolean).map((item) => ({id:item.id,x:item.x,y:item.y})) : null;
+      drag = {kind:'move',id:node.id,point,initial:{x:node.x,y:node.y},pointer:event.pointerId,previewClick,group};
       // 触屏在可滚动的文字区上下滑动：滚文字，不拖动卡片或画布。
       const scroller = event.pointerType==='touch' ? event.target.closest('.note-scroll') : null;
       if (scroller && scroller.scrollHeight>scroller.clientHeight+1) { drag.scroller = scroller; drag.top = scroller.scrollTop; }
       if (previewClick) return;
     } else if (!node && !event.target.closest('[data-action],button')) {
       if (refPick || focusEdit) return;
-      setSelection(null,null);
-      return;
+      if (event.button!==0) { setSelection(null,null); return; }
+      // 鼠标在空白处按下拖动：框选。原地松开仍是清空选择。
+      closePopover();
+      if (typing(document.activeElement)) document.activeElement.blur();
+      const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+      drag = {kind:'marquee',start:point,point,pointer:event.pointerId,additive,base:additive ? currentIds() : [],hits:[],travel:0};
     } else {
       return;
     }
@@ -7149,6 +7695,10 @@
       const card = document.elementFromPoint(event.clientX,event.clientY)?.closest(nodeSelector);
       const ends = wireDestination(drag,card);
       updateWireHover(ends && G.canConnect(state,...ends) ? card : null);
+    } else if (drag.kind==='marquee') {
+      drag.point = point;
+      drag.travel = Math.max(drag.travel,Math.hypot(point.x-drag.start.x,point.y-drag.start.y));
+      if (drag.travel>=4) drawMarquee(drag);
     } else {
       const dx = point.x-drag.point.x, dy = point.y-drag.point.y;
       if (drag.kind==='pan') {
@@ -7165,17 +7715,23 @@
         if (!element) return endPointer({pointerId:drag.pointer},true);
         if (!drag.moved) checkpoint();
         drag.moved = true;
-        node.x = drag.initial.x+dx/state.view.scale;
-        node.y = drag.initial.y+dy/state.view.scale;
-        if (snapGrid) {
-          node.x = Math.round(node.x/gridStep)*gridStep;
-          node.y = Math.round(node.y/gridStep)*gridStep;
+        for (const item of drag.group || [{id:node.id,...drag.initial}]) {
+          const member = lookup(item.id);
+          const card = member && renderedCards.get(member.id)?.element;
+          if (!card) continue;
+          member.x = item.x+dx/state.view.scale;
+          member.y = item.y+dy/state.view.scale;
+          if (snapGrid) {
+            member.x = Math.round(member.x/gridStep)*gridStep;
+            member.y = Math.round(member.y/gridStep)*gridStep;
+          }
+          card.style.left = member.x+'px';
+          card.style.top = member.y+'px';
+          for (const edge of incidentEdges.get(member.id) || []) positionEdge(edge);
+          moveMiniMark(member);
         }
-        element.style.left = node.x+'px';
-        element.style.top = node.y+'px';
-        for (const edge of incidentEdges.get(node.id) || []) positionEdge(edge);
-        moveMiniMark(node);
         if (selected?.id===node.id) positionBar();
+        if (drag.group) positionGroupBar();
       }
     }
   }
@@ -7257,6 +7813,15 @@
           $('.port.is-source',nodesLayer)?.classList.remove('is-source');
           try { if (!cancelled) finishWire(finished,event); }
           catch (error) { report(error); }
+        } else if (finished.kind==='marquee') {
+          marqueeEl?.remove();
+          marqueeEl = null;
+          if (cancelled) renderGraph();
+          else if (finished.travel<4) { if (finished.additive) renderGraph(); else setSelection(null,null); }
+          else setGroup(finished.additive ? [...finished.base,...finished.hits] : finished.hits);
+        } else if (finished.kind==='move' && finished.group && !finished.moved && !cancelled) {
+          // 点了多选里的某一张而没拖动：只选这一张。
+          setSelection('node',finished.id);
         } else if (finished.kind==='move' && finished.moved) {
           drawEdges();
           drawMini();
@@ -7411,12 +7976,20 @@
   window.addEventListener('drop',(event) => { if (fileDrag(event) || assetDrag(event)) event.preventDefault(); });
   window.addEventListener('paste',(event) => {
     if (!state || dialog.open) return;
+    const clipText = event.clipboardData?.getData('text/plain') || '';
+    if (nodeClipToken && clipText===nodeClipToken) {
+      // 剪贴板里是画布上复制的节点：在输入框里不粘贴这串标记。
+      event.preventDefault();
+      if (nodeClip && !typing(document.activeElement)) pasteClip();
+      return;
+    }
     // F7: pasting text into a field is the field's business, never an asset import.
     if (typing(document.activeElement) && event.clipboardData?.types.includes('text/plain')) return;
     const files = [...(event.clipboardData?.items ?? [])].filter((item) => item.kind==='file').map((item) => item.getAsFile()).filter(Boolean);
     if (!files.length) {
-      // Nothing from the system clipboard: paste the nodes copied on the canvas.
-      if (nodeClip && !typing(document.activeElement)) { event.preventDefault(); pasteClip(); }
+      // 系统剪贴板写不进标记时（浏览器拒绝）才退回粘贴画布上复制的节点；
+      // 写进过标记而剪贴板已换成别的内容，说明用户之后在别处复制过，不再粘贴旧节点。
+      if (nodeClip && !nodeClipToken && !typing(document.activeElement)) { event.preventDefault(); pasteClip(); }
       return;
     }
     event.preventDefault();

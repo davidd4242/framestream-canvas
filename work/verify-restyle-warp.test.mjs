@@ -127,3 +127,22 @@ test('画风分级转成程度描述，本图没有的进禁止项', () => {
   assert.ok(!W.buildPrompt({ notes: '', detail: 'balanced' }).includes('矢量：'));
   assert.ok(!W.buildPrompt({ notes: '线稿：粗黑线。线宽 4/5', detail: 'x' }).includes('不要出现'));
 });
+
+test('多张风格图：比例逐项平均，量不到的项跳过', () => {
+  const avg = W.averageMetrics([{ heads: 7.45, legRatio: 3.6, eyeGap: null }, { heads: 6.1, legRatio: 3.0, eyeGap: null }, { heads: 6.4 }, null]);
+  near(avg.heads, (7.45 + 6.1 + 6.4) / 3, 1e-9, 'heads');
+  near(avg.legRatio, 3.3, 1e-9, 'legRatio');
+  assert.equal(avg.eyeGap, null);
+  assert.equal(W.averageMetrics([]), null);
+  const real = W.measure(points, aspect);
+  assert.deepEqual(W.averageMetrics([real]), real);
+});
+
+test('多张风格图：提示词写明同一位画师，单张时不写', () => {
+  const many = W.buildPrompt({ notes: '', detail: 'balanced', styleNames: ['画风脸部 1', '画风脸部 2', '画风局部 1'], sameArtist: true });
+  assert.match(many, /同一位画师/);
+  assert.match(many, /@画风脸部 1 与 @画风脸部 2 与 @画风局部 1/);
+  assert.match(many, /禁止：/);
+  const one = W.buildPrompt({ notes: '', detail: 'balanced', styleNames: ['画风脸部'] });
+  assert.doesNotMatch(one, /同一位画师/);
+});

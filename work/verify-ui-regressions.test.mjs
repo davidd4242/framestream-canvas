@@ -258,6 +258,11 @@ before(async () => {
       }
       return json(404, {});
     }
+    if (request.method === 'GET' && request.url === '/agent-models') {
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ defaultModel: 'gpt-test-a',
+        models: [{ id: 'gpt-test-a', label: 'GPT-Test-A', efforts: ['low', 'medium', 'high'], defaultEffort: 'low' }, { id: 'gpt-test-b', label: 'GPT-Test-B', efforts: ['medium', 'high'], defaultEffort: 'medium' }] }));
+      return;
+    }
     if (request.method === 'GET') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
       return;
@@ -328,8 +333,16 @@ before(async () => {
       try { mock.agentBody = JSON.parse(raw); } catch { mock.agentBody = null; }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         text: '可以先记一条笔记。',
-        actions: [{ type: 'create-text', name: 'Agent 笔记', text: '来自 Agent 的固定文字' }],
+        actions: mock.agentActions ? mock.agentActions(mock.agentBody) : [{ type: 'create-text', name: 'Agent 笔记', text: '来自 Agent 的固定文字' }],
       }));
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/run-agent') {
+      mock.runAgentRequests = (mock.runAgentRequests || 0) + 1;
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      try { mock.runAgentBody = JSON.parse(raw); } catch { mock.runAgentBody = null; }
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ text: '画布上有一张参考图和一个生图节点。' }));
       return;
     }
     if (request.method === 'POST' && request.url === '/describe-image') {
@@ -767,6 +780,100 @@ test('F6/F7/F8 the focused field survives refreshes, text paste is not an import
   assert.deepEqual(cdp.errors, []);
 });
 
+test('⌘C on a node replaces the system clipboard, so ⌘V pastes that node and not an older copied image', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/clip/${boardSeed}`);
+  await selectNode('gen');
+  await cdp.eval(`(() => { window.__written = []; Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:(text) => { window.__written.push(text); return Promise.resolve(); }}});
+    getSelection().selectAllChildren(document.body); getSelection().removeAllRanges(); })()`);
+  const count = () => cdp.eval("document.querySelectorAll('.node.gen').length");
+  const before = await count();
+  await cdp.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'c', code:'KeyC', metaKey:true, bubbles:true, cancelable:true}))");
+  const token = await cdp.eval('window.__written[0]');
+  assert.match(token, /^frameflow-nodes:/, 'a marker went to the system clipboard');
+  const paste = (text, file) => cdp.eval(`(() => { const data = new DataTransfer(); ${text ? `data.setData('text/plain', ${JSON.stringify(text)});` : ''}
+    ${file ? "data.items.add(new File([new Uint8Array(4)], 'old.png', {type:'image/png'}));" : ''}
+    document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true})); })()`);
+  await paste(token);
+  await cdp.until(`document.querySelectorAll('.node.gen').length === ${before + 1}`, 'the copied node pasted');
+  // Something else was copied afterwards (text from another app): the old nodes are not pasted again.
+  await paste('别处复制的文字');
+  await sleep(200);
+  assert.equal(await count(), before + 1);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('marquee multi-select: drag on empty canvas, move / copy / delete / align the group, touch long-press, Esc clears', { skip, timeout: 60_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/marquee/${boardSeed}`);
+  const box = await cdp.eval(`(() => { const cards = [...document.querySelectorAll('.node[data-node]')].map((card) => card.getBoundingClientRect());
+    return {n:cards.length, left:Math.min(...cards.map((r) => r.left)), top:Math.min(...cards.map((r) => r.top)), right:Math.max(...cards.map((r) => r.right)), bottom:Math.max(...cards.map((r) => r.bottom))}; })()`);
+  assert.ok(box.n >= 2, 'the board has several cards');
+  const start = [Math.round(box.left - 20), Math.round(box.top - 20)], end = [Math.round(box.right + 20), Math.round(box.bottom + 20)];
+  assert.equal(await cdp.eval(`!document.elementFromPoint(${start[0]}, ${start[1]}).closest('.node,[data-action],button')`), true, 'the marquee starts on empty canvas');
+  const marquee = async (from, to, extra = {}) => {
+    await cdp.mouse('mousePressed', ...from, extra);
+    await cdp.mouse('mouseMoved', (from[0] + to[0]) / 2, (from[1] + to[1]) / 2, extra);
+    await cdp.mouse('mouseMoved', ...to, extra);
+    await cdp.mouse('mouseReleased', ...to, extra);
+    await sleep(80);
+  };
+  const picked = () => cdp.eval("document.querySelectorAll('.node.group-selected').length");
+  // ⇧-click builds a group card by card.
+  const cards = await cdp.nodes();
+  await cdp.mouse('mousePressed', cards[0].x, cards[0].y);
+  await cdp.mouse('mouseReleased', cards[0].x, cards[0].y);
+  await cdp.mouse('mousePressed', cards[1].x, cards[1].y, { modifiers: 8 });
+  await cdp.mouse('mouseReleased', cards[1].x, cards[1].y, { modifiers: 8 });
+  await sleep(60);
+  assert.equal(await picked(), 2, '⇧-click adds the second card');
+  await cdp.key('Escape', 'Escape', 27);
+  assert.equal(await picked(), 0, 'Esc clears the group');
+  // Touch: a plain drag still pans; holding still first turns it into a marquee.
+  await cdp.touch('touchStart', start);
+  await sleep(520);
+  await cdp.touch('touchMove', [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2]);
+  await cdp.touch('touchMove', end);
+  await cdp.touch('touchEnd');
+  await sleep(120);
+  assert.equal(await picked(), box.n, 'long-press then drag selects by touch');
+  await cdp.key('Escape', 'Escape', 27);
+  await marquee(start, end);
+  assert.equal(await picked(), box.n, 'every card inside the box is selected');
+  assert.equal(await cdp.eval("!document.querySelector('.marquee')"), true, 'the box is gone after release');
+  assert.match(await cdp.eval("document.querySelector('.group-bar:not([hidden])')?.textContent || ''"), new RegExp(`已选 ${box.n} 个`));
+  // Dragging one selected card moves the whole group by the same amount.
+  const before = await cdp.nodes();
+  await cdp.mouse('mousePressed', before[0].x, before[0].y);
+  await cdp.mouse('mouseMoved', before[0].x + 30, before[0].y + 20);
+  await cdp.mouse('mouseMoved', before[0].x + 60, before[0].y + 40);
+  await cdp.mouse('mouseReleased', before[0].x + 60, before[0].y + 40);
+  await sleep(80);
+  const after = await cdp.nodes();
+  for (const node of before) {
+    const moved = after.find((item) => item.id === node.id);
+    assert.equal(parseFloat(moved.left) - parseFloat(node.left), parseFloat(after[0].left) - parseFloat(before[0].left), 'same shift for ' + node.id);
+  }
+  assert.notEqual(after[0].left, before[0].left, 'the group did move');
+  assert.equal(await picked(), box.n, 'still a group after the move');
+  // Align left: every selected card shares one left edge.
+  await cdp.eval("document.querySelector('.group-bar [data-group=\"left\"]').click()");
+  assert.equal(await cdp.eval("new Set([...document.querySelectorAll('.node.group-selected')].map((card) => card.style.left)).size"), 1);
+  // ⌘C / ⌘V copies the whole group and selects the pasted copies.
+  await cdp.eval(`(() => { window.__written = []; Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:(text) => { window.__written.push(text); return Promise.resolve(); }}}); })()`);
+  await cdp.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'c', code:'KeyC', metaKey:true, bubbles:true, cancelable:true}))");
+  const token = await cdp.eval('window.__written.at(-1)');
+  await cdp.eval(`(() => { const data = new DataTransfer(); data.setData('text/plain', ${JSON.stringify(token)}); document.body.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true})); })()`);
+  await cdp.until(`document.querySelectorAll('.node[data-node]').length === ${box.n * 2}`, 'the group pasted');
+  assert.equal(await picked(), box.n, 'the pasted copies are the new group');
+  // Delete removes the group after an in-app confirm.
+  await cdp.eval("document.body.focus(); document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'Delete', code:'Delete', bubbles:true, cancelable:true}))");
+  await cdp.until("document.getElementById('dialog').open && document.querySelector('#dialog [data-action=\"confirm-ok\"]')", 'group delete confirm');
+  await cdp.eval("document.querySelector('#dialog [data-action=\"confirm-ok\"]').click()");
+  await cdp.until(`document.querySelectorAll('.node[data-node]').length === ${box.n}`, 'the pasted group deleted');
+  assert.deepEqual(cdp.errors, []);
+});
+
 test('F9/U5 menus: bounded height, role=menu, keyboard focus loop, Esc returns focus, ports open the menu, resize closes', { skip, timeout: 40_000 }, async () => {
   await cdp.viewport(1440, 900);
   await cdp.open(`${origin}/u5/${boardSeed}`);
@@ -1035,10 +1142,13 @@ test('E3 2× generates two result nodes after one confirmation (mock endpoint)',
   assert.deepEqual(cdp.errors, []);
 });
 
-test('E4 Agent panel: a reply with an action card, 应用 creates a text node without generating, Cmd+Z undoes it', { skip, timeout: 30_000 }, async () => {
+test('E4 Agent panel: edits run at once (one undo), 应用 when auto is off, generation and delete wait for a confirm', { skip, timeout: 40_000 }, async () => {
   mock.mode = 'ok';
+  mock.agentActions = null;
   await cdp.viewport(1440, 900);
   await cdp.open(`${origin}/e4/${boardSeed}`);
+  await cdp.eval("localStorage.removeItem('canvas-agent-chat')");
+  await cdp.reload();
   const generations = mock.requests;
   const before = mock.agentRequests;
   assert.equal(await cdp.eval(visible('#agent-panel')), false, 'collapsed by default');
@@ -1046,24 +1156,104 @@ test('E4 Agent panel: a reply with an action card, 应用 creates a text node wi
   await cdp.until(visible('#agent-panel'), 'agent panel');
   assert.equal(await cdp.eval("document.querySelectorAll('#agent-panel .suggest-card').length"), 2, 'two suggestion cards');
   assert.equal(await cdp.eval("document.getElementById('canvas').clientWidth"), 1440 - 360, 'the canvas gives up the panel column');
-  await cdp.eval("(() => { const input = document.getElementById('agent-input'); input.value = '帮我记一条笔记'; })()");
-  await cdp.eval("document.getElementById('agent-send').click()");
-  await cdp.until("document.querySelector('#agent-panel .agent-action')", 'action card');
+  await cdp.until("document.querySelector('#agent-tools [data-action=\"chat-model-menu\"]')?.textContent.includes('GPT-Test-A')", 'model pill shows the resolved model');
+  const send = async (text) => {
+    const replies = await cdp.eval("document.querySelectorAll('#agent-panel .msg.bot:not(.pending)').length");
+    await cdp.eval(`(() => { document.getElementById('agent-input').value = ${JSON.stringify(text)}; document.getElementById('agent-send').click(); })()`);
+    await cdp.until(`document.querySelectorAll('#agent-panel .msg.bot:not(.pending)').length >= ${replies + 1}`, 'agent reply');
+    await sleep(80);
+  };
+  // Auto (default): the edit runs straight away as one undo step.
+  await send('帮我记一条笔记');
   assert.equal(mock.agentRequests, before + 1);
   assert.equal(mock.agentBody.messages.at(-1).text, '帮我记一条笔记');
   assert.ok(Array.isArray(mock.agentBody.canvas.nodes) && mock.agentBody.canvas.nodes.length === 2, 'canvas context is sent');
+  assert.ok(Array.isArray(mock.agentBody.canvas.edges), 'edges are sent');
+  assert.ok(Number.isFinite(mock.agentBody.canvas.nodes[0].x), 'node positions are sent');
+  assert.equal(await nodeCount(), 3, 'auto-executed');
+  assert.match(await cdp.eval("document.querySelector('.node.text .note-preview').textContent"), /来自 Agent 的固定文字/);
+  assert.match(await cdp.eval("document.querySelector('#agent-panel .agent-summary').textContent"), /已执行 1 步/);
+  await cdp.eval("document.querySelector('#agent-panel [data-action=\"agent-undo\"]').click()");
+  await sleep(100);
+  assert.equal(await nodeCount(), 2, '撤销 removes what the reply did');
+  // Auto off: nothing happens until 应用; Cmd+Z undoes it.
+  await cdp.eval("document.querySelector('#agent-tools [data-action=\"agent-auto\"]').click()");
+  await send('再记一条');
   assert.equal(await nodeCount(), 2, 'nothing is created before 应用');
-  await cdp.eval("document.querySelector('#agent-panel [data-action=\"agent-apply\"]').click()");
+  await cdp.eval("[...document.querySelectorAll('#agent-panel [data-action=\"agent-apply\"]')].at(-1).click()");
   await sleep(120);
   assert.equal(await nodeCount(), 3);
-  assert.equal(await cdp.eval("document.querySelectorAll('.node.text').length"), 1);
-  assert.match(await cdp.eval("document.querySelector('.node.text .note-preview').textContent"), /来自 Agent 的固定文字/);
-  assert.equal(await cdp.eval("document.querySelector('#agent-panel .aa-apply').disabled"), true);
-  assert.equal(mock.requests, generations, 'applying an action never triggers a generation');
   await cdp.key('z', 'KeyZ', 90, 4);
   await sleep(100);
   assert.equal(await nodeCount(), 2, 'Cmd+Z removed the node again');
-  assert.equal(mock.requests, generations);
+  await cdp.eval("document.querySelector('#agent-tools [data-action=\"agent-auto\"]').click()");
+  // A plan that creates and wires nodes by temporary ref, then asks to generate and delete.
+  mock.agentActions = (body) => {
+    const gen = body.canvas.nodes.find((node) => node.type === 'generate');
+    const ref = body.canvas.nodes.find((node) => node.type === 'reference');
+    return [
+      { type: 'create-text', ref: '$1', name: '构图笔记', text: '仰拍' },
+      { type: 'connect', sourceId: '$1', targetId: gen.id, role: null },
+      { type: 'set-params', nodeId: gen.id, ratio: '16:9', resolution: null, count: 2 },
+      { type: 'arrange', nodeIds: [ref.id, gen.id], mode: 'top' },
+      { type: 'run-generate', nodeId: gen.id },
+      { type: 'delete', nodeId: '$1' },
+      { type: 'connect', sourceId: '$9', targetId: gen.id, role: null },
+    ];
+  };
+  await send('建一条构图笔记，连到生图，16:9 两张，然后生成');
+  assert.equal(await nodeCount(), 3, 'the note was created');
+  assert.equal(await cdp.eval("[...document.querySelectorAll('#agent-panel .msg.bot')].at(-1).querySelectorAll('.aa-state').length"), 5, '4 edits done + 1 failed');
+  assert.match(await cdp.eval("[...document.querySelectorAll('#agent-panel .agent-action')].at(-1).textContent"), /失败/, 'an unknown ref fails alone');
+  assert.equal(mock.requests, generations, 'nothing generated before the confirm');
+  const confirm = await cdp.eval("[...document.querySelectorAll('#agent-panel [data-action=\"agent-confirm\"]')].map((button) => button.textContent)");
+  assert.deepEqual(confirm, ['调用 2 次', '确认删除'], 'costly steps wait, with the call count');
+  assert.equal(await cdp.eval("document.querySelector('.node.gen') && [...document.querySelectorAll('.node[data-node]')].filter((card) => card.classList.contains('gen') || card.classList.contains('ref')).map((card) => card.style.top).reduce((a, b) => a === b ? a : 'x')") !== 'x', true, 'arrange top aligned them');
+  await cdp.eval("[...document.querySelectorAll('#agent-panel [data-action=\"agent-confirm\"]')].at(-1).click()");
+  await sleep(120);
+  assert.equal(await nodeCount(), 2, 'confirmed delete removes the note');
+  assert.equal(mock.requests, generations, 'delete never generates');
+  mock.agentActions = null;
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('Agent node: no dialog, a bar under the card with model / effort menus, canvas context and output to a text node', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/agent-node/${boardSeed}`);
+  await cdp.eval("document.getElementById('canvas').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:900, clientY:650}))");
+  await cdp.until("document.querySelector('#popover [data-action=\"new-agent\"]')", 'canvas menu');
+  await cdp.eval("document.querySelector('#popover [data-action=\"new-agent\"]').click()");
+  await cdp.until("document.querySelector('#prompt-bar[data-kind=\"agent\"]:not([hidden]) textarea[data-agent-id]')", 'agent bar');
+  assert.equal(await cdp.eval("document.getElementById('dialog').open"), false, 'no full-screen dialog');
+  await cdp.until("document.activeElement.matches('textarea[data-agent-id]')", 'the instruction field has focus');
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"agent-model-menu\"]').click()");
+  await cdp.until("[...document.querySelectorAll('#popover [data-action=\"set-agent-model\"]')].some((item) => item.textContent.includes('GPT-Test-B'))", 'model menu');
+  await cdp.eval("[...document.querySelectorAll('#popover [data-action=\"set-agent-model\"]')].find((item) => item.textContent.includes('GPT-Test-B')).click()");
+  await cdp.until("document.querySelector('#prompt-bar [data-action=\"agent-effort-menu\"]')", 'bar after model change');
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"agent-effort-menu\"]').click()");
+  await cdp.until("document.querySelector('#popover [data-action=\"set-agent-effort\"]')", 'effort menu');
+  assert.deepEqual(await cdp.eval("[...document.querySelectorAll('#popover [data-action=\"set-agent-effort\"]')].map((item) => item.dataset.value)"), ['', 'medium', 'high'], 'only the efforts of the chosen model');
+  await cdp.eval("document.querySelector('#popover [data-action=\"set-agent-effort\"][data-value=\"high\"]').click()");
+  await sleep(80);
+  assert.match(await cdp.eval("document.querySelector('.node.agent .vision-status').textContent"), /GPT-Test-B · 推理 高/);
+  await cdp.eval(`(() => { const field = document.querySelector('#prompt-bar textarea[data-agent-id]'); field.value = '画布上有什么？'; field.dispatchEvent(new Event('input', {bubbles:true})); field.focus();
+    field.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', metaKey:true, bubbles:true, cancelable:true})); })()`);
+  await cdp.until("document.querySelector('.node.text') && document.querySelector('.node.text .note-preview')?.textContent.includes('参考图和一个生图节点')", 'output text node');
+  const body = mock.runAgentBody;
+  assert.equal(body.model, 'gpt-test-b');
+  assert.equal(body.effort, 'high');
+  assert.ok(body.canvas && body.canvas.nodes.length >= 3 && body.canvas.self, 'the whole canvas is described');
+  assert.ok(body.references.some((item) => item.name.startsWith('画布：')), 'unlinked images go along as thumbnails');
+  assert.match(await cdp.eval("document.querySelector('.node.agent .agent-output').textContent"), /参考图和一个生图节点/);
+  // Turning 读整张画布 off sends only the wired inputs.
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"agent-flag\"][data-value=\"agentCanvas\"]').click()");
+  const runs = mock.runAgentRequests;
+  await cdp.eval("document.querySelector('#prompt-bar [data-action=\"run-agent\"]').click()");
+  await cdp.until(`(${runs} < 0) || document.querySelector('.node.agent [data-action="run-agent"]:not([disabled])')`, 'second run');
+  await sleep(150);
+  assert.equal(mock.runAgentRequests, runs + 1);
+  assert.equal(mock.runAgentBody.canvas, undefined);
+  assert.equal(await cdp.eval("document.querySelectorAll('.node.text').length"), 1, 'the same output node is reused');
   assert.deepEqual(cdp.errors, []);
 });
 

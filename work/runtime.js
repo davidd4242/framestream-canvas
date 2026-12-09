@@ -334,23 +334,55 @@
     return validChatText(value) && Boolean(value.trim());
   }
 
+  const chatRatios = ['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', 'custom'];
+  const chatResolutions = ['1K', '2K', '4K', '8K', '16K'];
+  const chatAt = { ref: 'ref?', x: 'num?', y: 'num?' };
+  // 侧栏 Agent 可执行的动作：字段名 → 类型（? 结尾为可选）。
+  const chatShapes = {
+    'create-text': { name: 'name', text: 'text', ...chatAt },
+    'create-generate': { name: 'name', prompt: 'text', ratio: 'ratio?', resolution: 'resolution?', referenceIds: 'ids?', ...chatAt },
+    'create-agent': { name: 'name', instruction: 'text', ...chatAt },
+    'create-restyle': { name: 'name', ...chatAt },
+    connect: { sourceId: 'id', targetId: 'id', role: 'name?' },
+    disconnect: { sourceId: 'id', targetId: 'id' },
+    'set-prompt': { nodeId: 'id', prompt: 'text' },
+    'set-params': { nodeId: 'id', ratio: 'ratio?', resolution: 'resolution?', count: 'count?' },
+    'set-text': { nodeId: 'id', text: 'text' },
+    move: { nodeId: 'id', x: 'num', y: 'num' },
+    arrange: { nodeIds: 'ids', mode: 'mode' },
+    focus: { nodeId: 'id' },
+    delete: { nodeId: 'id' },
+    'run-generate': { nodeId: 'id' },
+    'run-vision': { nodeId: 'id' },
+    'run-agent': { nodeId: 'id' },
+  };
+
+  function validChatValue(kind, value) {
+    switch (kind) {
+      case 'name': case 'id': return validChatName(value);
+      case 'text': return validChatText(value);
+      case 'num': return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e6;
+      case 'ref': return typeof value === 'string' && /^\$\d+$/.test(value);
+      case 'ids': return Array.isArray(value) && value.every(validChatName);
+      case 'ratio': return chatRatios.includes(value);
+      case 'resolution': return chatResolutions.includes(value);
+      case 'count': return Number.isInteger(value) && value >= 1 && value <= 8;
+      case 'mode': return ['left', 'top', 'row', 'column'].includes(value);
+      default: return false;
+    }
+  }
+
   function validChatAction(action) {
     if (!isRecord(action)) return false;
-    const keys = Object.keys(action);
-    switch (action.type) {
-      case 'create-text':
-        return keys.length === 3 && validChatName(action.name) && validChatText(action.text);
-      case 'create-generate':
-        return keys.every((key) => ['type', 'name', 'prompt', 'ratio', 'resolution', 'referenceIds'].includes(key))
-          && validChatName(action.name) && validChatText(action.prompt)
-          && (!Object.hasOwn(action, 'ratio') || ['1:1', '16:9', '9:16', '4:3', '3:4', '21:9', 'custom'].includes(action.ratio))
-          && (!Object.hasOwn(action, 'resolution') || ['1K', '2K', '4K', '8K', '16K'].includes(action.resolution))
-          && (!Object.hasOwn(action, 'referenceIds') || Array.isArray(action.referenceIds) && action.referenceIds.every(validChatName));
-      case 'set-prompt':
-        return keys.length === 3 && validChatName(action.nodeId) && validChatText(action.prompt);
-      default:
-        return false;
-    }
+    const shape = Object.hasOwn(chatShapes, action.type) ? chatShapes[action.type] : null;
+    if (!shape) return false;
+    if (Object.keys(action).some((key) => key !== 'type' && !Object.hasOwn(shape, key))) return false;
+    if (action.type === 'arrange' && !(Array.isArray(action.nodeIds) && action.nodeIds.length >= 2)) return false;
+    return Object.entries(shape).every(([key, kind]) => {
+      const optional = kind.endsWith('?');
+      if (!Object.hasOwn(action, key) || (optional && action[key] === null)) return optional;
+      return validChatValue(kind.replace('?', ''), action[key]);
+    });
   }
 
   async function agentChat(request, { signal } = {}) {
@@ -383,7 +415,9 @@
     if (!isRecord(result) || !validChatName(result.text) || !Array.isArray(result.actions)) {
       throw new Error('Codex Agent 返回了无效的对话结果。');
     }
-    return { text: textExcerpt(result.text.trim()), actions: result.actions.filter(validChatAction) };
+    // 可选字段的 null 当作没给。
+    const actions = result.actions.filter(validChatAction).map((action) => Object.fromEntries(Object.entries(action).filter(([, value]) => value !== null)));
+    return { text: textExcerpt(result.text.trim()), actions };
   }
 
   async function repaintImage(job, { signal } = {}) {

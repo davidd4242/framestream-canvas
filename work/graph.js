@@ -698,6 +698,18 @@
   // 画风迁移的输出格式：PNG 走本地比例变形；SVG 由本机 Codex 直接画矢量，不做本地变形。
   // SVG 画风迁移暂不开放（本机 Codex 手写 SVG 超过 300 秒上限），旧卡片里的 SVG 选项回落到 PNG。
   const restyleFormats = ['png', 'png-transparent'];
+  // 同一位画师的风格图最多 4 张。
+  const restyleStyleLimit = 4;
+
+  // 非当前风格图的关键点等按节点 id 存放；当前那张仍在 points.style 等字段里。
+  function restyleBank(value) {
+    if (!isRecord(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter(([id, entry]) => /^[\w-]{1,80}$/.test(id) && isRecord(entry))
+      .slice(0, restyleStyleLimit * 2).map(([id, entry]) => [id, {
+        points: restylePoints(entry.points), bodyUnmeasured: entry.bodyUnmeasured === true, turned: entry.turned === true,
+        manual: restyleManual(entry.manual), confidence: restyleConfidence(entry.confidence),
+      }]));
+  }
 
   function normalizeRestyle(value) {
     const source = isRecord(value) ? value : {};
@@ -719,6 +731,9 @@
       wholeStyle: source.wholeStyle === true,
       force: ['light', 'medium', 'strong'].includes(source.force) ? source.force : 'medium',
       format: restyleFormats.includes(source.format) ? source.format : 'png',
+      styleBank: restyleBank(source.styleBank),
+      activeStyle: typeof source.activeStyle === 'string' && /^[\w-]{1,80}$/.test(source.activeStyle) ? source.activeStyle : '',
+      ratioFrom: source.ratioFrom === 'average' ? 'average' : 'active',
     };
   }
 
@@ -774,6 +789,9 @@
       node.instruction = string(overrides.instruction);
       node.agentModel = string(overrides.agentModel);
       node.agentEffort = string(overrides.agentEffort);
+      // 读整张画布 / 输出到文本：默认开，只有明确关掉才记 false。
+      node.agentCanvas = overrides.agentCanvas !== false;
+      node.agentOutput = overrides.agentOutput !== false;
     }
     if (type === 'layers') {
       node.sourceId = identifier(overrides.sourceId);
@@ -836,7 +854,8 @@
       // 两个输入口：优先用指定的那个，否则目标图在前、风格图在后。
       const used = state.edges.filter((edge) => edge.target === targetId).map((edge) => edge.role);
       const wanted = role === restyleTargetRole || role === restyleStyleRole ? role : used.includes(restyleTargetRole) ? restyleStyleRole : restyleTargetRole;
-      if (used.includes(wanted)) throw new Error('画风迁移只接受一张目标图和一张风格图');
+      if (wanted === restyleTargetRole && used.includes(wanted)) throw new Error('画风迁移只接受一张目标图，风格图最多 ' + restyleStyleLimit + ' 张');
+      if (wanted === restyleStyleRole && used.filter((item) => item === wanted).length >= restyleStyleLimit) throw new Error('画风迁移的风格图最多 ' + restyleStyleLimit + ' 张（同一位画师）');
       assertAcyclic(state, sourceId, targetId);
       return { purpose: wanted };
     }
@@ -1457,13 +1476,13 @@
     return result;
   }
 
-  // 画风迁移卡片的两个输入（未连接为 null）。
+  // 画风迁移卡片的输入：目标图、全部风格图（按连线顺序），style 是当前那张（未连接为 null）。
   function restyleSources(state, restyleId) {
-    const pick = (role) => {
-      const edge = state.edges.find((item) => item.target === restyleId && item.role === role);
-      return (edge && nodeById(state, edge.source)) || null;
-    };
-    return { target: pick(restyleTargetRole), style: pick(restyleStyleRole) };
+    const pick = (role) => state.edges.filter((item) => item.target === restyleId && item.role === role)
+      .map((edge) => nodeById(state, edge.source)).filter(Boolean);
+    const styles = pick(restyleStyleRole);
+    const active = nodeById(state, restyleId)?.restyle?.activeStyle;
+    return { target: pick(restyleTargetRole)[0] || null, style: styles.find((node) => node.id === active) || styles[0] || null, styles };
   }
 
   // 在目标图右侧新建卡片并接上目标图，风格图可选。
@@ -1486,7 +1505,8 @@
     const node = nodeById(state, restyleId);
     if (node?.type !== 'restyle') return false;
     const edges = state.edges.filter((edge) => edge.target === restyleId);
-    if (!edges.length) return false;
+    // 多张风格图时没有「另一张」可换。
+    if (!edges.length || edges.filter((edge) => edge.role === restyleStyleRole).length > 1) return false;
     for (const edge of edges) edge.role = edge.role === restyleTargetRole ? restyleStyleRole : restyleTargetRole;
     const params = normalizeRestyle(node.restyle);
     node.restyle = {
@@ -1496,6 +1516,7 @@
       turned: { target: params.turned.style, style: params.turned.target },
       manual: { target: params.manual.style, style: params.manual.target },
       confidence: { target: params.confidence.style, style: params.confidence.target },
+      activeStyle: '',
     };
     return true;
   }

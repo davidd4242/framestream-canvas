@@ -874,3 +874,36 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 .upscale-card .up-choice { display: grid; gap: 2px; justify-items: start; text-align: left; padding: 8px 10px; border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 8px; }
 .upscale-card .up-choice b { font-weight: 600; margin-right: 4px; }
 .upscale-card .up-choice small { color: var(--muted, #9a9a9a); }
+
+/* ---- 多选：框选与整组工具条 ---- */
+.node.group-selected { z-index: 5; }
+.node.group-selected .node-card { border-color: rgba(255, 255, 255, 0.78); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.28), 0 10px 28px rgba(0, 0, 0, 0.4); }
+.marquee { position: absolute; z-index: 20; border: 1px solid rgba(255, 255, 255, 0.7); background: rgba(255, 255, 255, 0.07); border-radius: 4px; pointer-events: none; }
+.group-bar { position: absolute; z-index: 21; display: flex; align-items: center; gap: 2px; padding: 4px; background: rgba(30, 30, 30, 0.96); border: 1px solid var(--pill-line); border-radius: 999px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); font-size: 12px; transform: translateX(-50%); white-space: nowrap; }
+.group-bar[hidden] { display: none; }
+.group-bar button { border: 0; background: transparent; color: var(--text); padding: 5px 10px; border-radius: 999px; cursor: pointer; font: inherit; }
+.group-bar button:hover, .group-bar button:focus-visible { background: var(--accent-soft); }
+.group-bar .danger { color: #ff8a80; }
+.group-count { padding: 0 8px; color: var(--muted); }
+
+/* ---- Agent 填空栏与侧栏动作 ---- */
+.prompt-bar[data-kind="agent"] { min-height: 0; }
+.prompt-bar[data-kind="agent"] #prompt-body { min-height: 0; }
+.agent-prompt textarea { min-height: 72px; }
+.agent-error { color: #ff8a80; margin: 4px 2px 0; }
+.toggle-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: #555; flex: none; }
+.toggle-pill.on .dot { background: #7ee2a8; box-shadow: 0 0 0 3px rgba(126, 226, 168, 0.15); }
+.node.agent .agent-output { margin: 4px 0 6px; max-height: 58px; overflow: auto; font-size: 11.5px; line-height: 1.45; color: #cfcfcf; white-space: pre-wrap; overflow-wrap: anywhere; }
+.node.agent .agent-output.is-error { color: #ff8a80; }
+.agent-tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+.agent-pill { height: 26px; padding: 0 9px; display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; border: 1px solid var(--pill-line); background: #1d1d1d; color: #d6d6d6; font-size: 11.5px; }
+.agent-pill .icon { width: 12px; height: 12px; color: var(--muted); }
+.agent-pill:hover { border-color: var(--line-hover); color: #fff; }
+.agent-summary { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 12px; color: var(--muted); }
+.aa-undo { height: 24px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--pill-line); color: var(--text); font-size: 11.5px; }
+.aa-undo:hover { border-color: var(--line-hover); }
+.aa-state { font-size: 11.5px; color: var(--muted); padding: 0 6px; white-space: nowrap; }
+.aa-state.failed { color: #ff8a80; }
+.agent-action.is-failed { border-color: rgba(255, 138, 128, 0.35); }
+.aa-apply.costly { background: #ffd27a; }
+.aa-apply.danger { background: #ff8a80; }

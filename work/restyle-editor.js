@@ -42,13 +42,34 @@ var RestyleEditor = (() => {
     return { full, small, pixels, box: RestyleWarp.silhouette(pixels), aspect: full.width / full.height };
   }
 
-  // options: { name, params, target:{name,dataUrl}|null, style:{name,dataUrl}|null,
+  // options: { name, params, target:{name,dataUrl}|null, style:{name,dataUrl}|null（当前风格图）, styles:[{id,name,dataUrl}]（同一画师的全部风格图）,
   //            onKeypoints(dataUrl) -> Vision 结果|null（0 次调用）, onDetectAI(dataUrl) -> AI 关键点|null（1 次调用，内部先确认）,
   //            onChange(params), onSwap() -> {params,target,style}, onOutput({dataUrl,width,height}), onClose() }
   function open(options) {
     let params = structuredClone(options.params);
     let sources = { target: options.target, style: options.style };
     let images = { target: null, style: null };
+    // 同一位画师的几张风格图：当前那张的关键点在 points.style，其余存在 styleBank[id]。
+    let styleList = options.styles?.length ? options.styles.slice() : (options.style ? [{ id: '', ...options.style }] : []);
+    let activeId = styleList.find((item) => item.dataUrl === options.style?.dataUrl && item.name === options.style?.name)?.id ?? styleList[0]?.id ?? '';
+    const styleImages = {};
+    params.styleBank = params.styleBank || {};
+    const stash = (id) => {
+      params.styleBank[id] = { points: params.points.style || null, bodyUnmeasured: params.bodyUnmeasured.style === true, turned: params.turned.style === true,
+        manual: (params.manual.style || []).slice(), confidence: { ...(params.confidence.style || {}) } };
+    };
+    const restore = (id) => {
+      const entry = params.styleBank[id] || {};
+      params.points.style = entry.points || null;
+      params.bodyUnmeasured.style = entry.bodyUnmeasured === true;
+      params.turned.style = entry.turned === true;
+      params.manual.style = (entry.manual || []).slice();
+      params.confidence.style = { ...(entry.confidence || {}) };
+      delete params.styleBank[id];
+    };
+    // 卡片上次记的当前风格图已断开或换了：先把旧的存起来，再取出这张的。旧草稿 activeStyle 为空，视为同一张。
+    if (params.activeStyle && params.activeStyle !== activeId) { stash(params.activeStyle); restore(activeId); }
+    params.activeStyle = activeId;
     let view = 'target';
     let selectedPoint = 'headTop';
     let split = 0.5;
@@ -85,6 +106,20 @@ var RestyleEditor = (() => {
     const role = () => view === 'style' ? 'style' : 'target';
     const pointsOf = (key) => images[key] ? params.points[key] || RestyleWarp.autoPoints(images[key].box, images[key].aspect) : null;
     const metricsOf = (key) => images[key] ? RestyleWarp.measure(pointsOf(key), images[key].aspect, { bodyUnmeasured: params.bodyUnmeasured[key] }) : null;
+    const multiStyle = () => styleList.length > 1;
+    // 非当前风格图：用存下的点，没有就按剪影模板铺。
+    const bankPoints = (id) => {
+      const image = styleImages[id];
+      return image ? params.styleBank[id]?.points || RestyleWarp.autoPoints(image.box, image.aspect) : null;
+    };
+    const metricsOfStyle = (id) => {
+      if (id === activeId) return metricsOf('style');
+      const image = styleImages[id];
+      return image ? RestyleWarp.measure(bankPoints(id), image.aspect, { bodyUnmeasured: params.styleBank[id]?.bodyUnmeasured }) : null;
+    };
+    // 迁移用的风格比例：当前那张，或全部风格图的平均。
+    const styleMetrics = () => multiStyle() && params.ratioFrom === 'average'
+      ? RestyleWarp.averageMetrics(styleList.map((item) => metricsOfStyle(item.id))) : metricsOf('style');
     const changed = () => { warped = null; options.onChange(structuredClone(params)); };
     const markManual = (key, names) => {
       params.manual[key] = [...new Set([...(params.manual[key] || []), ...names])];
@@ -154,7 +189,7 @@ var RestyleEditor = (() => {
     function planFor(image, size) {
       return RestyleWarp.plan({
         points: pointsOf('target'), size, box: image.box,
-        targetMetrics: metricsOf('target'), styleMetrics: metricsOf('style') || {},
+        targetMetrics: metricsOf('target'), styleMetrics: styleMetrics() || {},
         strength: params.strength, preset: params.preset, overrides: params.overrides, styleTurned: params.turned.style,
       });
     }
@@ -286,7 +321,10 @@ var RestyleEditor = (() => {
           '<div class="ep-tools"><button type="button" class="button" data-auto' + (detecting[role()] ? ' disabled' : '') + '>重新识别</button>' +
           '<button type="button" class="button" data-ai' + (options.onDetectAI && !detecting[role()] ? '' : ' disabled') + '>AI 识别（1 次调用）</button>' +
           '<button type="button" class="button" data-mirror>按左侧对称右侧</button>' +
-          '<button type="button" class="button" data-swap>互换两张图</button></div>' + detectHint() +
+          '<button type="button" class="button" data-swap' + (multiStyle() ? ' disabled title="多张风格图时不能互换"' : '') + '>互换两张图</button></div>' +
+          (role() === 'style' && multiStyle() ? '<div class="rs-check">当前风格图<div class="seg">' + styleList.map((item, index) =>
+            '<button type="button" data-style-pick="' + esc(item.id) + '" aria-pressed="' + (item.id === activeId) + '" title="' + esc(item.name || '') + '">' + (index + 1) + '</button>').join('') + '</div></div>' : '') +
+          detectHint() +
           '<div class="rs-check">拖动<div class="seg"><button type="button" data-group="0" aria-pressed="' + !groupMode + '">单点</button>' +
           '<button type="button" data-group="1" aria-pressed="' + groupMode + '">五官整体</button></div>' +
           (groupMode ? '<button type="button" class="button" data-scale="0.96" title="缩小五官（−）">−</button><button type="button" class="button" data-scale="1.04" title="放大五官（=）">＋</button>' : '') + '</div>' +
@@ -299,14 +337,16 @@ var RestyleEditor = (() => {
         return;
       }
       const own = metricsOf('target') || {};
-      const style = metricsOf('style') || {};
+      const style = styleMetrics() || {};
       const result = preview()?.plan.metrics || {};
       body.innerHTML = '<section class="ep-sec"><h4>总强度 <output data-strength-out>' + Math.round(params.strength * 100) + '%</output></h4>' +
         '<input type="range" min="0" max="1" step="0.01" value="' + params.strength + '" data-strength aria-label="总强度">' +
         '<label class="rs-check">头身比来源<select data-preset>' + Object.entries(presetNames)
           .map(([key, label]) => '<option value="' + key + '"' + (params.preset === key ? ' selected' : '') + '>' + label + '</option>').join('') + '</select></label>' +
+        (multiStyle() ? '<div class="rs-check">比例取自<div class="seg">' + Object.entries({ active: '当前风格图', average: '全部平均（' + styleList.length + ' 张）' }).map(([key, label]) =>
+          '<button type="button" data-ratio="' + key + '" aria-pressed="' + (params.ratioFrom === key) + '">' + label + '</button>').join('') + '</div></div>' : '') +
         (images.style ? '' : '<p class="ep-hint">还没有风格图：用上面的预设或下面的滑条。</p>') + '</section>' +
-        '<section class="ep-sec"><h4>逐项（目标 / 风格 → 结果）</h4>' + Object.entries(metricInfo).map(([key, [label, step]]) => {
+        '<section class="ep-sec"><h4>逐项（目标 / ' + (multiStyle() && params.ratioFrom === 'average' ? '平均' : '风格') + ' → 结果）</h4>' + Object.entries(metricInfo).map(([key, [label, step]]) => {
           const value = result[key];
           const [low, high] = RestyleWarp.limits[key];
           const off = own[key] === null || own[key] === undefined;
@@ -375,16 +415,44 @@ var RestyleEditor = (() => {
 
     async function loadSources() {
       note.textContent = '正在读取图片…';
-      for (const key of ['target', 'style']) {
-        try { images[key] = sources[key] ? await load(sources[key].dataUrl) : null; }
-        catch { images[key] = null; }
+      try { images.target = sources.target ? await load(sources.target.dataUrl) : null; }
+      catch { images.target = null; }
+      for (const item of styleList) {
+        try { styleImages[item.id] = await load(item.dataUrl); }
+        catch { delete styleImages[item.id]; }
       }
+      images.style = styleImages[activeId] || null;
       if (closed) return;
+      // 其余风格图本地识别一次（0 次调用），平均比例和脸部裁切用得上。
+      for (const item of styleList) {
+        const image = styleImages[item.id];
+        if (item.id === activeId || !image || params.styleBank[item.id]?.points) continue;
+        const result = RestyleDetect.detect(image.pixels, {});
+        params.styleBank[item.id] = { points: { ...RestyleWarp.autoPoints(image.box, image.aspect), ...result.points },
+          bodyUnmeasured: result.pose === 'other', turned: result.sure ? result.turned : false, manual: [], confidence: { ...result.confidence } };
+      }
       warped = null;
       renderPanel();
       draw();
       if (!images.target) note.textContent = '没有可用的目标图，请先连接一张位图。';
       for (const key of ['target', 'style']) if (images[key] && !params.points[key]) detect(key, { first: true });
+    }
+
+    // 切换当前风格图：关键点、不可测、斜脸跟着各自的图走。
+    function pickStyle(id) {
+      if (id === activeId || !styleImages[id]) return;
+      stash(activeId);
+      restore(id);
+      activeId = id;
+      params.activeStyle = id;
+      const item = styleList.find((entry) => entry.id === id);
+      sources.style = { name: item.name, dataUrl: item.dataUrl };
+      images.style = styleImages[id];
+      info.style = null;
+      changed();
+      renderPanel();
+      draw();
+      if (!params.points.style) detect('style', { first: true });
     }
 
     async function describe() {
@@ -430,17 +498,23 @@ var RestyleEditor = (() => {
         small.getContext('2d').drawImage(source, crop.x, crop.y, crop.width, crop.height, 0, 0, small.width, small.height);
         return { name, role, dataUrl: small.toDataURL('image/png'), width: small.width, height: small.height };
       };
-      const style = images.style.full;
-      const face = RestyleWarp.faceBox(pointsOf('style'), style);
-      const patch = RestyleWarp.patchBox(pointsOf('style'), style);
-      const styles = [...(face ? [reference('画风脸部', '画风参考', style, face)] : []),
-        ...(patch ? [reference('画风局部', '画风参考', style, patch)] : [])];
-      if (params.wholeStyle || !styles.length) styles.push(reference('画风图', '画风参考', style));
+      // 当前风格图在前；每张取脸部，再按余量取下巴以下的上色局部，风格参考最多 6 张。
+      const order = [styleList.find((item) => item.id === activeId), ...styleList.filter((item) => item.id !== activeId)].filter((item) => item && styleImages[item.id]);
+      const suffix = (index) => order.length > 1 ? ' ' + (index + 1) : '';
+      const boxes = order.map((item) => {
+        const full = styleImages[item.id].full;
+        const points = item.id === activeId ? pointsOf('style') : bankPoints(item.id);
+        return { full, face: RestyleWarp.faceBox(points, full), patch: RestyleWarp.patchBox(points, full) };
+      });
+      const faces = boxes.flatMap((box, index) => box.face ? [reference('画风脸部' + suffix(index), '画风参考', box.full, box.face)] : []);
+      const patches = boxes.flatMap((box, index) => box.patch ? [reference('画风局部' + suffix(index), '画风参考', box.full, box.patch)] : []);
+      const styles = [...faces, ...patches].slice(0, 6);
+      if (params.wholeStyle || !styles.length) styles.push(reference('画风图', '画风参考', images.style.full));
       const references = [reference('角色原图', '角色参考', image.full), ...styles];
       const format = params.format || 'png';
       const prompt = RestyleWarp.buildPrompt({ notes: params.notes, detail: params.detail, force: params.force, styleNames: styles.map((item) => item.name),
-        transparent: /transparent$/.test(format), vector: /^svg/.test(format) });
-      const warp = { points: pointsOf('target'), box: image.box, targetMetrics: metricsOf('target'), styleMetrics: metricsOf('style') || {},
+        transparent: /transparent$/.test(format), vector: /^svg/.test(format), sameArtist: order.length > 1 });
+      const warp = { points: pointsOf('target'), box: image.box, targetMetrics: metricsOf('target'), styleMetrics: styleMetrics() || {},
         strength: params.strength, preset: params.preset, overrides: { ...params.overrides }, styleTurned: params.turned.style };
       close();
       options.onGenerate({ prompt, references, width: size.width, height: size.height, warp: /^svg/.test(format) ? null : warp, format });
@@ -462,11 +536,13 @@ var RestyleEditor = (() => {
       const data = button.dataset;
       if (data.view) return setView(data.view);
       if (data.point) { selectedPoint = data.point; renderPanel(); draw(); return; }
+      if (data.stylePick !== undefined) return pickStyle(data.stylePick);
       if ('describe' in data) return describe();
       if ('redraw' in data) return output(true);
       if (data.detail) params.detail = data.detail;
       else if (data.force) params.force = data.force;
       else if (data.format) params.format = data.format;
+      else if (data.ratio) params.ratioFrom = data.ratio === 'average' ? 'average' : 'active';
       else if (data.reset) delete params.overrides[data.reset];
       else if ('auto' in data) return detect(role());
       else if ('autoAll' in data) return detect(role(), { all: true });
@@ -487,6 +563,10 @@ var RestyleEditor = (() => {
         if (!next) return;
         params = structuredClone(next.params);
         sources = { target: next.target, style: next.style };
+        styleList = next.styles?.length ? next.styles.slice() : (next.style ? [{ id: '', ...next.style }] : []);
+        activeId = styleList[0]?.id ?? '';
+        params.activeStyle = activeId;
+        for (const id of Object.keys(styleImages)) delete styleImages[id];
         [info.target, info.style] = [info.style, info.target];
         view = 'target';
         loadSources();

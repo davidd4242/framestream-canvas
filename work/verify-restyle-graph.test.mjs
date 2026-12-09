@@ -11,15 +11,42 @@ const board = () => {
   return { state, a, b };
 };
 
-test('两个输入口按连线顺序分配，第三张被拒绝', () => {
+test('两个输入口按连线顺序分配；风格图最多 4 张，目标图只能一张', () => {
   const { state, a, b } = board();
   const card = G.addRestyle(state, a.id);
   G.connect(state, b.id, card.id);
   const sources = G.restyleSources(state, card.id);
   assert.equal(sources.target, a);
   assert.equal(sources.style, b);
-  const c = G.addNode(state, 'reference', { dataUrl: png });
-  assert.throws(() => G.connect(state, c.id, card.id), /一张目标图/);
+  assert.deepEqual(sources.styles, [b]);
+  const more = [1, 2, 3].map(() => G.addNode(state, 'reference', { dataUrl: png }));
+  for (const node of more) G.connect(state, node.id, card.id);
+  assert.deepEqual(G.restyleSources(state, card.id).styles.map((node) => node.id), [b.id, ...more.map((node) => node.id)]);
+  const fifth = G.addNode(state, 'reference', { dataUrl: png });
+  assert.throws(() => G.connect(state, fifth.id, card.id), /最多 4 张/);
+  assert.throws(() => G.connect(state, fifth.id, card.id, '迁移目标图'), /一张目标图/);
+  const edges = state.edges.length;
+  G.connect(state, b.id, card.id, '迁移风格图');
+  assert.equal(state.edges.length, edges, '重复连线沿用原有连线');
+});
+
+test('多张风格图：当前那张按 activeStyle 取；不能互换；参数规范化', () => {
+  const { state, a, b } = board();
+  const c = G.addNode(state, 'reference', { name: '风格2', dataUrl: png, width: 10, height: 20 });
+  const card = G.addRestyle(state, a.id, b.id);
+  G.connect(state, c.id, card.id);
+  card.restyle = G.normalizeRestyle({ activeStyle: c.id, ratioFrom: 'average',
+    styleBank: { [b.id]: { points: { chin: [0.4, 0.3] }, turned: true, manual: ['chin'] }, 'bad id!': { points: {} } } });
+  assert.equal(G.restyleSources(state, card.id).style, c);
+  assert.equal(card.restyle.ratioFrom, 'average');
+  assert.deepEqual(Object.keys(card.restyle.styleBank), [b.id]);
+  assert.deepEqual(card.restyle.styleBank[b.id].points, { chin: [0.4, 0.3] });
+  assert.equal(card.restyle.styleBank[b.id].turned, true);
+  assert.equal(G.swapRestyleSources(state, card.id), false);
+  card.restyle = G.normalizeRestyle({ activeStyle: 'gone', ratioFrom: 'x' });
+  assert.equal(G.restyleSources(state, card.id).style, b);
+  assert.equal(card.restyle.ratioFrom, 'active');
+  assert.deepEqual(G.normalizeRestyle({}).styleBank, {});
 });
 
 test('互换时关键点跟着图走；草稿往返保留角色', () => {

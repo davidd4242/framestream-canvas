@@ -427,7 +427,18 @@ var RestyleWarp = (() => {
 
   // 先画后变形：模型只换画法，构图与比例保持角色原图，出图后在本地按关键点变形。
   // references 顺序固定：角色原图、（可选）画风脸部、画风局部、画风图。
-  function buildPrompt({ notes, detail, styleNames = ['画风图'], transparent, force = 'medium', vector = false }) {
+  // 同一位画师的几张风格图：逐项取能量到的平均值，全都量不到的项为 null。
+  function averageMetrics(list) {
+    const valid = (list || []).filter((item) => item && typeof item === 'object');
+    if (!valid.length) return null;
+    const keys = [...new Set(valid.flatMap((item) => Object.keys(item)))];
+    return Object.fromEntries(keys.map((key) => {
+      const values = valid.map((item) => item[key]).filter((value) => Number.isFinite(value));
+      return [key, values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null];
+    }));
+  }
+
+  function buildPrompt({ notes, detail, styleNames = ['画风图'], transparent, force = 'medium', vector = false, sameArtist = false }) {
     const parsed = parseGrades(notes);
     const clean = cleanNotes(parsed.text);
     const levels = Object.entries(gradeLines).filter(([key]) => parsed.grades[key]).map(([key, list]) => list[parsed.grades[key] - 1]);
@@ -442,6 +453,7 @@ var RestyleWarp = (() => {
       '角色内容：发型、发色、瞳色、服装、每件配饰和配色以 @角色原图 为准逐件保留，不增不减。' + (detailLines[detail] || detailLines.balanced),
       '画法：把线稿、上色、阴影、高光、眼睛与头发的画法改成 ' + sources + ' 的风格。' + (forceLines[force] || forceLines.medium) +
         (levels.length ? '程度：' + levels.join('；') + '。' : '') + (clean ? '画法要点：' + clean : ''),
+      ...(sameArtist ? ['画风参考：' + sources + ' 出自同一位画师的几张作品，取它们共同的画法，不要偏向其中某一张的角色。'] : []),
       '禁止：画风参考只提供画法，不要借用其中的发型、服装、耳朵、尾巴、光环、道具、姿势、表情、背景、构图和文字水印。' +
         (avoid ? '不要出现：' + avoid + '。' : ''),
       '呈现：日常、得体的立绘，服装按原图完整穿着，不突出身体部位。',
@@ -479,7 +491,7 @@ var RestyleWarp = (() => {
   }
 
   return Object.freeze({
-    buildPrompt, parseGrades, cleanNotes, remapPoints, faceBox, patchBox,
+    buildPrompt, averageMetrics, parseGrades, cleanNotes, remapPoints, faceBox, patchBox,
     pointNames, bodyPoints, metricKeys, bodyMetrics, limits, presets,
     silhouette, autoPoints, measure, blend, targetPoints, controls, buildGrid, foldCheck, render, plan,
   });
