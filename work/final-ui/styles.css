@@ -907,3 +907,16 @@ body.editor-open #toast { top: 112px; left: calc((100vw - var(--ep-w)) / 2); }
 .agent-action.is-failed { border-color: rgba(255, 138, 128, 0.35); }
 .aa-apply.costly { background: #ffd27a; }
 .aa-apply.danger { background: #ff8a80; }
+
+/* ---- 侧栏上下文：多选节点标签，点名字 @，× 不附上 ---- */
+.agent-context { display: flex; flex-wrap: wrap; gap: 6px; }
+.ctx-chip { padding: 0 2px 0 0; gap: 0; }
+.ctx-chip .ctx-main { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px 0 10px; max-width: 180px; color: inherit; font: inherit; }
+.ctx-chip .ctx-main:hover span { text-decoration: underline; }
+.ctx-chip .ctx-x { width: 22px; height: 22px; display: inline-grid; place-items: center; border-radius: 6px; color: var(--muted); }
+.ctx-chip .ctx-x:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.ctx-chip .ctx-x .icon { width: 11px; height: 11px; }
+.ctx-chip.off { text-decoration: none; }
+.ctx-chip.off .ctx-main { text-decoration: line-through; }
+.ctx-more { align-self: center; font-size: 12px; color: var(--muted); }
+.menu-item.is-context { color: #fff; }

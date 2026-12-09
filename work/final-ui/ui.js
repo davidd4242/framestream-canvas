@@ -162,7 +162,8 @@
   let agentFull = false;
   let agentMessages = [];
   let agentChatRun = null;
-  let agentContextOff = false;
+  // 侧栏上下文：画布上选中（含多选）的节点；用户点 × 关掉的记在这里。
+  const agentContextOff = new Set();
   // 侧栏对话的模型 / 推理强度 / 自动执行（存在本机）。
   const chatSettings = (() => {
     try { return {agentModel:'',agentEffort:'',auto:true,...JSON.parse(localStorage.getItem('canvas-agent-chat') || '{}')}; }
@@ -1109,6 +1110,7 @@
     drawMini();
     positionBar();
     positionGroupBar();
+    renderAgentContext();
   }
 
   function customSize(node) {
@@ -5357,7 +5359,7 @@
     'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
     'layer-edit-mask-one','layer-edit-fill-one','camera-clear-all']);
   // Openers toggle themselves and in-place updaters keep their popover on screen, so these do not close it first.
-  const keepMenuOpen = new Set(['agent-model-menu','agent-effort-menu','chat-model-menu','chat-effort-menu','artcoach-run','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
+  const keepMenuOpen = new Set(['choose-chat-mention','agent-model-menu','agent-effort-menu','chat-model-menu','chat-effort-menu','artcoach-run','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
     'share-menu','search-open','ref-role','set-ratio','set-resolution','set-output-format','camera-clear-all']);
 
   function focusPrompt() {
@@ -5838,8 +5840,14 @@
       case 'chat-model-menu': return openAgentMenu(control,'__chat','model');
       case 'chat-effort-menu': return openAgentMenu(control,'__chat','effort');
       case 'agent-context':
-        agentContextOff = !agentContextOff;
-        return renderAgent();
+        if (agentContextOff.has(id)) agentContextOff.delete(id);
+        else agentContextOff.add(id);
+        return renderAgentContext();
+      case 'agent-mention-chip': return insertChatMention(lookup(id));
+      case 'choose-chat-mention': {
+        if (menu?.kind==='chat-mention') insertChatMention(lookup(id),menu);
+        return;
+      }
       // ---- top bar ----
       case 'canvas-menu': return openCanvasNameMenu(control);
       case 'more-menu': return openMoreMenu(control);
@@ -6907,8 +6915,76 @@
     'set-prompt':'edit','set-params':'fit','set-text':'edit',move:'fit',arrange:'fit',focus:'fit',delete:'trash','run-generate':'spark','run-vision':'scan','run-agent':'spark'};
   const arrangeNames = {left:'左对齐',top:'顶对齐',row:'横向等距',column:'纵向等距'};
 
+  function agentContextNodes() {
+    if (groupSel.size>1) return [...groupSel].map((id) => lookup(id)).filter(Boolean);
+    const node = selected?.kind==='node' ? lookup(selected.id) : null;
+    return node ? [node] : [];
+  }
+
   function agentContextNode() {
-    return selected?.kind==='node' ? lookup(selected.id) : null;
+    return agentContextNodes()[0] || null;
+  }
+
+  // 消息里 @ 到的节点（名字长的先匹配，避免「生图」吞掉「生图 5」）。
+  function mentionedNodes(text) {
+    const found = [];
+    let rest = String(text || '');
+    for (const node of [...state.nodes].sort((a,b) => b.name.length-a.name.length)) {
+      const tag = '@' + node.name;
+      if (!rest.includes(tag)) continue;
+      found.push(node);
+      rest = rest.split(tag).join(' ');
+    }
+    return found;
+  }
+
+  function nodeIcon(node) {
+    return node.type==='text' ? 'document' : node.type==='agent' ? 'network' : node.type==='vision' ? 'scan' : node.type==='generate' ? 'spark' : 'image';
+  }
+
+  function renderAgentContext() {
+    const box = $('#agent-context');
+    if (!box || !agentOpen || !state) return;
+    const nodes = agentContextNodes();
+    const shown = nodes.slice(0,8);
+    box.innerHTML = shown.map((node) => {
+      const off = agentContextOff.has(node.id);
+      return '<span class="ctx-chip' + (off ? ' off' : '') + '"><button type="button" class="ctx-main" data-action="agent-mention-chip" data-id="' + esc(node.id) +
+        '" title="在输入框里 @' + esc(node.name) + '">' + icon(nodeIcon(node)) + '<span>' + esc(node.name) + '</span></button>' +
+        '<button type="button" class="ctx-x" data-action="agent-context" data-id="' + esc(node.id) + '" aria-pressed="' + (!off) + '" aria-label="' + (off ? '重新附上' : '不附上') + '「' + esc(node.name) + '」" title="' +
+        (off ? '重新发给 Agent' : '这次不发给 Agent') + '">' + icon(off ? 'plus' : 'close') + '</button></span>';
+    }).join('') + (nodes.length>shown.length ? '<span class="ctx-more">+' + (nodes.length-shown.length) + '</span>' : '');
+  }
+
+  function insertChatMention(node,range) {
+    const field = $('#agent-input');
+    if (!field || !node) return;
+    const start = range?.start ?? field.selectionStart ?? field.value.length;
+    const end = range?.end ?? field.selectionEnd ?? field.value.length;
+    const before = field.value.slice(0,start);
+    const prefix = before && !/[\s\p{P}]$/u.test(before) ? ' ' : '';
+    field.setRangeText(prefix + '@' + node.name + ' ',start,end,'end');
+    if (currentMenu?.kind==='chat-mention') closePopover();
+    field.focus();
+  }
+
+  // 侧栏输入 @：选中的节点排前面，其余画布节点按名字筛。
+  function chatMentionOptions(field) {
+    const end = field.selectionStart;
+    const text = field.value.slice(0,end);
+    const start = text.lastIndexOf('@');
+    if (start<0 || /[\n,，。:：]/.test(text.slice(start+1)) || /[A-Za-z0-9_.+%@-]/.test(text[start-1] || '')) {
+      if (currentMenu?.kind==='chat-mention') closePopover();
+      return;
+    }
+    const term = text.slice(start+1).trim().toLowerCase();
+    const context = agentContextNodes();
+    const ordered = [...context,...state.nodes.filter((node) => !context.includes(node))];
+    const possible = ordered.filter((node) => node.name.toLowerCase().includes(term)).slice(0,12);
+    if (!possible.length) { if (currentMenu?.kind==='chat-mention') closePopover(); return; }
+    placeMenu(field,'<div class="menu-title">提及画布节点</div>' +
+      possible.map((node) => menuItem('choose-chat-mention','@' + node.name,node.id,'',false,nodeIcon(node),context.includes(node) ? 'is-context' : '')).join(''),
+      {kind:'chat-mention',field,start,end,up:true});
   }
 
   function actionCard(action,messageIndex,index) {
@@ -6978,9 +7054,7 @@
         (agentChatRun ? '<div class="msg bot pending"><p>正在思考…</p></div>' : '');
       body.scrollTop = body.scrollHeight;
     }
-    const node = agentContextNode();
-    $('#agent-context').innerHTML = node ? '<button type="button" class="ctx-chip' + (agentContextOff ? ' off' : '') + '" data-action="agent-context" aria-pressed="' + (!agentContextOff) + '" title="切换是否把选中节点发给 Agent">' +
-      icon(node.type==='text' ? 'document' : 'image') + '<span>' + esc(node.name) + '</span></button>' : '';
+    renderAgentContext();
     const send = $('#agent-send');
     send.innerHTML = icon(agentChatRun ? 'stop' : 'arrowup');
     send.setAttribute('aria-label',agentChatRun ? '取消' : '发送');
@@ -6995,16 +7069,24 @@
     relayout();
   }
 
-  function canvasContext() {
-    const node = agentContextNode();
-    const attach = node && !agentContextOff;
+  // 发给侧栏 Agent 的画布上下文：选中（多选）且没关掉的节点 + 这条消息里 @ 到的节点，都算「重点节点」并附图。
+  async function canvasContext(text='') {
+    const focus = [...agentContextNodes().filter((node) => !agentContextOff.has(node.id)),...mentionedNodes(text)];
+    const ids = [...new Set(focus.map((node) => node.id))];
+    const references = [];
+    for (const id of ids) {
+      const node = lookup(id);
+      if (references.length>=8 || !canSeeImage(node)) continue;
+      try { references.push({name:node.name,dataUrl:await shrinkImage(node.dataUrl,768)}); }
+      catch { /* 读不出的图跳过 */ }
+    }
     return {
       canvas:{
-        selected:attach ? [node.id] : [],
+        selected:ids,
         nodes:state.nodes.slice(0,120).map((item) => agentNodeSummary(item,true)),
         edges:state.edges.slice(0,400).map(({source,target,role}) => ({source,target,role:String(role || '')})),
       },
-      references:attach && canSeeImage(node) ? [{name:node.name,dataUrl:node.dataUrl}] : [],
+      references,
     };
   }
 
@@ -7030,7 +7112,7 @@
     try {
       const payload = {
         messages:agentMessages.slice(-40).map(({role,text:value}) => ({role,text:String(value || '').slice(0,4000)})).filter((message) => message.text),
-        ...canvasContext(),
+        ...await canvasContext(content),
         model:chatSettings.agentModel || '',effort:chatSettings.agentEffort || '',
       };
       const result = await callAgentChat(payload,{signal:controller.signal});
@@ -7386,7 +7468,13 @@
     },0);
   });
 
+  $('#agent-input').addEventListener('input',(event) => { if (state) chatMentionOptions(event.target); });
   $('#agent-input').addEventListener('keydown',(event) => {
+    if (currentMenu?.kind==='chat-mention' && ['Enter','Tab'].includes(event.key) && !event.isComposing && event.keyCode!==229) {
+      event.preventDefault();
+      $('[data-action="choose-chat-mention"]',popover)?.click();
+      return;
+    }
     if (event.key==='Enter' && !event.shiftKey && !event.isComposing && event.keyCode!==229) {
       event.preventDefault();
       if (!agentChatRun) agentSend($('#agent-input').value);

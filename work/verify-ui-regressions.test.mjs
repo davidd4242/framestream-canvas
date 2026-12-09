@@ -1217,6 +1217,41 @@ test('E4 Agent panel: edits run at once (one undo), 应用 when auto is off, gen
   assert.deepEqual(cdp.errors, []);
 });
 
+test('Agent panel: a multi-selection shows as context chips, @ mentions canvas nodes, both are sent with their images', { skip, timeout: 40_000 }, async () => {
+  mock.agentActions = () => [];
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/agent-ctx/${boardSeed}`);
+  if (!(await cdp.eval(visible('#agent-panel')))) await cdp.eval("document.querySelector('[data-action=\"agent-toggle\"]').click()");
+  await cdp.until(visible('#agent-panel'), 'agent panel');
+  const cards = await cdp.nodes();
+  await cdp.mouse('mousePressed', cards[0].x, cards[0].y);
+  await cdp.mouse('mouseReleased', cards[0].x, cards[0].y);
+  await cdp.mouse('mousePressed', cards[1].x, cards[1].y, { modifiers: 8 });
+  await cdp.mouse('mouseReleased', cards[1].x, cards[1].y, { modifiers: 8 });
+  await cdp.until("document.querySelectorAll('#agent-context .ctx-chip').length === 2", 'two context chips');
+  // Clicking a chip's name puts @name into the input.
+  await cdp.eval("document.querySelector('#agent-context .ctx-main').click()");
+  assert.match(await cdp.eval("document.getElementById('agent-input').value"), /^@参考 $/);
+  // Typing @ offers canvas nodes, selected first; Enter picks one.
+  await cdp.eval(`(() => { const field = document.getElementById('agent-input'); field.focus(); field.value = '把 @参考 和 @图像'; field.setSelectionRange(field.value.length, field.value.length);
+    field.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await cdp.until("document.querySelector('#popover [data-action=\"choose-chat-mention\"]')", 'mention menu');
+  await cdp.eval("document.getElementById('agent-input').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}))");
+  assert.equal(await cdp.eval("document.getElementById('agent-input').value"), '把 @参考 和 @图像生成 ');
+  // × keeps the generate node out of the context; the @ mention still brings it in.
+  await cdp.eval("document.querySelectorAll('#agent-context .ctx-x')[1].click()");
+  assert.equal(await cdp.eval("document.querySelectorAll('#agent-context .ctx-chip.off').length"), 1);
+  const before = mock.agentRequests;
+  await cdp.eval("document.getElementById('agent-send').click()");
+  await cdp.until(`${before} < 0 || document.querySelectorAll('#agent-panel .msg.bot:not(.pending)').length >= 1`, 'reply');
+  assert.equal(mock.agentRequests, before + 1);
+  const ids = cards.slice(0, 2).map((card) => card.id);
+  assert.deepEqual([...mock.agentBody.canvas.selected].sort(), [...ids].sort(), 'selected + mentioned nodes are the focus');
+  assert.ok(mock.agentBody.references.some((item) => item.name === '参考'), 'the selected image is attached');
+  mock.agentActions = null;
+  assert.deepEqual(cdp.errors, []);
+});
+
 test('Agent node: no dialog, a bar under the card with model / effort menus, canvas context and output to a text node', { skip, timeout: 40_000 }, async () => {
   await cdp.viewport(1440, 900);
   await cdp.open(`${origin}/agent-node/${boardSeed}`);
