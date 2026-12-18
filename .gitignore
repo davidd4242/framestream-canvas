@@ -1,5 +1,6 @@
 # generated / machine-local
 .art-coach-venv/
+.art-coach-spills-venv/
 .upscale-venv/
 /outputs/models/
 work/canvas-preview/
@@ -14,3 +15,6 @@ node_modules/
 .DS_Store
 outputs/tapnow-*.jpg
 work/codex-test-report.md
+work/ui-regressions-*/
+work/backup-*/
+work/codex-*.out

@@ -559,7 +559,7 @@
   }
 
   // Fields written by background work (generation, repaint, recognition, Agent).
-  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'artCoach', 'upscale', 'original', 'text', 'rawDataUrl', 'relightCheck'];
+  const asyncFields = ['status', 'error', 'dataUrl', 'width', 'height', 'svgSource', 'transparency', 'media', 'repaint', 'artCoach', 'updream', 'upscale', 'original', 'text', 'rawDataUrl', 'relightCheck'];
 
   // Restores a snapshot into the live state while keeping the view. Nodes that
   // still exist keep their object identity (async work holds references to them).
@@ -659,10 +659,30 @@
 
   // 精修（anime-art-coach 本机算法，0 次调用）：冻结的参数和源图，失败后按同一份设置重试。
   const artCoachHighlights = Object.freeze(['artist', 'keep']);
+  // 第 26 轮整图串色修复（mode: 'spills'）：冻结源图和可选保护蒙版；完成后记改动蒙版、四项统计和耗时。
+  const spillSummaryKeys = Object.freeze(['applied', 'changed', 'conflicts', 'deferred']);
+  const pngDataUrl = (value) => /^data:image\/png;base64,[A-Za-z0-9+/]/u.test(string(value));
+  function spillSummary(value) {
+    if (!isRecord(value) || !spillSummaryKeys.every((key) => Number.isSafeInteger(value[key]) && value[key] >= 0)) return null;
+    return Object.fromEntries(spillSummaryKeys.map((key) => [key, value[key]]));
+  }
+
+  function normalizeSpillRepair(settings, source) {
+    const result = { mode: 'spills', source: { dataUrl: source } };
+    if (pngDataUrl(settings.editLock?.dataUrl)) result.editLock = { dataUrl: settings.editLock.dataUrl };
+    if (pngDataUrl(settings.changed?.dataUrl)) result.changed = { dataUrl: settings.changed.dataUrl };
+    const summary = spillSummary(settings.summary);
+    if (summary) result.summary = summary;
+    if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/u.test(string(settings.version))) result.version = settings.version;
+    if (Number.isFinite(settings.seconds) && settings.seconds >= 0) result.seconds = Math.round(Math.min(settings.seconds, 3600) * 10) / 10;
+    return result;
+  }
+
   function normalizeArtCoach(settings) {
     if (!isRecord(settings)) return null;
     const source = string(settings.source?.dataUrl);
     if (!hasImage({ dataUrl: source })) return null;
+    if (settings.mode === 'spills') return normalizeSpillRepair(settings, source);
     const strength = Number.isFinite(settings.strength) ? Math.round(Math.min(1, Math.max(0.3, settings.strength)) * 100) / 100 : 0.65;
     const result = {
       strength,
@@ -672,6 +692,83 @@
     };
     if (/^[0-9a-f]{7,40}$/u.test(string(settings.version))) result.version = settings.version;
     if (Number.isFinite(settings.seconds) && settings.seconds >= 0) result.seconds = Math.round(Math.min(settings.seconds, 3600) * 10) / 10;
+    return result;
+  }
+
+  // UPdream 任务结果节点：只记已提交任务的标识和摘要。重试只会重新查询任务，永远不会再提交一次。
+  const updreamIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+  const updreamProjectPattern = /^[0-9]{1,24}$/u;
+  const updreamModelPattern = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/u;
+  function normalizeUpdreamSettings(value) {
+    if (!isRecord(value) || value.version !== 1) return null;
+    const params = {};
+    for (const key of ['ratio', 'resolution', 'quality', 'mode', 'duration', 'audio']) {
+      const option = value.params?.[key];
+      if (typeof option === 'string' && option.length <= 128 || typeof option === 'boolean' || Number.isSafeInteger(option)) {
+        params[key] = option;
+      }
+    }
+    return {
+      version: 1,
+      type: value.type === 'video' ? 'video' : 'image',
+      model: updreamModelPattern.test(string(value.model)) ? value.model : '',
+      label: string(value.label).slice(0, 100),
+      projectId: updreamProjectPattern.test(string(value.projectId)) ? value.projectId : '',
+      teamId: updreamProjectPattern.test(string(value.teamId)) ? value.teamId : '',
+      refs: string(value.refs).slice(0, 70000),
+      params,
+    };
+  }
+  const updreamDone = Object.freeze(['completed', 'complete', 'succeeded', 'success', 'successful', 'done', 'finished']);
+  const updreamFailed = Object.freeze(['failed', 'failure', 'error', 'errored', 'cancelled', 'canceled', 'timeout', 'timed_out', 'expired', 'rejected', 'aborted']);
+  function updreamPhase(status) {
+    const value = string(status).toLowerCase();
+    return updreamDone.includes(value) ? 'done' : updreamFailed.includes(value) ? 'failed' : 'pending';
+  }
+
+  function publicHttpsUrl(value) {
+    if (typeof value !== 'string' || value.length > 4096 || /[\s\\]/u.test(value)) return false;
+    try {
+      const url = new URL(value);
+      const host = url.hostname.toLowerCase().replace(/\.$/u, '');
+      if (url.protocol !== 'https:' || !host || url.username || url.password || (url.port && url.port !== '443')) return false;
+      if (host.startsWith('[')) return !/^\[(?:::1?|f[cd]|fe[89ab])/u.test(host);
+      const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+      if (ipv4) {
+        const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+        return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) ||
+          (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)));
+      }
+      return host.includes('.') && !/\.(?:localhost|local|internal)$/u.test(host) && host !== 'localhost';
+    } catch {
+      return false;
+    }
+  }
+
+  function normalizeUpdream(value) {
+    if (!isRecord(value)) return null;
+    const taskId = string(value.taskId);
+    const projectId = string(value.projectId);
+    if (!updreamIdPattern.test(taskId) || !updreamProjectPattern.test(projectId)) return null;
+    const params = isRecord(value.params) ? Object.fromEntries(Object.entries(value.params).slice(0, 16)
+      .filter(([key, item]) => /^[a-z][a-z_]{0,31}$/u.test(key) && ((typeof item === 'string' && item.length <= 128) || typeof item === 'boolean' || Number.isFinite(item)))) : {};
+    const listed = (list) => Array.isArray(list) ? list.filter(publicHttpsUrl).slice(0, 16) : [];
+    const result = {
+      taskId,
+      projectId,
+      teamId: updreamProjectPattern.test(string(value.teamId)) ? value.teamId : '',
+      type: value.type === 'video' ? 'video' : 'image',
+      model: updreamModelPattern.test(string(value.model)) ? value.model : '',
+      prompt: Array.from(string(value.prompt)).slice(0, 12000).join(''),
+      params,
+      references: listed(value.references),
+      estimatedCredits: Number.isFinite(value.estimatedCredits) && value.estimatedCredits >= 0 ? value.estimatedCredits : null,
+      idempotencyKey: updreamIdPattern.test(string(value.idempotencyKey)) ? value.idempotencyKey : '',
+      taskStatus: /^[A-Za-z][A-Za-z_-]{0,31}$/u.test(string(value.taskStatus)) ? value.taskStatus.toLowerCase() : '',
+      resultUrls: listed(value.resultUrls),
+      submittedAt: Number.isFinite(value.submittedAt) && value.submittedAt > 0 ? value.submittedAt : 0,
+      checkedAt: Number.isFinite(value.checkedAt) && value.checkedAt > 0 ? value.checkedAt : 0,
+    };
     return result;
   }
 
@@ -772,12 +869,16 @@
     if (type === 'generate') {
       node.outputFormat = outputFormats.includes(overrides.outputFormat) ? overrides.outputFormat : '';
       node.processing = imageProcessing(overrides.processing);
+      const settings = normalizeUpdreamSettings(overrides.updreamSettings);
+      if (settings && !overrides.flow) node.updreamSettings = settings;
     }
     if (type === 'result') {
       node.svgSource = normalizeSvgSource(overrides.svgSource);
       node.repaint = normalizeRepaint(overrides.repaint);
       const artCoach = normalizeArtCoach(overrides.artCoach);
       if (artCoach) node.artCoach = artCoach;
+      const updream = normalizeUpdream(overrides.updream);
+      if (updream) node.updream = updream;
       const upscale = normalizeUpscale(overrides.upscale);
       if (upscale) node.upscale = upscale;
       const original = normalizeOriginal(overrides.original);
@@ -1555,16 +1656,38 @@
     const source = nodeById(state, sourceId);
     const artCoach = normalizeArtCoach({ ...settings, source: { dataUrl: source?.dataUrl } });
     if (!source || !canReference(source) || !hasImage(source) || !artCoach) throw new Error('请选择一张已就绪的位图');
-    delete artCoach.version;
-    delete artCoach.seconds;
+    for (const key of ['version', 'seconds', 'summary', 'changed']) delete artCoach[key];
     const result = addNode(state, 'result', {
       ...downstreamPosition(state, source),
-      name: `${source.name}精修`,
+      name: artCoach.mode === 'spills' ? `${source.name}串色修复` : `${source.name}精修`,
       width: source.width,
       height: source.height,
       artCoach,
     });
     connect(state, sourceId, result.id, artCoachRole);
+    return result;
+  }
+
+  function updreamPrompt(state, generator) {
+    const fields = fieldsFrom(generator.fields);
+    const texts = textBindings(state, generator.id);
+    if (!texts.length && !Object.entries(fields).some(([key, value]) => key !== 'subject' && value.trim())) {
+      return fields.subject.trim();
+    }
+    return formatPrompt(fields, [], null, texts);
+  }
+
+  // 独立面板在空位新建结果；从提示词栏提交时，结果接到原生图节点下游。
+  function makeUpdreamResult(state, settings, position = {}, generator = null) {
+    const updream = normalizeUpdream(settings);
+    if (!updream) throw new Error('UPdream 任务信息无效');
+    const result = addNode(state, 'result', {
+      ...(generator ? downstreamPosition(state, generator) : { x: position.x, y: position.y }),
+      name: `UPdream ${updream.type === 'video' ? '视频' : '图片'}${updream.model ? ' · ' + updream.model : ''}`,
+      status: 'running',
+      updream,
+    });
+    if (generator) connect(state, generator.id, result.id, resultRole);
     return result;
   }
 
@@ -1951,6 +2074,7 @@
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
     dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, makeArtCoachResult, normalizeArtCoach, artCoachRole,
+    normalizeUpdream, normalizeUpdreamSettings, updreamPrompt, makeUpdreamResult, updreamPhase, publicHttpsUrl,
     makeUpscaleResult, normalizeUpscale, normalizeOriginal, upscaleTarget, upscaleRole, upscaleResolutions, maxUpscalePixels, normalizeRelight, addRelight, relightOf, relightSource,
     updateRelight, relightCheckpointKey, makeRelightResult, normalizeRestyle, addRestyle, restyleSources, swapRestyleSources, makeRestyleResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,

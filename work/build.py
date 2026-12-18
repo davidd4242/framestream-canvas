@@ -44,10 +44,10 @@ args = parser.parse_args()
 
 html = read("shell.html", args.ui_dir)
 replacements = {
-    "STYLES": read("styles.css", args.ui_dir),
+    "STYLES": read("styles.css", args.ui_dir) + "\n" + read("art-coach-tools.css"),
     "DEMO": json.dumps(demo, ensure_ascii=False).replace("<", "\\u003c"),
     "GRAPH": read("graph.js"),
-    "RUNTIME": "\n".join(read(name) for name in RUNTIME_FILES),
+    "RUNTIME": "\n".join(read(name) for name in (*RUNTIME_FILES, "art-coach-tools.js")),
     "UI": read("ui.js", args.ui_dir).replace("/* RESTYLE_FLOW_UI */", read("restyle-flow-ui.js").replace("/* WARP_WORKER */ null", json.dumps(read("restyle-warp.js")).replace("<", "\\u003c"))),
 }
 version_file = WORK.parent / "outputs" / "VERSION"

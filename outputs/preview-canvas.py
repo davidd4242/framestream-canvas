@@ -17,6 +17,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+from runpy import run_path
 from select import select
 import shutil
 import signal
@@ -37,6 +38,10 @@ from zlib import error as ZipCompressionError
 
 HERE = Path(__file__).resolve().parent
 HTML = HERE / "infinite-canvas.html"
+UPDREAM_BRIDGE_PATH = HERE / "updream-bridge.py"
+UPDREAM_BRIDGE = run_path(str(UPDREAM_BRIDGE_PATH)) if UPDREAM_BRIDGE_PATH.is_file() else None
+ART_JOBS_PATH = HERE / "art-coach-jobs.py"
+ART_JOBS = run_path(str(ART_JOBS_PATH)) if ART_JOBS_PATH.is_file() else None
 UPDATE_REPO = os.environ.get("FRAMESTREAM_UPDATE_REPO", "davidd4242/framestream-canvas")
 UPDATE_TEST_API_BASE = os.environ.get("FRAMESTREAM_UPDATE_API_BASE")
 UPDATE_API_BASE = "https://api.github.com"
@@ -57,7 +62,12 @@ SEMVER = re.compile(
 CACHE = HERE.parent / "work" / "canvas-preview"
 LEGACY_FINGERPRINT = hashlib.sha256(str(HTML).encode()).hexdigest().encode()
 HEALTH_PREFIX = b"canvas-preview:"
-FINGERPRINT = HEALTH_PREFIX + hashlib.sha256(Path(__file__).read_bytes()).hexdigest().encode()
+PREVIEW_DIGEST = hashlib.sha256(Path(__file__).read_bytes())
+if UPDREAM_BRIDGE is not None:
+    PREVIEW_DIGEST.update(UPDREAM_BRIDGE_PATH.read_bytes())
+if ART_JOBS is not None:
+    PREVIEW_DIGEST.update(ART_JOBS_PATH.read_bytes())
+FINGERPRINT = HEALTH_PREFIX + PREVIEW_DIGEST.hexdigest().encode()
 SEED_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 MAX_PROMPT_LENGTH = 12000
 MAX_REQUEST_BYTES = MAX_PROMPT_LENGTH * 12 + 128
@@ -142,6 +152,14 @@ ART_COACH_TIMEOUT = 120
 ART_COACH_MAX_SIDE = 4096
 ART_COACH_MAX_PIXELS = 16_000_000
 ART_COACH_REQUEST_BYTES = 4 * ceil(RELIGHT_SOURCE_BYTES / 3) + MAX_REQUEST_BYTES
+SPILL_REPAIR_VERSION = "codex-v26"
+SPILL_REPAIR_VENDOR = HERE / "vendor" / "anime-art-coach-v26"
+SPILL_REPAIR_VENV = HERE / ".art-coach-spills-venv"
+SPILL_REPAIR_RUNNER = HERE / "art-coach-spills.py"
+SPILL_REPAIR_IMPORTS = "from character_kit import spill_job"
+SPILL_REPAIR_SETUP = "python3.11 outputs/preview-canvas.py --setup-art-coach-spills"
+SPILL_REPAIR_UNAVAILABLE = f"整图串色修复环境未就绪，请运行 {SPILL_REPAIR_SETUP}。"
+SPILL_REPAIR_REQUEST_BYTES = 2 * ART_COACH_REQUEST_BYTES
 UPSCALE_VENDOR = ART_COACH_VENDOR / "scripts" / "vendor" / "gpt_anime_denoise"
 UPSCALE_RUNNER = HERE / "upscale" / "run_upscale.py"
 UPSCALE_VENV = HERE / ".upscale-venv"
@@ -3356,8 +3374,8 @@ def post_relight(handler, query_string):
         handler.send_json({"error": "无法在本机读取打光素材或保存结果，请检查磁盘空间。"}, 503)
 
 
-def art_coach_venv_python():
-    return ART_COACH_VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+def art_coach_venv_python(venv=None):
+    return (venv or ART_COACH_VENV) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
 def local_image_environment(directory):
@@ -3368,19 +3386,23 @@ def local_image_environment(directory):
     return env
 
 
-def art_coach_imports(python):
+def art_coach_imports(python, *, spill_repair=False):
+    directory = SPILL_REPAIR_VENDOR / "scripts" if spill_repair else ART_COACH_VENDOR
+    imports = SPILL_REPAIR_IMPORTS if spill_repair else ART_COACH_IMPORTS
     return subprocess.run(
-        [str(python), "-c", ART_COACH_IMPORTS], cwd=ART_COACH_VENDOR,
+        [str(python), "-c", imports], cwd=directory,
         env=local_image_environment(gettempdir()), timeout=10,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     ).returncode == 0
 
 
-def art_coach_python():
-    override = os.environ.get("CANVAS_ART_COACH_PYTHON")
+def art_coach_python(*, spill_repair=False):
+    variable = "CANVAS_SPILL_REPAIR_PYTHON" if spill_repair else "CANVAS_ART_COACH_PYTHON"
+    override = os.environ.get(variable)
     candidates = [Path(os.path.expanduser(override)).absolute()] if override else []
-    candidates.append(art_coach_venv_python())
-    if not (ART_COACH_VENDOR / "scripts" / "redraw.py").is_file():
+    candidates.append(art_coach_venv_python(SPILL_REPAIR_VENV if spill_repair else None))
+    runner = SPILL_REPAIR_RUNNER if spill_repair else ART_COACH_VENDOR / "scripts" / "redraw.py"
+    if not runner.is_file():
         return None
     with ART_COACH_CHECK_LOCK:
         for python in dict.fromkeys(candidates):
@@ -3391,37 +3413,42 @@ def art_coach_python():
             if not stat.S_ISREG(executable.st_mode):
                 continue
             identity = (executable.st_ino, executable.st_mtime_ns, executable.st_ctime_ns)
-            cached = ART_COACH_CHECK_CACHE.get(python)
+            cache_key = (python, spill_repair)
+            cached = ART_COACH_CHECK_CACHE.get(cache_key)
             if cached and cached[0] == identity and (cached[1] or monotonic() < cached[2]):
                 ready = cached[1]
             else:
                 try:
-                    ready = art_coach_imports(python)
+                    ready = art_coach_imports(python, spill_repair=spill_repair)
                 except (OSError, subprocess.TimeoutExpired):
                     ready = False
                 # pip can repair an environment without replacing its Python executable.
-                ART_COACH_CHECK_CACHE[python] = (identity, ready, monotonic() + 5)
+                ART_COACH_CHECK_CACHE[cache_key] = (identity, ready, monotonic() + 5)
             if ready:
                 return python
     return None
 
 
-def setup_art_coach():
-    python = art_coach_venv_python()
-    print("正在安装本机精修环境…", flush=True)
+def setup_art_coach(*, spill_repair=False):
+    venv = SPILL_REPAIR_VENV if spill_repair else ART_COACH_VENV
+    requirements = (SPILL_REPAIR_VENDOR / "requirements-studio.txt" if spill_repair
+                    else ART_COACH_VENDOR / "requirements.txt")
+    python = art_coach_venv_python(venv)
+    label = "整图串色修复" if spill_repair else "精修"
+    print(f"正在安装本机{label}环境…", flush=True)
     try:
-        subprocess.run([sys.executable, "-m", "venv", str(ART_COACH_VENV)], check=True)
+        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
         subprocess.run(
             [str(python), "-m", "pip", "--disable-pip-version-check", "install",
-             "-r", str(ART_COACH_VENDOR / "requirements.txt")],
+             "-r", str(requirements)],
             check=True,
         )
-        if art_coach_imports(python):
-            print("精修环境已就绪，cv2、numpy、skimage、PIL 导入成功。")
+        if art_coach_imports(python, spill_repair=spill_repair):
+            print(f"{label}环境已就绪。")
             return 0
     except (OSError, subprocess.SubprocessError):
         pass
-    print("精修环境安装或自检失败，请检查上方的安装输出。", file=sys.stderr)
+    print(f"{label}环境安装或自检失败，请检查上方的安装输出。", file=sys.stderr)
     return 1
 
 
@@ -3500,11 +3527,21 @@ def art_coach_input(data, directory):
     if not isinstance(protect_eyes, bool):
         raise MediaError(400, "精修护眼设置必须为布尔值。")
 
-    source = data.get("source")
+    source, source_format = art_coach_raster(data.get("source"), directory, "source")
+    options = ["--strength", str(strength), "--highlight", highlight]
+    if not protect_eyes:
+        options.append("--no-protect-eyes")
+    return source, source_format, options
+
+
+def art_coach_raster(source, directory, name, *, mask=False):
     data_url = source.get("dataUrl") if isinstance(source, dict) else None
     header, _, payload = data_url.partition(",") if isinstance(data_url, str) else ("", "", "")
-    match = re.fullmatch(r"data:image/(png|jpeg|webp);base64", header, re.IGNORECASE | re.ASCII)
+    types = "png" if mask else "png|jpeg|webp"
+    match = re.fullmatch(rf"data:image/({types});base64", header, re.IGNORECASE | re.ASCII)
     if not match or not payload:
+        if mask:
+            raise MediaError(400, "保护蒙版必须使用内嵌灰度 PNG。")
         raise MediaError(400, "请提供内嵌的 PNG、JPEG 或 WebP 精修源图。")
     too_large = f"精修源图不能超过 {RELIGHT_SOURCE_BYTES // (1024 * 1024)} MiB。"
     if len(payload) > 4 * ceil(RELIGHT_SOURCE_BYTES / 3):
@@ -3516,12 +3553,9 @@ def art_coach_input(data, directory):
     if len(raw) > RELIGHT_SOURCE_BYTES:
         raise MediaError(413, too_large)
     extension = match[1].lower()
-    source = directory / f"source.{extension}"
+    source = directory / f"{name}.{extension}"
     source.write_bytes(raw)
-    options = ["--strength", str(strength), "--highlight", highlight]
-    if not protect_eyes:
-        options.append("--no-protect-eyes")
-    return source, extension.upper(), options
+    return source, extension.upper()
 
 
 def client_disconnected(connection):
@@ -3628,12 +3662,56 @@ def run_art_coach(python, source, source_format, options, connection):
     return target, monotonic() - started
 
 
-def post_art_coach(handler, has_query):
+def run_spill_repair(python, source, source_format, mask, connection):
+    directory = source.parent
+    output = directory / "spills"
+    started = monotonic()
+    deadline = started + ART_COACH_TIMEOUT
+    check = [str(python), "-c", ART_COACH_IMAGE_CHECK, str(source), source_format,
+             str(ART_COACH_MAX_SIDE), str(ART_COACH_MAX_PIXELS)]
+    with (directory / "stderr.log").open("w+b") as stderr:
+        status = art_coach_process(check, directory, connection, deadline, stderr)
+        if status == 2:
+            raise MediaError(400, "无法解码串色修复源图，请上传静态 PNG、JPEG 或 WebP。")
+        if status == 3:
+            raise MediaError(413, "串色修复源图单边不能超过 4096 像素，总像素不能超过 1600 万。")
+        if status != 0:
+            raise MediaError(502, ART_COACH_FAILURE)
+        command = [str(python), str(SPILL_REPAIR_RUNNER), str(source), str(output)]
+        if mask is not None:
+            command.append(str(mask))
+        status = art_coach_process(command, directory, connection, deadline, stderr)
+        if status == 2:
+            raise MediaError(400, "第 26 轮串色修复需要静态 8 位图像。")
+        if status == 3:
+            raise MediaError(400, "保护蒙版必须是与显示方向的源图同尺寸的单帧灰度 PNG。")
+        if status != 0:
+            raise MediaError(502, "第 26 轮串色修复失败，请检查源图色彩配置。")
+
+    payload = {"version": SPILL_REPAIR_VERSION, "seconds": round(monotonic() - started, 3)}
+    for field, name in (("resultDataUrl", "result.png"), ("changedDataUrl", "changed.png")):
+        path = output / name
+        if not path.is_file() or path.stat().st_size > MAX_MEDIA_BYTES:
+            raise MediaError(502, "串色修复没有返回有效的 PNG。")
+        payload[field] = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    for field, name in (("summary", "summary.json"), ("report", "spills.json")):
+        path = output / name
+        if not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+            raise MediaError(502, "串色修复没有返回有效的报告。")
+        try:
+            payload[field] = json.loads(path.read_bytes())
+        except (ValueError, RecursionError):
+            raise MediaError(502, "串色修复没有返回有效的报告。") from None
+    return payload
+
+
+def post_art_coach(handler, has_query, *, spill_repair=False):
     try:
         if has_query:
             raise MediaError(400, "精修接口无需查询参数。")
         try:
-            length = handler.read_media_length(ART_COACH_REQUEST_BYTES, "application/json")
+            max_bytes = SPILL_REPAIR_REQUEST_BYTES if spill_repair else ART_COACH_REQUEST_BYTES
+            length = handler.read_media_length(max_bytes, "application/json")
         except MediaError as error:
             if error.status == 415:
                 raise MediaError(400, str(error)) from None
@@ -3650,6 +3728,17 @@ def post_art_coach(handler, has_query):
                 except (ValueError, RecursionError):
                     raise MediaError(400, "请从画布提交有效的精修任务。") from None
                 request.unlink()
+                if spill_repair:
+                    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+                        raise MediaError(400, "串色修复任务的版本必须为整数 1。")
+                    source, source_format = art_coach_raster(data.get("source"), directory, "source")
+                    edit_lock = data.get("editLock")
+                    mask = art_coach_raster(edit_lock, directory, "protect", mask=True)[0] if edit_lock is not None else None
+                    python = art_coach_python(spill_repair=True)
+                    if python is None:
+                        raise MediaError(503, SPILL_REPAIR_UNAVAILABLE)
+                    handler.send_json(run_spill_repair(python, source, source_format, mask, handler.connection))
+                    return
                 source, source_format, options = art_coach_input(data, directory)
                 python = art_coach_python()
                 if python is None:
@@ -3667,6 +3756,49 @@ def post_art_coach(handler, has_query):
         pass
     except OSError:
         handler.send_json({"error": ART_COACH_FAILURE}, 502)
+
+
+def handle_updream(handler, route, query_string, *, post=False):
+    if UPDREAM_BRIDGE is None:
+        handler.send_json({"error": "此本机预览缺少 UPdream 后端模块。"}, 503)
+        return
+    if post:
+        action = UPDREAM_BRIDGE["POST_ROUTES"].get(route)
+    else:
+        action = UPDREAM_BRIDGE["GET_ROUTES"].get(route)
+    result_download = not post and route == "result"
+    if action is None and not result_download:
+        handler.send_json({"error": "未知的 UPdream 接口。"}, 404)
+        return
+    try:
+        if post:
+            if query_string:
+                raise MediaError(400, "UPdream 提交接口只接受 JSON 参数。")
+            length = handler.read_media_length(128 * 1024, "application/json")
+            raw = handler.rfile.read(length)
+            if len(raw) != length:
+                raise MediaError(400, "UPdream 请求未完整上传。")
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise MediaError(400, "UPdream 请求必须为 JSON 对象。")
+        else:
+            values = parse_qs(query_string, keep_blank_values=True, max_num_fields=8)
+            if any(len(entries) != 1 for entries in values.values()):
+                raise MediaError(400, "UPdream 查询参数重复。")
+            data = {name: entries[0] for name, entries in values.items()}
+        if result_download:
+            with TemporaryDirectory(prefix="updream-result-", dir=CACHE) as temporary:
+                target = Path(temporary) / "result"
+                kind = UPDREAM_BRIDGE["download_result"](data, target, MAX_MEDIA_BYTES)
+                handler.send_media_file(target, kind)
+        else:
+            handler.send_json(action(data))
+    except TimeoutError:
+        handler.send_json({"error": "读取 UPdream 请求超时。"}, 408)
+    except (ValueError, RecursionError):
+        handler.send_json({"error": "UPdream 请求参数无效。"}, 400)
+    except (MediaError, UPDREAM_BRIDGE["BridgeError"]) as error:
+        handler.send_json({"error": str(error)}, error.status)
 
 
 def upscale_environment():
@@ -4778,10 +4910,10 @@ class Preview(BaseHTTPRequestHandler):
         finally:
             self.connection.settimeout(self.timeout)
 
-    def send_media_file(self, target, content_type, transparency=None, *, extra_headers=None):
+    def send_media_file(self, target, content_type, transparency=None, *, extra_headers=None, max_bytes=MAX_MEDIA_BYTES):
         length = target.stat().st_size
-        if length > MAX_MEDIA_BYTES:
-            raise MediaError(413, "转换结果超过 128 MiB。")
+        if length > max_bytes:
+            raise MediaError(413, f"转换结果超过 {max_bytes // (1024 * 1024)} MiB。")
         with target.open("rb") as converted:
             self.payload_headers(length, content_type, 200)
             if transparency:
@@ -5018,6 +5150,12 @@ class Preview(BaseHTTPRequestHandler):
             self.send_json({"error": "此接口仅供当前本机画布使用。"}, 403)
             return
         endpoint, query_separator, query_string = self.path.partition("?")
+        if ART_JOBS and endpoint.startswith("/art-coach/v26/"):
+            ART_JOBS["handle"](self, globals(), endpoint[len("/art-coach/v26/"):], query_string, post=True)
+            return
+        if endpoint.startswith("/api/updream/"):
+            handle_updream(self, endpoint[len("/api/updream/"):], query_string, post=True)
+            return
         if endpoint == "/api/update/apply":
             self.post_update()
             return
@@ -5047,6 +5185,9 @@ class Preview(BaseHTTPRequestHandler):
             return
         if endpoint == "/art-coach":
             post_art_coach(self, bool(query_separator))
+            return
+        if endpoint == "/art-coach/spill-repair":
+            post_art_coach(self, bool(query_separator), spill_repair=True)
             return
         if endpoint == "/upscale":
             post_upscale(self, bool(query_separator))
@@ -5079,6 +5220,12 @@ class Preview(BaseHTTPRequestHandler):
             return
         request = urlsplit(self.path)
         path = unquote(request.path)
+        if ART_JOBS and path.startswith("/art-coach/v26/"):
+            ART_JOBS["handle"](self, globals(), path[len("/art-coach/v26/"):], request.query)
+            return
+        if path.startswith("/api/updream/"):
+            handle_updream(self, path[len("/api/updream/"):], request.query)
+            return
         if path in ("/", "/infinite-canvas.html"):
             with UPDATE_CHECK.lock:
                 html = HTML.read_bytes()
@@ -5101,6 +5248,13 @@ class Preview(BaseHTTPRequestHandler):
             self.send_json({
                 "ready": ready, "version": ART_COACH_VERSION,
                 "reason": "" if ready else ART_COACH_UNAVAILABLE,
+            })
+            return
+        if path == "/art-coach/spill-repair/status":
+            ready = art_coach_python(spill_repair=True) is not None
+            self.send_json({
+                "ready": ready, "version": SPILL_REPAIR_VERSION,
+                "reason": "" if ready else SPILL_REPAIR_UNAVAILABLE,
             })
             return
         if path == "/upscale/status":
@@ -5291,6 +5445,7 @@ def main():
     parser.add_argument("--seed", type=Path, help="当前任务的 JSON 预填文件")
     parser.add_argument("--id", help="可选的任务 ID 前缀")
     parser.add_argument("--setup-art-coach", action="store_true", help="安装并自检本机精修环境")
+    parser.add_argument("--setup-art-coach-spills", action="store_true", help="安装并自检第 26 轮串色修复环境")
     parser.add_argument("--setup-upscale", action="store_true", help="安装并自检本机超分环境")
     parser.add_argument("--weights", type=Path, help="本机 Real-ESRGAN 权重文件，仅供超分安装使用")
     parser.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
@@ -5301,6 +5456,8 @@ def main():
         parser.error("--weights 需要配合 --setup-upscale 使用。")
     if args.setup_art_coach:
         raise SystemExit(setup_art_coach())
+    if args.setup_art_coach_spills:
+        raise SystemExit(setup_art_coach(spill_repair=True))
     if not HTML.is_file():
         parser.error(f"缺少 {HTML}")
     if not 1 <= args.port <= 65535:

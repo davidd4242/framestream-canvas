@@ -273,6 +273,25 @@ python3 work/verify-transparency-route.py
 python3 work/verify-denoise-backend.py
 ```
 
+### 本机串色修复和 UPdream 接口
+
+先使用 Python 3.11 运行 `python3.11 outputs/preview-canvas.py --setup-art-coach-spills`，再重启预览。第 26 轮工具共用这个独立的本机环境。
+
+选中图片后，在「精修去 AI 味」中可以直接修复串色、使用经典精修，也可以打开「全部精修工具」。工具按任务组织，前序任务的输出可用于下一步。结果保存在本机 `work/canvas-preview/v26-jobs/` 下。可把 PNG 放回画布，或下载图层、蒙版、报告与完整 ZIP。
+
+- **检查原稿**。先运行原稿结构与笔触分析，再用相同的图和读图任务查询位置、分析衣褶或分层。开启 ORA 导出后可在 Krita 中查看图层。
+- **颜色与线稿**。从原稿提取色卡，在校色步骤选择色卡任务和目标图。限色色数可填多个，也可以添加同批图。内描线修整、透明轮廓去锯齿各自保留独立结果。
+- **画法迁移**。将角色原稿与画法参考图交给「比例与画法参考」，再选择该任务生成指导图。生成图可单独走「检查生成图」和「平衡明暗与饱和度」。
+- **本地依赖**。模型放在 `outputs/models/art-coach-v26/`，由发布包的 `studio_models.py`、`illustration_models.py`、`form_pose.py` 和 `tools/prepare_eye_models.py` 负责校验。可选预降噪复用画布超分环境。需要本机视觉判断的两个操作会检测 `127.0.0.1:11434` 上已安装的 Ollama 视觉模型。也可以在支持观察记录的步骤中导入配套 JSON。
+
+在图片生成节点的提示词栏点击「本机生图」，直接选 UPdream 图片或视频模型、规格和项目。每个节点单独保存选择。点击发送会使用当前提示词和连入的文本，按连线顺序填写公网 HTTPS 参考图地址。视频会显示积分报价，确认后才提交。结果会连回生成节点。独立任务仍可从「更多工具 → UPdream 生成」打开。
+
+- `GET /art-coach/spill-repair/status` 返回就绪状态和版本。向 `POST /art-coach/spill-repair` 传 `{version: 1, source: {dataUrl}}`。可加 `editLock: {dataUrl}`，传入按源图显示方向对齐的同尺寸灰度 PNG。返回 `resultDataUrl`、`changedDataUrl`、`summary` 和 `report`。建议检查改动蒙版。
+- UPdream 复用本机 CLI 登录。只读接口为 `GET /api/updream/status`、`projects?page=1&size=20`、`models?type=image` 和 `task?id=任务ID&project=项目ID`。以 `result?id=任务ID&project=项目ID&index=0` 取回任务媒体。团队项目可传 `team`。
+- 生成先向 `POST /api/updream/prepare` 提交 `type`、`projectId`、`model` 和 `prompt`，按模型传入可选 `ratio`、`resolution`、`quality`、`duration`、`mode`、`audio`、`referenceUrls` 和 `teamId`。视频报价随凭证返回。确认后向 `POST /api/updream/submit` 提交 `{ticket, confirmed: true}`，得到可轮询的任务 ID。
+
+运行 `python3 work/verify-canvas-v26-updream.py` 可验证实际本机串色修复和模拟 UPdream 流程。运行 `python3 work/verify-art-coach-workbench.py` 可核对完整目录、前序任务复用、归档和错误处理。
+
 约定：
 
 - 所有测试都**不会调用真实生图模型**，补画一律用 mock，也不联网；更新接口测试用本地假 GitHub 服务器。

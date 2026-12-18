@@ -57,6 +57,7 @@
   const fileInput = $('#file-input');
   const documentInput = $('#document-input');
   const draftInput = $('#draft-input');
+  const maskInput = $('#mask-input');
   const referenceFileTypes = fileInput.accept;
   const zoomSlider = $('#zoom-slider');
   const nodeSelector = '.node[data-node]';
@@ -87,6 +88,8 @@
   const repaintRuns = new Map();
   // 精修（本机 anime-art-coach）：结果节点 id → AbortController。
   const artCoachRuns = new Map();
+  // UPdream 任务查询：结果节点 id → {controller}。只查询，从不重新提交。
+  const updreamPolls = new Map();
   // 放大到 8K/16K（本机超分）：结果节点 id → AbortController；后端只有一个槽，前端串行排队。
   const upscaleRuns = new Map();
   const upscaleProgressById = new Map();
@@ -260,7 +263,7 @@
     const middle = worldPoint({x:w/2,y:h/2});
     return {w,h,cx:middle.x,cy:middle.y};
   }
-  function snapshot() { return {state, selected, endpoint, example, viewport:viewportInfo()}; }
+  function snapshot() { return {state, selected, endpoint, example, viewport:viewportInfo(), updreamForm}; }
 
   // U4: saved (green) / saving or pending (grey) / failed (red, click to retry).
   const saveButton = $('#save-button');
@@ -331,7 +334,7 @@
   const jobCovers = (job,id) => job.resultId===id || Boolean(job.resultIds?.includes(id));
 
   function runIsActive(id) {
-    if (repaintRuns.has(id) || artCoachRuns.has(id) || upscaleRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
+    if (repaintRuns.has(id) || artCoachRuns.has(id) || updreamPolls.has(id) || upscaleRuns.has(id) || visionRuns.has(id) || agentRuns.has(id) || layerRuns.has(id) || relightRuns.has(id)) return true;
     for (const run of relightRuns.values()) if (run.resultIds.includes(id)) return true;
     for (const job of jobsInFlight.values()) if (jobCovers(job,id) && !job.offline) return true;
     return false;
@@ -349,10 +352,15 @@
     for (const runs of [repaintRuns,artCoachRuns,upscaleRuns,visionRuns,agentRuns]) {
       for (const [id,controller] of runs) if (!lookup(id)) { controller.abort(); runs.delete(id); }
     }
+    let droppedTask = false;
+    for (const [id,run] of updreamPolls) if (!lookup(id)) { run.controller.abort(); updreamPolls.delete(id); droppedTask = true; }
+    if (droppedTask) toast('已从画布移除 UPdream 节点；云端任务不会因此取消，重做即可继续查询。');
     for (const [id,run] of layerRuns) if (!lookup(id)) { run.controller.abort(); layerRuns.delete(id); }
     for (const [id,run] of relightRuns) if (!lookup(id)) { run.controller.abort(); relightRuns.delete(id); }
     for (const node of state.nodes) {
       if (node.type==='layers') settleLayers(node);
+      // UPdream 任务在云端继续跑：节点回来时接着查询，而不是标成中断。
+      if (node.updream && node.status==='running' && !runIsActive(node.id) && updreamLocal()) pollUpdream(node);
       if (node.status==='running' && !runIsActive(node.id)) {
         node.status = 'error';
         node.error = '上次请求中断，可以重试。';
@@ -634,6 +642,8 @@
         (canRestyle(node) ? floatTool('swap','restyle-new','画风迁移（以此图为目标）',id) : '') +
         (canArtCoach(node) ? floatTool('wand','artcoach-open','精修去 AI 味（本机算法 · 0 次调用）',id) : '') +
         (canUpscale(node) ? floatTool('upscale','upscale-open','放大到 8K / 16K（本机超分 · 0 次调用）',id) : '') +
+        (node.updream && node.status!=='ready' && !updreamPolls.has(id) && updreamLocal() ? floatTool('retry','updream-refresh','查询 UPdream 任务状态（不会重新提交）',id) : '') +
+        (node.updream?.resultUrls?.length ? floatTool('link','updream-link','打开 UPdream 结果外链',id) : '') +
         (canRecompose(node) ? floatTool('swap','relight-compose',composeToggleLabel(node),id) : '') +
         (image ? floatTool('download','download-result','下载',id) : '') +
         (image ? floatTool('scan','ocr-image','识别文字',id) : '') +
@@ -693,6 +703,7 @@
   }
 
   function media(node) {
+    if (node.updream && !canSeeImage(node)) return updreamMedia(node);
     if (canSeeImage(node)) {
       return '<div class="node-media has-image" title="' + (hasVideo(node)?'双击预览视频':'双击查看大图') +
         '" data-preview="true" data-id="' + esc(node.id) + '"><img data-image-node="' + esc(node.id) + '" alt="' + esc(node.name) + '" draggable="false"></div>';
@@ -948,6 +959,8 @@
         styles.map((item) => item.id + ':' + (item.dataUrl?.length || 0)).join(','),JSON.stringify([node.restyle?.strength,node.restyle?.preset,node.restyle?.ratioFrom]));
     }
     return common.concat(layerSplit?.id===node.id,node.dataUrl,node.width,node.height,node.status,node.error,Boolean(node.job),node.example,Boolean(node.svgSource),Boolean(node.repaint),node.artCoach?.strength ?? '',node.artCoach?.version || '',
+      node.artCoach?.mode || '',node.artCoach?.summary ? JSON.stringify(node.artCoach.summary) : '',
+      node.updream ? updreamMeta(node) : '',node.updream?.resultUrls?.length || 0,updreamPolls.has(node.id),
       node.original?.id || '',node.upscale?.width || 0,upscaleRuns.has(node.id) ? upscaleText(node) : '',
       node.media?.kind,node.media?.format,hasVideo(node),resultRunLabel(node),runIsActive(node.id),node.relightCheck?.mode || '',node.relightCheck?.drift ?? '',Boolean(node.rawDataUrl));
   }
@@ -972,7 +985,11 @@
     if (node.type!=='result') return '';
     if (node.repaint && node.status==='error' && localGenerationEndpoint) return '重试重绘';
     if (node.upscale && upscaleSource(node)) return node.status==='error' && localGenerationEndpoint && !upscaleRuns.has(node.id) ? '重试放大' : '';
-    if (node.artCoach) return node.status==='error' && localGenerationEndpoint && !artCoachRuns.has(node.id) ? '重试精修' : '';
+    if (node.updream) {
+      if (updreamPolls.has(node.id) || !updreamLocal() || node.status==='ready') return '';
+      return node.status==='error' ? (G.updreamPhase(node.updream.taskStatus)==='done' ? '重新载入' : '重新查询') : '查询状态';
+    }
+    if (node.artCoach) return node.status==='error' && localGenerationEndpoint && !artCoachRuns.has(node.id) ? (isSpillRepair(node) ? '重试修复' : '重试精修') : '';
     // 打光结果的上游是打光卡片（不是生图节点）：失败后只能按冻结的打光任务重试，且只走本机 /relight。
     if (isRelightResult(node)) return node.status==='error' && node.job?.type==='relight' && relightReady() && resultSource(node)?.type==='relight' ? '重试打光' : '';
     if (!generationTarget() || !resultSource(node)) return '';
@@ -1024,15 +1041,16 @@
       content = restyleCardHtml(node);
     } else {
       const failure = node.status==='error' ? (node.error || '生成失败').split('\n')[0] : '';
-      const meta = failure ? '失败：' + failure : node.status === 'running' ? (upscaleRuns.has(node.id) ? upscaleText(node) : retryingIds.has(node.id) ? '自动重试中' : '生成中') :
+      const meta = node.updream ? updreamMeta(node) : failure ? '失败：' + failure : node.status === 'running' ? (upscaleRuns.has(node.id) ? upscaleText(node) : retryingIds.has(node.id) ? '自动重试中' : isSpillRepair(node) ? '串色修复中' : '生成中') :
         node.original ? shownSize(node.original.width,node.original.height) + ' · 原图在本机' :
+        isSpillRepair(node) && node.artCoach.summary ? spillSummaryText(node.artCoach,true) :
         shownSize(node.width,node.height) + (autoRetriedIds.has(node.id) ? ' · 已自动重试' : '');
       const runLabel = resultRunLabel(node);
       let footBtn = '';
       if (runLabel) {
-        footBtn = '<button type="button" data-action="retry" data-id="' + id + '">' + icon('spark') + runLabel + '</button>';
+        footBtn = '<button type="button" data-action="retry" data-id="' + id + '">' + icon(node.updream ? 'retry' : 'spark') + runLabel + '</button>';
       } else if (node.status==='running' && runIsActive(node.id)) {
-        footBtn = '<button type="button" data-action="cancel-run" data-id="' + id + '">' + icon('close') + '取消</button>';
+        footBtn = '<button type="button" data-action="cancel-run" data-id="' + id + '">' + icon('close') + (updreamPolls.has(node.id) ? '停止查询' : '取消') + '</button>';
       } else if (node.status!=='running') {
         const handoff = node.type==='result' && node.job && node.job.type!=='relight' && !canSeeImage(node);
         const action = handoff ? 'handoff' : canSeeImage(node) ? 'preview' : 'fill';
@@ -1040,8 +1058,8 @@
         footBtn = '<button type="button" data-action="' + action + '" data-id="' + id + '">' +
           icon(handoff ? 'copy' : canSeeImage(node) ? 'preview' : 'upload') + text + '</button>';
       }
-      const alwaysShown = failure || node.status==='running' || runLabel ? ' persist' : '';
-      content = (layerSplit?.id===node.id ? '<div class="split-pending"><span>待拆分图片</span></div>' : '') + relightBadge(node) + media(node) + '<footer class="node-foot' + (failure?' has-error':'') + alwaysShown + '"><span' + (failure ? ' class="node-error" title="' + esc(node.error) + '"' : '') + '>' + esc(meta) + '</span>' + footBtn + '</footer>';
+      const alwaysShown = failure || node.status==='running' || runLabel || (isSpillRepair(node) && node.artCoach.summary?.changed===0) ? ' persist' : '';
+      content = (layerSplit?.id===node.id ? '<div class="split-pending"><span>待拆分图片</span></div>' : '') + relightBadge(node) + spillBadge(node) + media(node) + '<footer class="node-foot' + (failure?' has-error':'') + alwaysShown + '"><span' + (failure ? ' class="node-error" title="' + esc(node.error) + '"' : '') + '>' + esc(meta) + '</span>' + footBtn + '</footer>';
     }
 
     nodeElement.innerHTML =
@@ -1389,6 +1407,11 @@
 
   function barHtml(node) {
     const id = esc(node.id);
+    const cloud = node.updreamSettings;
+    const provider = cloud ? cloud.label || cloud.model || 'UPdream' : endpoint ? '自定义端点' : localGenerationEndpoint ? '本机生图' : '离线编排';
+    const specs = cloud ? [cloud.params.ratio,cloud.params.resolution,cloud.params.quality,
+      cloud.params.duration && cloud.params.duration + ' 秒',cloud.params.mode].filter(Boolean).join(' · ') || '选择规格' :
+      shownRatio(node.ratio) + ' · ' + node.resolution;
     const refs = referencesOf(node);
     const busy = jobsInFlight.has(node.id) && !jobsInFlight.get(node.id).offline;
     const camera = cameraOf(node);
@@ -1404,17 +1427,18 @@
       '<button type="button" class="fields-toggle" data-action="toggle-fields" aria-expanded="' + fieldsOpen + '">字段' + icon('chevron') + '</button>' +
       (fieldsOpen ? '<div class="fields-grid">' + fields.slice(1).map((meta) => promptEditor(node,meta)).join('') + '</div>' : '') +
       '<div class="bar-bottom">' +
-        '<button type="button" class="bar-pill" data-action="settings" title="生成方式与端点">' + icon('bolt') + '<span>' + (endpoint ? '自定义端点' : localGenerationEndpoint ? '本机生图' : '离线编排') + '</span></button><i class="bar-sep"></i>' +
-        '<button type="button" class="bar-pill" data-action="open-params" data-id="' + id + '" aria-haspopup="menu" aria-label="比例与分辨率：' + esc(paramSummary(node)) + '">' + icon('fit') + '<span>' + esc(shownRatio(node.ratio) + ' · ' + node.resolution) + '</span></button>' +
+        '<button type="button" class="bar-pill provider-pill' + (cloud?' on':'') + '" data-action="provider-menu" data-id="' + id + '" aria-haspopup="dialog" aria-expanded="false" title="' +
+          esc((cloud ? 'UPdream · ' : '') + provider + ' · 选择模型和规格') + '">' + icon('bolt') + '<span>' + esc(provider) + '</span>' + icon('chevron') + '</button><i class="bar-sep"></i>' +
+        '<button type="button" class="bar-pill specs-pill" data-action="' + (cloud ? 'provider-menu' : 'open-params') + '" data-id="' + id + '" aria-haspopup="' + (cloud ? 'dialog' : 'menu') + '" aria-label="' + esc(cloud ? 'UPdream 规格：' + specs : '比例与分辨率：' + paramSummary(node)) + '">' + icon('fit') + '<span>' + esc(specs) + '</span></button>' +
         '<button type="button" class="bar-pill' + (styleCount?' on':'') + '" data-action="style-menu" data-id="' + id + '" aria-haspopup="menu">' + icon('style') + '<span>风格' + (styleCount ? ' · ' + styleCount : '') + '</span></button>' +
         '<span class="pill-group' + (camera ? ' on' : '') + '"><button type="button" class="bar-pill" data-action="camera-menu" data-id="' + id + '" aria-haspopup="menu">' + icon('camera') + '<span>' + esc(cameraText || '摄影机控制') + '</span></button>' +
           (camera ? '<button type="button" class="pill-x" data-action="camera-clear" data-id="' + id + '" aria-label="清除摄影机控制" title="清除">' + icon('close') + '</button>' : '') + '</span>' +
         '<span class="bar-spacer"></span>' +
         (voice ? '<button type="button" class="bar-icon" data-action="voice" data-id="' + id + '" aria-pressed="' + Boolean(recognition) + '" aria-label="语音输入" title="语音输入">' + icon('mic') + '</button>' : '') +
         optimizeButton(node) +
-        '<button type="button" class="bar-pill count-pill" data-action="count-menu" data-id="' + id + '" aria-haspopup="menu" aria-label="生成数量 ' + variantsOf(node) + '×" title="一次生成几张">' + variantsOf(node) + '×</button>' +
+        (cloud ? '' : '<button type="button" class="bar-pill count-pill" data-action="count-menu" data-id="' + id + '" aria-haspopup="menu" aria-label="生成数量 ' + variantsOf(node) + '×" title="一次生成几张">' + variantsOf(node) + '×</button>') +
         (busy ? '<button type="button" class="send-pill running" data-action="cancel-gen" data-id="' + id + '" aria-label="取消生成">' + icon('stop') + '<span>取消</span></button>' :
-          '<button type="button" class="send-pill" data-action="generate" data-id="' + id + '" aria-label="生成">' + '<span class="send-mode">' + modeText() + '</span><span class="send-arrow">' + icon('arrowup') + '</span></button>') +
+          '<button type="button" class="send-pill" data-action="generate" data-id="' + id + '" aria-label="生成">' + '<span class="send-mode">' + (cloud ? 'UPdream' : modeText()) + '</span><span class="send-arrow">' + icon('arrowup') + '</span></button>') +
       '</div>';
   }
 
@@ -1559,6 +1583,11 @@
     const previous = currentMenu;
     currentMenu = null;
     popover.hidden = true;
+    if (previous?.kind==='provider') {
+      previous.anchor?.setAttribute('aria-expanded','false');
+      if (ud?.generator) dropUpdreamPanel();
+      history.seal();
+    }
     if (previous?.kind==='camera') { history.seal(); cameraWheels.clear(); }
     if (previous?.kind === 'edge' && state) drawEdges();
   }
@@ -1572,25 +1601,38 @@
   }
 
   function placeMenu(anchor, html, data) {
+    if (currentMenu?.kind==='provider' && data.kind!=='provider') closePopover();
     currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
     popover.innerHTML = html;
     popover.className = 'glass' + (data.className ? ' ' + data.className : '');
-    const dialogLike = ['params','camera','processing','search','artcoach','upscale'].includes(data.kind);
+    const dialogLike = ['params','camera','processing','search','artcoach','upscale','provider'].includes(data.kind);
     popover.setAttribute('role',dialogLike ? 'dialog' : 'menu');
     popover.setAttribute('aria-label',data.kind==='params' ? '比例与分辨率' : data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : data.kind==='artcoach' ? '精修设置' : '操作菜单');
+    if (data.kind==='provider') popover.setAttribute('aria-label','生成模型与规格');
     popover.hidden = false;
+    positionPopover(anchor,data);
+    // The @-mention list belongs to the text field and must not take focus from it.
+    if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector('[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
+  }
+
+  function positionPopover(anchor,data) {
     const box = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
+    if (data.kind==='provider') {
+      const above = box.top-16, below = innerHeight-box.bottom-16;
+      data.up = above>below;
+      popover.style.maxHeight = Math.min(innerHeight-16, Math.max(260,above,below)) + 'px';
+    } else {
+      popover.style.removeProperty('max-height');
+    }
     const width = popover.offsetWidth, height = popover.offsetHeight;
     let left = data.side==='right' ? box.right + 10 : data.align==='right' ? box.right - width : box.left;
     left = Math.max(8,Math.min(innerWidth - width - 8,left));
     let y = data.side==='right' ? box.top : data.up ? box.top - height - 8 : box.bottom + 6;
     if (!data.up && !data.side && y + height + 8 > innerHeight) y = box.top - height - 6;
-    if (data.up && y < 8) y = box.bottom + 6;
+    if (data.up && y < 8 && data.kind!=='provider') y = box.bottom + 6;
     y = Math.max(8,Math.min(innerHeight - height - 8,y));
     popover.style.left = left + 'px';
     popover.style.top = y + 'px';
-    // The @-mention list belongs to the text field and must not take focus from it.
-    if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector('[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
   }
 
   popover.addEventListener('input',(event) => {
@@ -1599,6 +1641,15 @@
 
   popover.addEventListener('keydown',(event) => {
     if (!currentMenu || currentMenu.kind==='mention' || currentMenu.kind==='camera') return;
+    if (currentMenu.kind==='provider') {
+      if (event.key!=='Tab') return;
+      const items = [...popover.querySelectorAll('button:enabled,select:enabled,input:enabled,textarea:enabled,summary')].filter((item) => item.getClientRects().length);
+      if (!items.length) return;
+      const index = items.indexOf(document.activeElement);
+      event.preventDefault();
+      items[(index + (event.shiftKey ? items.length-1 : 1)) % items.length].focus();
+      return;
+    }
     const onInput = event.target instanceof HTMLInputElement;
     const forward = event.key==='ArrowDown' || (!onInput && event.key==='ArrowRight') || (event.key==='Tab' && !event.shiftKey);
     const backward = event.key==='ArrowUp' || (!onInput && event.key==='ArrowLeft') || (event.key==='Tab' && event.shiftKey);
@@ -1768,6 +1819,7 @@
   function openMoreMenu(anchor) {
     if (currentMenu?.kind==='more') return closePopover();
     placeMenu(anchor,menuItem('panel-history','历史生成','','',false,'history') + menuItem('settings','生成方式与端点','','',false,'bolt') +
+      (hasFn(R.updream,'prepare') ? menuItem('updream-open','UPdream 生成（图片 / 视频）','','',false,'spark') : '') +
       menuItem('help','操作说明','','',false,'help') +
       menuItem('update-check','检查更新','','',false,'update') + '<p class="menu-version">版本 ' + esc(versionLabel()) + '</p>',{kind:'more',align:'right'});
   }
@@ -1791,6 +1843,7 @@
   }
 
   function showDialog(title,content,kind='') {
+    if (kind!=='updream') dropUpdreamPanel();
     closePopover();
     closeVideoPreview();
     repaintEditor = null;
@@ -1818,7 +1871,8 @@
       '<li>提示词栏底部可设置比例和分辨率、输出格式、风格参考图、摄影机控制和一次生成张数。数量大于 1 时发送前会确认一次。</li>' +
       '<li>图像识别的结果直接显示在卡片里，滚轮可滚动查看，双击放大；需要下游使用时点「输出为文本节点」。双击图片查看大图；预览或节点工具条里可以进入「局部重绘」「识别文字」。双击文字节点开始编辑。</li>' +
       '<li>选中一张立绘或结果，点工具条的「重新打光」会在右侧建一张打光卡片并连线；在右侧检查器拖光球、换预设、调强度色温，点「生成」前会确认调用次数（每张 1 次）。结果默认只把光影搬到原图，可在结果上切换为模型原图（0 次调用）。</li>' +
-      '<li>选中一张位图，点工具条的「精修去 AI 味」：用本机算法减淡过度渲染和塑料反光，保留渐变、浅色褶皱和发丝高光；不调用模型、不消耗积分，约 10 秒一张。结果新建在右侧并连线，原图不变。</li>' +
+      '<li>选中一张位图，点工具条的「精修去 AI 味」：默认是「整图串色修复 v26」，修回色块之间渗进的串色，可以用画笔圈出或上传同尺寸灰度 PNG 作为保护区（白色不改动），结果附改动蒙版和修复统计；切到「经典精修」可减淡过度渲染和塑料反光。都在本机运行、不调用模型、不消耗积分，结果新建在右侧并连线，原图不变。</li>' +
+      '<li>右上角「更多工具」里的「UPdream 生成」通过本机 UPdream CLI 生成图片或视频：先选项目、模型和参数，点「预估」拿到一次性确认凭证（视频会显示积分报价），再点「确认提交」。提交后结果节点自动查询任务并回填；重试只会重新查询，不会再提交。参考图只接受公网 HTTPS 地址。</li>' +
       '<li>右键节点可标为 OK / NG、复制粘贴、存到素材库；右键画布可上传、新增节点、撤销重做。</li>' +
       '<li>右侧 Agent 面板可读取画布并给出建议卡片，点「应用」才会改动画布，且永远不会自动生图。</li>' +
       '<li>离线编排时，点发送会弹出交接面板，可复制指令或导出含参考图的 JSON。</li></ul>');
@@ -1832,7 +1886,10 @@
     const meta = coached ? coached + (format ? format + ' · ' : '') : format ? format + ' · ' : node.media?.kind === 'document' ? node.media.format + ' 合成图 · ' :
       (node.media?.kind === 'video' ? '已保存参考帧 · ' : '');
     const download = node.type==='result' ? button('download','download-result',node.svgSource?'下载 SVG':node.original?'下载原图':'下载图片',node.id) : '';
-    const repaint = canRepaint(node) ? button('edit','repaint-open','局部重绘',node.id) : '';
+    const spillMask = isSpillRepair(node) && node.status==='ready' && node.artCoach.changed && node.artCoach.summary?.changed ?
+      '<button type="button" class="button" data-action="spill-mask-toggle" data-id="' + esc(node.id) + '" aria-pressed="false">' + icon('layers') + '显示改动蒙版</button>' +
+      button('plus','spill-mask-node','改动蒙版存为节点',node.id) : '';
+    const repaint = spillMask + (canRepaint(node) ? button('edit','repaint-open','局部重绘',node.id) : '');
     const size = node.original ? '原图 ' + shownSize(node.original.width,node.original.height) + (node.original.bytes ? '（' + formatBytes(node.original.bytes) + '）' : '') +
       ' 在本机 · 预览 ' + shownSize(node.width,node.height) : shownSize(node.width,node.height);
     showDialog(referenceName(node),'<div class="zoom-stage" tabindex="0" aria-label="大图：滚轮放大缩小，放大后拖动查看，双击切换，按 1 看原生像素">' +
@@ -2018,20 +2075,78 @@
   }
 
   // ================= 精修（本机 anime-art-coach，0 次调用） =================
-  const canArtCoach = (node) => ['reference','result'].includes(node?.type) && canRepaint(node) && hasFn(R,'artCoachImage') && Boolean(localGenerationEndpoint);
+  // 默认页是第 26 轮整图串色修复（mode: 'spills'），「经典精修」保留原来的强度 / 高光 / 护眼操作。
+  const canSpillRepair = () => hasFn(R,'spillRepairImage') && hasFn(R,'spillRepairStatus');
+  const canArtCoach = (node) => ['reference','result'].includes(node?.type) && canRepaint(node) && (hasFn(R,'artCoachImage') || canSpillRepair()) && Boolean(localGenerationEndpoint);
   let artCoachLast = {strength:0.65,highlight:'artist',protectEyes:true};
-  const artCoachSummary = (params) => '已精修 · 强度 ' + Number(params.strength).toFixed(2) + (params.highlight==='keep' ? ' · 保留高光' : '') + (params.protectEyes===false ? ' · 不保护眼睛' : '');
+  let artCoachTab = 'spills';
+  let artCoachOpening = 0;
+  // 待用的保护蒙版只属于一张源图的当前像素；源图换了图就不再使用。
+  let spillLock = null;
+  let spillLockReading = 0;
+  const spillLockFor = (node) => spillLock && node && spillLock.nodeId===node.id && spillLock.sourceDataUrl===node.dataUrl &&
+    spillLock.width===node.width && spillLock.height===node.height ? spillLock : null;
+  const isSpillRepair = (node) => node?.artCoach?.mode==='spills';
+  const pixelCount = (value) => Number(value).toLocaleString('zh-CN');
+  function spillSummaryText(params,short=false) {
+    const summary = params?.summary;
+    if (!summary) return '整图串色修复';
+    if (!summary.changed) return short ? '未检测到改动' : '串色修复 · 未检测到改动，结果与原图相同';
+    const parts = ['修复 ' + summary.applied + ' 处','改动 ' + pixelCount(summary.changed) + ' 像素'];
+    if (!short || summary.conflicts) parts.push('冲突 ' + summary.conflicts);
+    if (!short || summary.deferred) parts.push('待复核 ' + summary.deferred);
+    if (!short && Number.isFinite(params.seconds)) parts.push('用时 ' + params.seconds.toFixed(1) + ' 秒');
+    return (short ? '' : '串色修复 · ') + parts.join(' · ');
+  }
+  const artCoachSummary = (params) => params.mode==='spills' ? spillSummaryText(params) :
+    '已精修 · 强度 ' + Number(params.strength).toFixed(2) + (params.highlight==='keep' ? ' · 保留高光' : '') + (params.protectEyes===false ? ' · 不保护眼睛' : '');
 
-  // 设置卡片贴在节点右侧弹出（与右键菜单同一个浮层），不遮住画布。
-  async function openArtCoach(node) {
+  function artCoachTabs(node,tab) {
+    const item = (value,label,enabled) => '<button type="button" role="tab" data-action="artcoach-tab" data-id="' + esc(node.id) + '" data-value="' + value +
+      '" aria-selected="' + (tab===value) + '" aria-pressed="' + (tab===value) + '"' + (enabled ? '' : ' disabled') + '>' + label + '</button>';
+    // 「全部精修工具」不是标签页：始终可见，点开独立的完整算法工具（work/art-coach-tools.js）。
+    return '<div class="seg ac-tabs" role="tablist" aria-label="精修方式">' + item('spills','整图串色修复 v26',canSpillRepair()) +
+      item('classic','经典精修',hasFn(R,'artCoachImage')) + '</div>' +
+      '<button type="button" class="button ac-all-tools" data-action="artcoach-tab" data-value="tools" data-id="' + esc(node.id) + '">' +
+      icon('grid') + '全部精修工具</button>';
+  }
+
+  function spillLockHtml(node) {
+    const lock = spillLockFor(node);
+    const id = esc(node.id);
+    const note = lock ? '已设置' + (lock.origin==='brush' ? '（画笔）' : '（上传）') + ' · 保护 ' + Math.round(lock.coverage*100) + '%' +
+      (lock.coverage<0.001 ? ' · 全黑，等于不保护' : lock.coverage>0.999 ? ' · 全白，不会有改动' : '') : '未设置，整图都可修复';
+    return '<div class="ac-lock" role="group" aria-label="保护蒙版"><div class="ac-lock-head"><span>保护区</span><output id="ac-lock-state">' + esc(note) + '</output></div>' +
+      '<div class="ac-lock-actions">' +
+      '<button type="button" class="button subtle" data-action="artcoach-lock-draw" data-id="' + id + '">' + icon('brush') + '画笔圈出</button>' +
+      '<button type="button" class="button subtle" data-action="artcoach-lock-upload" data-id="' + id + '">' + icon('upload') + '上传灰度 PNG</button>' +
+      (lock ? '<button type="button" class="button subtle" data-action="artcoach-lock-clear" data-id="' + id + '">清除</button>' : '') + '</div>' +
+      '<p class="ac-hint">白色为保护区（不会改动）。上传的 PNG 需与源图同为 ' + esc(shownSize(node.width,node.height)) + '。</p></div>';
+  }
+
+  // 设置卡片贴在节点右侧弹出（与右键菜单同一个浮层），不遮住画布。环境检查期间先显示「检查中」，晚到的结果不会盖住别的菜单。
+  async function openArtCoach(node,tab=artCoachTab) {
     if (!canArtCoach(node)) return toast('请先选中一张已就绪的位图（参考图或生成结果）');
-    const status = await R.artCoachStatus();
-    if (lookup(node.id)!==node) return;
+    const spills = tab!=='classic' ? canSpillRepair() : !hasFn(R,'artCoachImage');
+    artCoachTab = spills ? 'spills' : 'classic';
+    const ticket = ++artCoachOpening;
     const anchor = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]') || canvas;
-    const head = '<div class="menu-title">精修去 AI 味 · 本机算法 · 0 次调用</div>';
+    const head = '<div class="menu-title">精修去 AI 味 · 本机算法 · 0 次调用</div>' + artCoachTabs(node,artCoachTab);
+    const options = {kind:'artcoach',id:node.id,side:'right',className:'artcoach-card'};
+    placeMenu(anchor,head + '<div class="ac-body" aria-busy="true"><p class="ac-hint">正在检查本机环境…</p></div>',options);
+    const status = await (spills ? R.spillRepairStatus() : R.artCoachStatus());
+    if (ticket!==artCoachOpening || lookup(node.id)!==node || currentMenu?.kind!=='artcoach' || currentMenu.id!==node.id) return;
+    if (!canArtCoach(node)) return closePopover();
     if (!status.ready) {
-      return placeMenu(anchor,head + '<div class="ac-body"><p>' + esc(status.reason || '本机精修环境还没有就绪。') + '</p>' +
-        '<p class="ac-hint">安装只需一次，装好后重启本机预览即可使用。</p></div>',{kind:'artcoach',id:node.id,side:'right',className:'artcoach-card'});
+      return placeMenu(anchor,head + '<div class="ac-body"><p>' + esc(status.reason || (spills ? '本机串色修复环境还没有就绪。' : '本机精修环境还没有就绪。')) + '</p>' +
+        '<p class="ac-hint">安装只需一次，装好后重启本机预览即可使用。' + (spills && hasFn(R,'artCoachImage') ? '也可以切到「经典精修」。' : '') + '</p></div>',options);
+    }
+    if (spills) {
+      return placeMenu(anchor,head + '<div class="ac-body">' +
+        '<p class="ac-hint">整图检测相邻色块之间渗进的串色并修回原色，不改透明度、不调用模型。约 10 秒；结果新建在右侧并附改动蒙版，原图不变。</p>' +
+        spillLockHtml(node) +
+        '<button type="button" class="button generate-button ac-run" data-action="artcoach-run" data-value="spills" data-id="' + esc(node.id) + '">' + icon('wand') + '修复串色</button>' +
+        (status.version ? '<p class="ac-hint ac-version">' + esc(status.version) + '</p>' : '') + '</div>',options);
     }
     const p = artCoachLast;
     placeMenu(anchor,head + '<div class="ac-body">' +
@@ -2045,7 +2160,125 @@
     {kind:'artcoach',id:node.id,side:'right',className:'artcoach-card'});
   }
 
-  function startArtCoach(source) {
+  // 全部精修工具：由独立模块 CanvasArtCoachTools 提供界面与算法；这里只负责打开它，以及在「放回画布」时新建已就绪的结果。
+  // 结果是普通位图结果（不带 artCoach 重试配置），放在原图右侧并以「精修」连线；原图不变，可撤销，立即保存。
+  function openArtCoachTools(node) {
+    closePopover();
+    const tools = globalThis.CanvasArtCoachTools;
+    if (!hasFn(tools,'open')) return toast('全部精修工具还没有加载，请更新画布');
+    if (!['reference','result'].includes(node?.type) || !canRepaint(node) || lookup(node.id)!==node) return toast('请先选中一张已就绪的位图（参考图或生成结果）');
+    const owner = state;
+    const nodes = G.snapshotGraph(state).nodes;
+    const source = nodes.find((item) => item.id===node.id) || {...node};
+    const placed = new Map();
+    try {
+      tools.open({source,nodes,
+        onImage: (image) => placeArtCoachToolImage(owner,source,image,placed).catch(report),
+        onError: (error) => report(error)});
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function placeArtCoachToolImage(owner,origin,image,placed) {
+    const dataUrl = typeof image?.dataUrl==='string' ? image.dataUrl : '';
+    if (!/^data:image\//i.test(dataUrl)) throw new Error('精修工具没有返回有效的图像');
+    if (state!==owner) return toast('画布已切换，结果没有放回');
+    const jobId = typeof image.jobId==='string' || Number.isFinite(image.jobId) ? String(image.jobId) : '';
+    const again = jobId && lookup(placed.get(jobId));
+    if (again && again.dataUrl===dataUrl) {
+      setSelection('node',again.id);
+      reveal(again);
+      return toast('这张结果已经放回画布');
+    }
+    let width = Math.round(Number(image.width)), height = Math.round(Number(image.height));
+    if (!(width>0 && height>0)) {
+      const probe = new Image();
+      probe.src = dataUrl;
+      await probe.decode();
+      width = probe.naturalWidth;
+      height = probe.naturalHeight;
+      if (state!==owner) return toast('画布已切换，结果没有放回');
+    }
+    const source = lookup(origin.id);
+    const base = source?.name || origin.name || '图片';
+    const name = String(image.name || '').trim().replace(/\.[^.\s]{1,5}$/,'') || base + '精修';
+    checkpoint();
+    let result;
+    try {
+      const spot = source ? spotRightOf(source) : freeSpot();
+      result = G.addNode(state,'result',{x:spot.x,y:spot.y,name,dataUrl,width,height,status:'ready'});
+    } catch (error) {
+      return report(error);
+    }
+    // 原图还在且能连：沿用「精修」连线；连不上就只放结果，不打断。
+    if (source && source.id!==result.id) {
+      try { G.connect(state,source.id,result.id,G.artCoachRole); } catch { /* 无法连线时保留独立结果 */ }
+    }
+    if (jobId) placed.set(jobId,result.id);
+    setSelection('node',result.id);
+    reveal(result);
+    persistNow();
+    toast('已放回画布' + (source && state.edges.some((edge) => edge.source===source.id && edge.target===result.id) ? '，结果已连到原图右侧' : ''));
+  }
+
+  // 保护区画笔：复用局部重绘的画笔 / 框选编辑器（repaint-mode、repaint-clear、笔刷大小都照旧生效），只换掉提交按钮。
+  function openSpillLockEditor(node) {
+    if (!canArtCoach(node)) return toast('源图已不可用，请重新选择');
+    const id = esc(node.id);
+    showDialog('画出保护区 · ' + node.name,
+      '<p class="ac-hint">涂抹或框选不想被改动的区域（例如需要保留的花纹、刻意的撞色）。重新画会替换当前保护区。</p>' +
+      '<div class="inline-actions repaint-tools">' +
+      '<button type="button" class="button" data-action="repaint-mode" data-value="brush" aria-pressed="true">画笔</button>' +
+      '<button type="button" class="button" data-action="repaint-mode" data-value="rectangle" aria-pressed="false">框选</button>' +
+      '<label class="repaint-size"><span>笔刷大小</span><input type="range" aria-label="笔刷大小" data-repaint-size min="8" max="120" value="36"></label>' +
+      button(null,'repaint-clear','清空') + '</div>' +
+      '<div class="repaint-stage" style="--paint-ratio:' + node.width/node.height + '">' +
+      '<img data-image-node="' + id + '" alt="' + esc(node.name) + '" draggable="false">' +
+      '<canvas class="repaint-overlay" aria-label="涂抹或框选需要保护的区域"></canvas><span class="repaint-rectangle" hidden></span></div>' +
+      '<div class="inline-actions"><button type="button" class="button generate-button" data-action="artcoach-lock-apply" data-id="' + id + '" disabled>' +
+      icon('check') + '使用此保护区</button></div>','repaint spill-lock');
+    const editor = CanvasRepaint.mount($('.repaint-overlay',dialog),$('.repaint-rectangle',dialog),node.width,node.height,(selectedArea) => {
+      const apply = $('[data-action="artcoach-lock-apply"]',dialog);
+      if (apply) apply.disabled = !selectedArea;
+    });
+    repaintEditor = {node,editor,purpose:'spill-lock'};
+    loadCardImages(dialog);
+  }
+
+  async function setSpillLock(node,input,origin) {
+    const ticket = ++spillLockReading;
+    const sourceDataUrl = node.dataUrl;
+    try {
+      const mask = await R.spillLockMask(input,{width:node.width,height:node.height,scale:origin==='brush'});
+      if (ticket!==spillLockReading || lookup(node.id)!==node || node.dataUrl!==sourceDataUrl) return;
+      spillLock = {...mask,nodeId:node.id,sourceDataUrl,origin};
+      toast('已设置保护区（保护 ' + Math.round(mask.coverage*100) + '%）' + (mask.converted && origin==='upload' ? '，已按亮度转成灰度 PNG' : ''));
+      openArtCoach(node,'spills');
+    } catch (error) {
+      if (ticket===spillLockReading) report(error);
+    }
+  }
+
+  function applySpillLockEditor() {
+    if (repaintEditor?.purpose!=='spill-lock') return;
+    const {node,editor} = repaintEditor;
+    const mask = editor.dataUrl();
+    if (!mask) return toast('请先涂抹或框选需要保护的区域');
+    dialog.close();
+    if (lookup(node.id)!==node) return;
+    return setSpillLock(node,mask,'brush');
+  }
+
+  let spillLockTarget = null;
+  function chooseSpillLock(node) {
+    spillLockTarget = node.id;
+    maskInput.value = '';
+    maskInput.click();
+  }
+
+  function startArtCoach(source,mode) {
+    if (mode==='spills') return startSpillRepair(source);
     const strength = Number($('#ac-strength')?.value);
     artCoachLast = {
       strength: Number.isFinite(strength) ? Math.min(1,Math.max(0.3,strength)) : 0.65,
@@ -2065,36 +2298,69 @@
     runArtCoach(result);
   }
 
+  function startSpillRepair(source) {
+    closePopover();
+    if (!canArtCoach(source) || !canSpillRepair()) return toast('源图已不可用，请重新选择');
+    const lock = spillLockFor(source);
+    checkpoint();
+    let result;
+    try {
+      result = G.makeArtCoachResult(state,source.id,{mode:'spills',...(lock ? {editLock:{dataUrl:lock.dataUrl}} : {})});
+    } catch (error) {
+      return report(error);
+    }
+    renderGraph();
+    runArtCoach(result);
+  }
+
   async function runArtCoach(result) {
     if (!result?.artCoach || artCoachRuns.has(result.id)) return;
+    const spills = isSpillRepair(result);
+    if (spills ? !canSpillRepair() : !hasFn(R,'artCoachImage')) return toast('当前内核不支持这种精修，请更新画布');
     const controller = new AbortController();
     artCoachRuns.set(result.id,controller);
     result.status = 'running';
     result.error = '';
+    // 重试前清掉上一次的统计和改动蒙版，免得失败后仍显示旧数字。
+    if (spills) result.artCoach = G.normalizeArtCoach({mode:'spills',source:result.artCoach.source,editLock:result.artCoach.editLock});
     setSelection('node',result.id);
     reveal(result);
     renderGraph();
     persist();
     let finished = false;
+    const label = spills ? '串色修复' : '精修';
     try {
-      const {source,strength,highlight,protectEyes} = result.artCoach;
-      const image = await R.artCoachImage({source,strength,highlight,protectEyes},{signal:controller.signal});
-      if (lookup(result.id)!==result || controller.signal.aborted) return;
-      Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',svgSource:'',media:null,
-        transparency:image.transparency || '',
-        artCoach:{...result.artCoach,...(image.version ? {version:image.version} : {}),...(Number.isFinite(image.seconds) ? {seconds:image.seconds} : {})}});
-      finished = true;
-      toast('精修完成' + (Number.isFinite(image.seconds) ? '（' + image.seconds.toFixed(1) + ' 秒）' : '') + '，结果已连到原图右侧');
+      if (spills) {
+        const {source,editLock} = result.artCoach;
+        const image = await R.spillRepairImage({source,editLock:editLock || null,width:result.width,height:result.height},{signal:controller.signal});
+        if (lookup(result.id)!==result || controller.signal.aborted) return;
+        Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',svgSource:'',media:null,transparency:'',
+          artCoach:G.normalizeArtCoach({...result.artCoach,changed:{dataUrl:image.changedDataUrl},summary:image.summary,
+            ...(image.version ? {version:image.version} : {}),...(Number.isFinite(image.seconds) ? {seconds:image.seconds} : {})})});
+        finished = true;
+        const seconds = Number.isFinite(image.seconds) ? '（' + image.seconds.toFixed(1) + ' 秒）' : '';
+        toast(image.summary.changed ? '串色修复完成' + seconds + '：' + spillSummaryText(result.artCoach,true) + '，结果已连到原图右侧' :
+          '没有检测到需要修复的串色' + seconds + '，结果与原图相同');
+      } else {
+        const {source,strength,highlight,protectEyes} = result.artCoach;
+        const image = await R.artCoachImage({source,strength,highlight,protectEyes},{signal:controller.signal});
+        if (lookup(result.id)!==result || controller.signal.aborted) return;
+        Object.assign(result,{dataUrl:image.dataUrl,width:image.width,height:image.height,status:'ready',error:'',svgSource:'',media:null,
+          transparency:image.transparency || '',
+          artCoach:{...result.artCoach,...(image.version ? {version:image.version} : {}),...(Number.isFinite(image.seconds) ? {seconds:image.seconds} : {})}});
+        finished = true;
+        toast('精修完成' + (Number.isFinite(image.seconds) ? '（' + image.seconds.toFixed(1) + ' 秒）' : '') + '，结果已连到原图右侧');
+      }
     } catch (error) {
       if (lookup(result.id)!==result) return;
       if (controller.signal.aborted) {
         if (controller.signal.reason!==userCancel) return;
         result.status = 'error';
-        result.error = '已取消精修，可以重试。';
+        result.error = '已取消' + label + '，可以重试。';
         return;
       }
       result.status = 'error';
-      result.error = error.message || '精修失败，请重试';
+      result.error = error.message || label + '失败，请重试';
       report(error);
     } finally {
       if (artCoachRuns.get(result.id)===controller) artCoachRuns.delete(result.id);
@@ -2103,6 +2369,801 @@
       if (finished) persistNow();
       else persist();
     }
+  }
+
+  function spillBadge(node) {
+    if (!isSpillRepair(node) || node.status!=='ready' || !node.artCoach.summary) return '';
+    const {changed,conflicts,deferred} = node.artCoach.summary;
+    if (!changed) return '<span class="rl-badge info" title="第 26 轮串色修复没有检测到需要修复的串色，结果与原图相同">未检测到改动</span>';
+    if (conflicts || deferred) return '<span class="rl-badge warn" title="' + esc((conflicts ? conflicts + ' 处冲突' : '') + (conflicts && deferred ? '、' : '') + (deferred ? deferred + ' 处待复核' : '') + '：这些位置没有自动修复，请在大图里对照改动蒙版检查。') + '">需复核</span>';
+    return '';
+  }
+
+  // 大图预览里切换显示改动蒙版（白色为改动过的像素），与修复图同尺寸，放大镜照常可用。
+  function toggleSpillMask(control,node) {
+    const image = $('.dialog-image',dialog);
+    if (!image || !isSpillRepair(node) || !node.artCoach.changed) return;
+    const showing = control.getAttribute('aria-pressed')==='true';
+    image.src = showing ? node.dataUrl : node.artCoach.changed.dataUrl;
+    control.setAttribute('aria-pressed',String(!showing));
+    control.lastChild.textContent = showing ? '显示改动蒙版' : '显示修复结果';
+  }
+
+  function spillMaskNode(node) {
+    const mask = isSpillRepair(node) ? node.artCoach.changed?.dataUrl : '';
+    if (!mask) return toast('这张结果没有改动蒙版');
+    if (dialog.open) dialog.close();
+    const created = step(() => G.addNode(state,'reference',{name:node.name + '改动蒙版',dataUrl:mask,width:node.width,height:node.height,
+      x:node.x + cardSize + 110,y:node.y}));
+    setSelection('node',created.id);
+    reveal(created);
+    persistNow();
+    toast('改动蒙版已存为参考节点');
+  }
+
+  // ================= UPdream（复用本机 CLI 登录；预估与确认分两步，确认凭证只用一次） =================
+  const updreamLocal = () => hasFn(R.updream,'prepare') && ['http:','https:'].includes(location.protocol) && ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+  const updreamUsedTickets = new Set();
+  const updreamParamKeys = ['ratio','resolution','quality','duration','mode','audio'];
+  let updreamForm = normalizeUpdreamForm(null);
+  let ud = null;
+
+  // 面板草稿随画布草稿保存；旧草稿没有这一项或字段不对时一律回落默认值。
+  function normalizeUpdreamForm(value) {
+    const source = value && typeof value==='object' && !Array.isArray(value) && value.version===1 ? value : {};
+    const text = (item,limit) => typeof item==='string' ? item.slice(0,limit) : '';
+    const digits = (item) => typeof item==='string' && /^[0-9]{1,24}$/.test(item) ? item : '';
+    const params = source.params && typeof source.params==='object' && !Array.isArray(source.params) ? Object.fromEntries(Object.entries(source.params)
+      .filter(([key,item]) => updreamParamKeys.includes(key) && ((typeof item==='string' && item.length<=128) || typeof item==='boolean' || Number.isSafeInteger(item)))) : {};
+    return {version:1,type:source.type==='video' ? 'video' : 'image',teamId:digits(source.teamId),projectId:digits(source.projectId),
+      model:typeof source.model==='string' && /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(source.model) ? source.model : '',
+      prompt:text(source.prompt,12000),refs:text(source.refs,70000),params};
+  }
+
+  const updreamStatusLabels = {submitted:'已提交',queued:'排队中',pending:'排队中',waiting:'排队中',created:'已创建',running:'生成中',processing:'生成中',in_progress:'生成中',generating:'生成中'};
+  function updreamStatusLabel(status) {
+    const value = String(status || '').toLowerCase();
+    const phase = G.updreamPhase(value);
+    if (phase==='done') return '已完成';
+    if (phase==='failed') return ['cancelled','canceled','aborted'].includes(value) ? '已取消' : ['timeout','timed_out','expired'].includes(value) ? '已超时' : '失败';
+    return updreamStatusLabels[value] || (value ? value : '已提交');
+  }
+
+  function updreamElapsed(node) {
+    const since = node.updream.submittedAt;
+    if (!since) return '';
+    const minutes = Math.floor((Date.now() - since)/60000);
+    return minutes < 1 ? '不到 1 分钟' : minutes < 60 ? minutes + ' 分钟' : Math.floor(minutes/60) + ' 小时 ' + (minutes%60) + ' 分';
+  }
+
+  function updreamMeta(node) {
+    const task = node.updream;
+    if (node.status==='ready') return shownSize(node.width,node.height) + ' · UPdream ' + (task.type==='video' ? '视频' : '图片');
+    if (node.status==='error') return (G.updreamPhase(task.taskStatus)==='failed' ? '失败：' : '') + (node.error || '未完成').split('\n')[0];
+    if (node.status==='running') {
+      const elapsed = Math.floor((Date.now() - (task.submittedAt || Date.now()))/60000);
+      return 'UPdream ' + updreamStatusLabel(task.taskStatus) + (elapsed >= 1 ? ' · ' + elapsed + ' 分钟' : '');
+    }
+    return 'UPdream 任务 ' + task.taskId;
+  }
+
+  function updreamMedia(node) {
+    const task = node.updream;
+    const text = node.status==='running' ? (G.updreamPhase(task.taskStatus)==='done' ? '正在载入结果…' : 'UPdream ' + updreamStatusLabel(task.taskStatus) + '…') :
+      node.status==='error' ? (G.updreamPhase(task.taskStatus)==='done' ? '结果已生成，未能载入画布' : updreamStatusLabel(task.taskStatus)==='失败' ? '任务失败' : '已暂停查询') : '尚未载入结果';
+    const link = task.resultUrls[0] ? '<button type="button" class="button subtle" data-action="updream-link" data-id="' + esc(node.id) + '">' + icon('link') + '打开结果外链</button>' : '';
+    return '<div class="node-media updream-media" data-id="' + esc(node.id) + '">' + icon(node.status==='running' ? 'clock' : task.type==='video' ? 'camera' : 'image') +
+      '<span>' + esc(text) + '</span><small>任务 ' + esc(task.taskId) + '</small>' + link + '</div>';
+  }
+
+  // 外链只来自任务结果（本机服务已过滤成公网 HTTPS），新窗口打开且不带来源。
+  function openUpdreamLink(node) {
+    const url = node?.updream?.resultUrls?.[0];
+    if (!url || !G.publicHttpsUrl(url)) return toast('这个任务没有可打开的结果地址');
+    const opened = window.open(url,'_blank','noopener,noreferrer');
+    if (opened) opened.opener = null;
+  }
+
+  const updreamSleep = (ms,signal) => new Promise((done) => {
+    const timer = setTimeout(done,ms);
+    signal.addEventListener('abort',() => { clearTimeout(timer); done(); },{once:true});
+  });
+
+  function stopUpdreamPoll(node,message) {
+    const run = updreamPolls.get(node.id);
+    if (!run) return;
+    run.controller.abort();
+    updreamPolls.delete(node.id);
+    if (lookup(node.id)===node && node.status==='running') {
+      node.status = 'error';
+      node.error = message;
+    }
+    renderGraph();
+    renderUpdream();
+    persist();
+  }
+
+  // 查询任务直到终态，完成后由本机服务按任务 ID 取回字节并回填。晚到的响应（节点被删、被替换、手动重查）一律丢弃。
+  async function pollUpdream(node,{delayMs=0,restart=false}={}) {
+    if (!node?.updream || lookup(node.id)!==node || !updreamLocal()) return;
+    const previous = updreamPolls.get(node.id);
+    if (previous) {
+      if (!restart) return;
+      previous.controller.abort();
+    }
+    const run = {controller:new AbortController()};
+    updreamPolls.set(node.id,run);
+    const live = () => updreamPolls.get(node.id)===run && lookup(node.id)===node && !run.controller.signal.aborted;
+    // 调用方负责重画（settleRuns 里不能中途渲染）。
+    node.status = 'running';
+    node.error = '';
+    let failures = 0;
+    let wait = delayMs;
+    try {
+      while (true) {
+        if (wait) await updreamSleep(wait,run.controller.signal);
+        if (!live()) return;
+        let task;
+        try {
+          task = await R.updream.task(node.updream,{signal:run.controller.signal});
+        } catch (error) {
+          if (!live()) return;
+          failures++;
+          // 参数、权限、登录类错误不会自己好；网络和 CLI 繁忙最多退避重试 5 次。
+          if ([400,401,402,403,404].includes(error.status) || failures>=5) {
+            node.status = 'error';
+            node.error = (error.message || '查询 UPdream 任务失败。') + ' 可点「重新查询」。';
+            return;
+          }
+          wait = Math.min(30_000,4_000*2**failures);
+          continue;
+        }
+        if (!live()) return;
+        failures = 0;
+        node.updream = {...node.updream,taskStatus:G.normalizeUpdream({...node.updream,taskStatus:task.status}).taskStatus,
+          resultUrls:G.normalizeUpdream({...node.updream,resultUrls:task.resultUrls}).resultUrls,checkedAt:Date.now()};
+        const phase = G.updreamPhase(node.updream.taskStatus);
+        if (phase==='failed') {
+          node.status = 'error';
+          node.error = 'UPdream 任务' + updreamStatusLabel(node.updream.taskStatus) + '，请到 UPdream 项目查看原因。';
+          return;
+        }
+        if (phase==='done') {
+          renderGraph();
+          await loadUpdreamResult(node,run,live);
+          return;
+        }
+        renderGraph();
+        renderUpdream();
+        persist();
+        const elapsed = Date.now() - (node.updream.submittedAt || Date.now());
+        if (elapsed > 6*3600_000) {
+          node.status = 'error';
+          node.error = '等待超过 6 小时，已停止自动查询，可点「重新查询」。';
+          return;
+        }
+        wait = elapsed < 60_000 ? 4_000 : elapsed < 600_000 ? 8_000 : 20_000;
+      }
+    } finally {
+      if (updreamPolls.get(node.id)===run) {
+        updreamPolls.delete(node.id);
+        if (lookup(node.id)===node) {
+          if (node.status==='running') { node.status = 'error'; node.error = node.error || '查询已中断，可点「重新查询」。'; }
+          renderGraph();
+          renderUpdream();
+          persistNow();
+        }
+      }
+    }
+  }
+
+  async function loadUpdreamResult(node,run,live) {
+    try {
+      const media = await R.updream.result({...node.updream,index:0},{signal:run.controller.signal});
+      if (!live()) return;
+      Object.assign(node,{dataUrl:media.dataUrl,width:media.width,height:media.height,media:media.media || null,status:'ready',error:'',svgSource:'',transparency:''});
+      toast('UPdream ' + (node.updream.type==='video' ? '视频' : '图片') + '已回填到画布');
+    } catch (error) {
+      if (!live()) return;
+      node.status = 'error';
+      node.error = '任务已完成，但结果没能载入画布：' + (error.message || '载入失败') + (node.updream.resultUrls.length ? ' 可先打开外链查看。' : '');
+    }
+  }
+
+  // 「重新查询 / 重新载入 / 查询状态」只会查询已提交的任务，永远不会再提交一次。
+  function refreshUpdream(node) {
+    if (!node?.updream) return;
+    if (!updreamLocal()) return toast('请在本机预览中查询 UPdream 任务');
+    pollUpdream(node,{restart:true});
+    renderGraph();
+    renderUpdream();
+  }
+
+  // ---- 面板 ----
+  function openUpdream(generator=null,anchor=null,requestQuote=false) {
+    if (generator && currentMenu?.kind==='provider' && currentMenu.anchor===anchor && !requestQuote) return dismissMenu();
+    closePopover();
+    dropUpdreamPanel();
+    const form = generator ? normalizeUpdreamForm(generator.updreamSettings) : updreamForm;
+    const panel = {generator,form,board:state,requestQuote,selectedCloud:Boolean(generator?.updreamSettings),
+      status:{loading:false,data:null,error:''},projects:udProjectsState(null,false),
+      models:{loading:false,list:[],error:'',type:null,stale:''},preview:null,preparing:false,submitting:false,notice:'',error:'',
+      controllers:new Set(),latest:{},tokens:{status:0,projects:0,models:0,prepare:0},timer:0};
+    if (generator) {
+      anchor ||= $('.provider-pill',details);
+      if (!anchor || lookup(generator.id)!==generator) return;
+      placeMenu(anchor,'<div id="ud-inline" class="ud-panel"></div>',{kind:'provider',id:generator.id,className:'provider-menu'});
+      anchor.setAttribute('aria-expanded','true');
+    } else {
+      showDialog('UPdream 生成','<div class="ud-panel" id="ud-panel"></div>','updream');
+    }
+    ud = panel;
+    panel.timer = setInterval(() => updreamTick(panel),1000);
+    renderUpdream();
+    if (updreamLocal()) loadUpdreamStatus();
+  }
+
+  function dropUpdreamPanel() {
+    if (!ud) return;
+    for (const controller of ud.controllers) controller.abort();
+    clearInterval(ud.timer);
+    ud = null;
+  }
+
+  const udLive = (panel) => Boolean(panel) && ud===panel && panel.board===state && (panel.generator ?
+    currentMenu?.kind==='provider' && lookup(panel.generator.id)===panel.generator : dialog.open && dialog.classList.contains('updream'));
+
+  function rememberProvider(panel) {
+    if (!panel.generator) return persist();
+    if (!udLive(panel) || !panel.selectedCloud) return;
+    const model = updreamModelOf(panel);
+    const params = {};
+    if (model) {
+      for (const [key,,options,fallback] of updreamParamFields(model)) {
+        params[key] = updreamParamValue(key,options,fallback);
+      }
+      if (panel.form.type==='video' && model.supportsAudio) params.audio = panel.form.params.audio ?? model.defaultAudio;
+    }
+    const next = G.normalizeUpdreamSettings({...panel.form,params:model ? params : panel.form.params,
+      label:model?.label || (panel.form.model===panel.generator.updreamSettings?.model ? panel.generator.updreamSettings.label : '')});
+    if (JSON.stringify(next)===JSON.stringify(panel.generator.updreamSettings)) return;
+    checkpoint('provider:' + panel.generator.id);
+    panel.generator.updreamSettings = next;
+    persist();
+    renderBar();
+    currentMenu.anchor = $('.provider-pill',details);
+    currentMenu.anchor?.setAttribute('aria-expanded','true');
+  }
+
+  function localProvider() {
+    const generator = ud?.generator;
+    if (!generator || ud.submitting) return;
+    closePopover();
+    if (generator.updreamSettings) step(() => { delete generator.updreamSettings; });
+    renderBar();
+  }
+
+  function selectCloudModel(id) {
+    if (!ud?.generator || ud.submitting || !ud.models.list.some((model) => model.value===id)) return;
+    ud.selectedCloud = true;
+    if (ud.form.model!==id) {
+      ud.form.model = id;
+      ud.form.params = {};
+      ud.preview = null;
+      ud.error = '';
+    }
+    rememberProvider(ud);
+    renderUpdream();
+  }
+
+  // 同一槽位的新请求会中止旧请求（换团队、换类型时旧的项目 / 模型读取不再占着 CLI），旧结果也会因 token 不符被丢弃。
+  async function udLoad(panel,slot,run) {
+    const token = ++panel.tokens[slot];
+    const controller = new AbortController();
+    panel.latest[slot]?.abort();
+    panel.latest[slot] = controller;
+    panel.controllers.add(controller);
+    try {
+      return {ok:true,value:await run(controller.signal),token};
+    } catch (error) {
+      return {ok:false,error,token};
+    } finally {
+      panel.controllers.delete(controller);
+      if (panel.latest[slot]===controller) panel.latest[slot] = null;
+    }
+  }
+
+  async function loadUpdreamStatus() {
+    const panel = ud;
+    if (!panel) return;
+    panel.status = {loading:true,data:null,error:''};
+    renderUpdream();
+    const result = await udLoad(panel,'status',(signal) => R.updream.status({signal}));
+    if (!udLive(panel) || result.token!==panel.tokens.status) return;
+    panel.status = result.ok ? {loading:false,data:result.value,error:''} : {loading:false,data:null,error:result.error.message};
+    renderUpdream();
+    if (!updreamReady(panel)) return;
+    await Promise.all([loadUpdreamProjects(),loadUpdreamModels()]);
+    if (!udLive(panel) || !panel.generator) return;
+    // A previously selected project can be on a later page.
+    while (panel.form.projectId && !panel.projects.list.some((item) => item.id===panel.form.projectId) &&
+           udMoreProjects(panel.projects) && !panel.projects.moreLoading && !panel.projects.moreError) {
+      await loadMoreUpdreamProjects();
+      if (!udLive(panel)) return;
+    }
+    if (panel.requestQuote) {
+      panel.requestQuote = false;
+      if (!updreamDraft(panel).error) await prepareUpdream();
+    }
+  }
+
+  const updreamReady = (panel) => Boolean(panel?.status.data?.installed && panel.status.data.authenticated);
+
+  // 项目分页读取（本机服务每页最多 100 条）：第一页之后由用户点「加载更多项目」追加，已选项目保持不变。
+  const updreamProjectPage = 50;
+  function udProjectsState(team,loading) {
+    return {loading,list:[],error:'',team,page:0,total:0,moreLoading:false,moreError:'',stale:''};
+  }
+  const udMoreProjects = (projects) => projects.page > 0 && projects.page*updreamProjectPage < projects.total;
+  function udMergeProjects(list,rows) {
+    const seen = new Set(list.map((item) => item.id));
+    return list.concat(rows.filter((item) => !seen.has(item.id) && seen.add(item.id)));
+  }
+
+  // 从不替用户挑项目：已保存的项目可能在后续页，就先保留；全部页都载完仍找不到才清空，并提示重新选择。
+  function settleUpdreamProject(panel) {
+    const id = ud.form.projectId;
+    if (!id || panel.projects.list.some((item) => item.id===id) || udMoreProjects(panel.projects)) return;
+    panel.projects.stale = id;
+    ud.form.projectId = '';
+    persist();
+  }
+
+  async function loadUpdreamProjects() {
+    const panel = ud;
+    if (!updreamReady(panel)) return;
+    const team = ud.form.teamId;
+    panel.projects = udProjectsState(team,true);
+    renderUpdream();
+    const result = await udLoad(panel,'projects',(signal) => R.updream.projects({team,page:1,size:updreamProjectPage,signal}));
+    if (!udLive(panel) || result.token!==panel.tokens.projects || ud.form.teamId!==team) return;
+    if (result.ok) {
+      Object.assign(panel.projects,{loading:false,list:udMergeProjects([],result.value.projects),page:1,total:result.value.total});
+      settleUpdreamProject(panel);
+    } else Object.assign(panel.projects,{loading:false,error:result.error.message || '读取项目失败。'});
+    renderUpdream();
+  }
+
+  async function loadMoreUpdreamProjects() {
+    const panel = ud;
+    const projects = panel?.projects;
+    if (!udLive(panel) || !updreamReady(panel) || panel.submitting || projects.loading || projects.moreLoading
+      || !udMoreProjects(projects) || projects.team!==ud.form.teamId) return;
+    const team = projects.team;
+    const page = projects.page + 1;
+    projects.moreLoading = true;
+    projects.moreError = '';
+    renderUpdream();
+    const result = await udLoad(panel,'projects',(signal) => R.updream.projects({team,page,size:updreamProjectPage,signal}));
+    // 换了团队、重新读取第一页或关掉面板后，这一页一律丢弃。
+    if (!udLive(panel) || result.token!==panel.tokens.projects || panel.projects!==projects || ud.form.teamId!==team) return;
+    projects.moreLoading = false;
+    if (result.ok) {
+      Object.assign(projects,{list:udMergeProjects(projects.list,result.value.projects),page,total:result.value.total});
+      settleUpdreamProject(panel);
+    } else projects.moreError = result.error.message || '读取更多项目失败。';
+    renderUpdream();
+  }
+
+  async function loadUpdreamModels() {
+    const panel = ud;
+    if (!updreamReady(panel)) return;
+    const type = ud.form.type;
+    panel.models = {loading:true,list:[],error:'',type,stale:''};
+    renderUpdream();
+    const result = await udLoad(panel,'models',(signal) => R.updream.models(type,{signal}));
+    if (!udLive(panel) || result.token!==panel.tokens.models || ud.form.type!==type) return;
+    panel.models = result.ok ? {loading:false,list:result.value,error:'',type,stale:''} : {loading:false,list:[],error:result.error.message,type,stale:''};
+    // 从不替用户挑模型：保存的模型已下线就清空，等用户自己选。
+    if (result.ok && ud.form.model && !panel.models.list.some((item) => item.value===ud.form.model)) {
+      panel.models.stale = ud.form.model;
+      ud.form.model = '';
+      ud.form.params = {};
+      persist();
+    }
+    renderUpdream();
+  }
+
+  const updreamModelOf = (panel) => panel?.models.type===ud.form.type ? panel.models.list.find((item) => item.value===ud.form.model) || null : null;
+
+  // 模型支持的参数：[字段, 标签, 选项, 默认值]；值必须原样出自模型给出的选项。
+  function updreamParamFields(model) {
+    if (!model) return [];
+    const fields = ud.form.type==='image' ? [
+      ['ratio','比例',model.ratios,model.defaultRatio],
+      ['resolution','分辨率',model.resolutions,model.defaultResolution],
+      ['quality','质量',model.qualities,model.defaultQuality],
+    ] : [
+      ['duration','时长',model.durations.map((item) => ({...item,label:item.label===String(item.value) ? item.value + ' 秒' : item.label})),model.defaultDuration],
+      ['resolution','分辨率',model.resolutions,model.defaultResolution],
+      ['ratio','比例',model.aspectRatios,model.defaultAspectRatio],
+      ['mode','模式',model.modes,model.defaultMode],
+    ];
+    return fields.filter(([,,options]) => options.length);
+  }
+
+  function updreamParamValue(key,options,fallback) {
+    const saved = ud.form.params[key];
+    if (options.some((item) => item.value===saved)) return saved;
+    if (options.some((item) => item.value===fallback)) return fallback;
+    return options[0].value;
+  }
+
+  const updreamRefs = () => ud.form.refs.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+
+  // 把面板内容变成 prepare 请求；任何问题都给出第一条中文原因，并禁用「预估」。
+  function updreamDraft(panel) {
+    if (!updreamLocal()) return {error:'请在本机预览中使用 UPdream。'};
+    if (!updreamReady(panel)) return {error:panel?.status.loading ? '正在检查本机 UPdream CLI…' : 'UPdream CLI 未就绪。'};
+    if (panel.projects.loading) return {error:'正在读取项目…'};
+    const project = panel.projects.list.find((item) => item.id===ud.form.projectId);
+    if (!project) return {error:panel.projects.error ? '项目读取失败，请点「重新检查」后再选择项目。' : ud.form.projectId ? '请选择项目：之前选的项目 ' + ud.form.projectId + ' 不在已载入的 ' + panel.projects.list.length + ' 个项目里，可点「加载更多项目」找到它。' :
+      panel.projects.stale ? '之前选的项目 ' + panel.projects.stale + ' 已不可用，请选择项目。' : '请选择项目。'};
+    if (panel.models.loading || panel.models.type!==ud.form.type) return {error:'正在读取模型…'};
+    const model = updreamModelOf(panel);
+    if (!model) return {error:panel.models.stale ? '之前选的模型 ' + panel.models.stale + ' 已不可用，请选择模型。' : '请选择模型。'};
+    const prompt = panel.generator ? G.updreamPrompt(state,panel.generator) : ud.form.prompt.trim();
+    const limit = Math.min(12000,model.maxPromptLength || 12000);
+    if (!prompt) return {error:'请输入提示词。'};
+    if (prompt.length > limit) return {error:'提示词超过该模型上限 ' + limit + ' 字。'};
+    const refs = updreamRefs();
+    if (panel.generator) {
+      const images = G.refBindings(state,panel.generator.id);
+      if (images.length && refs.length!==images.length) {
+        return {error:'已连接 ' + images.length + ' 张参考图，请按连线顺序填写对应的公网 HTTPS 地址，或移除这些连线。'};
+      }
+      for (const [key,,options] of updreamParamFields(model)) {
+        const saved = ud.form.params[key];
+        if (saved!==undefined && !options.some((item) => item.value===saved)) return {error:'已保存的规格已不可用，请重新选择。'};
+      }
+    }
+    const bad = refs.find((url) => !G.publicHttpsUrl(url));
+    if (bad) return {error:'参考地址必须是公网 HTTPS：' + bad.slice(0,80)};
+    if (new Set(refs).size!==refs.length) return {error:'参考地址有重复。'};
+    if (ud.form.type==='image') {
+      const maximum = Math.min(16,Number.isSafeInteger(model.maxRefImages) ? model.maxRefImages : 16);
+      if (refs.length > maximum) return {error:maximum ? '该模型最多 ' + maximum + ' 张参考图。' : '该模型不接受参考图。'};
+    } else {
+      if (refs.length > 1) return {error:'视频只接受一张首帧图地址。'};
+      const kind = refs.length ? 'i2v' : 't2v';
+      if (model.generateTypes.length && !model.generateTypes.includes(kind)) return {error:kind==='i2v' ? '该视频模型不支持首帧图，请清空参考地址。' : '该视频模型需要一张首帧图地址。'};
+    }
+    const draft = {type:ud.form.type,projectId:project.id,model:model.value,prompt,referenceUrls:refs};
+    const teamId = project.teamId || ud.form.teamId;
+    if (teamId) draft.teamId = teamId;
+    for (const [key,,options,fallback] of updreamParamFields(model)) draft[key] = updreamParamValue(key,options,fallback);
+    if (ud.form.type==='video') draft.audio = model.supportsAudio ? (typeof ud.form.params.audio==='boolean' ? ud.form.params.audio : model.defaultAudio) : false;
+    return {draft,key:JSON.stringify(draft),model,project};
+  }
+
+  function updreamTick(panel) {
+    if (!udLive(panel)) { if (ud!==panel) clearInterval(panel.timer); return; }
+    const preview = panel.preview;
+    if (!preview || preview.used) return;
+    const left = Math.max(0,Math.ceil((preview.expiresAt - Date.now())/1000));
+    const label = $('#ud-expiry',panel.generator ? popover : dialog);
+    if (label) label.textContent = left ? '确认凭证 ' + left + ' 秒后失效' : '确认凭证已失效，请重新预估';
+    if (!left) {
+      panel.preview = null;
+      panel.error = '确认凭证已过期，请重新预估。';
+      renderUpdream();
+    }
+  }
+
+  const udOption = (value,label,current) => '<option value="' + esc(String(value)) + '"' + (String(value)===String(current) ? ' selected' : '') + '>' + esc(label) + '</option>';
+
+  function updreamStatusHtml(panel) {
+    if (!updreamLocal()) return '<p class="ud-state is-error">请在本机预览（127.0.0.1）中使用 UPdream；当前页面无法读取本机 CLI 登录。</p>';
+    const {loading,data,error} = panel.status;
+    const recheck = '<button type="button" class="button subtle" data-action="ud-recheck"' + (loading ? ' disabled' : '') + '>' + icon('retry') + '重新检查</button>';
+    if (loading) return '<p class="ud-state" aria-busy="true">正在检查本机 UPdream CLI…</p>';
+    if (error) return '<div class="ud-state is-error"><span>' + esc(error) + '</span>' + recheck + '</div>';
+    if (!data) return '<div class="ud-state"><span>尚未检查本机 UPdream CLI。</span>' + recheck + '</div>';
+    if (!data.installed) return '<div class="ud-state is-error"><span>未找到本机 UPdream CLI。安装后点「重新检查」。</span>' + recheck + '</div>';
+    if (!data.authenticated) return '<div class="ud-state is-error"><span>UPdream CLI 未登录，请先在本机终端登录，再点「重新检查」。</span>' + recheck + '</div>';
+    return '<div class="ud-state is-ok"><span>' + icon('check') + '已连接本机 UPdream CLI（凭证不离开本机）</span>' + recheck + '</div>';
+  }
+
+  function providerChoices(panel,model,params,projectSelect,projectMore,off) {
+    const {models,form} = panel;
+    const localLabel = endpoint ? '自定义端点' : localGenerationEndpoint ? '本机生图' : '离线编排';
+    const local = '<div class="provider-local"><button type="button" data-action="provider-local" aria-pressed="' + !panel.selectedCloud + '"' +
+      (panel.submitting ? ' disabled' : '') + '>' + icon('bolt') + esc(localLabel) + (!panel.selectedCloud ? icon('check') : '') + '</button>' +
+      '<button type="button" class="icon-button" data-action="settings" title="端点设置" aria-label="端点设置">' + icon('route') + '</button></div>';
+    const types = '<div class="provider-title"><strong>UPdream</strong><div class="seg" role="group" aria-label="生成类型">' +
+      ['image','video'].map((type) => '<button type="button" data-action="ud-type" data-value="' + type +
+        '" aria-pressed="' + (form.type===type) + '"' + off + '>' + (type==='video'?'视频':'图片') + '</button>').join('') + '</div></div>';
+    if (!updreamReady(panel)) return local + types + updreamStatusHtml(panel);
+    const rows = models.list.map((item) => {
+      const selected = item.value===form.model;
+      return '<button type="button" class="provider-model" aria-pressed="' + selected + '" data-action="provider-model" data-value="' +
+        esc(item.value) + '" title="' + esc(item.value) + '"' + off + '><span>' + esc(item.label) + '</span>' + (selected ? icon('check') : '') + '</button>';
+    }).join('');
+    const list = '<div class="provider-models" role="group" aria-label="UPdream 模型">' +
+      (rows || '<div class="ud-state">' + esc(models.loading ? '正在读取模型…' : models.error || '没有可用模型') +
+        (models.loading ? '' : '<button type="button" class="button" data-action="ud-recheck">重试</button>') + '</div>') + '</div>';
+    if (!model) return local + types + list + (models.stale ? '<p class="ud-check">上次的模型已不可用，请重新选择。</p>' : '');
+    const count = G.refBindings(state,panel.generator.id).length;
+    const advanced = '<details class="provider-extra"' + ((panel.extraOpen ?? Boolean(count || form.refs || form.teamId)) ? ' open' : '') + '>' +
+      '<summary>团队与参考图</summary><label class="field"><span>团队 ID</span><input id="ud-team" class="form-input" data-ud="teamId" ' +
+      'inputmode="numeric" maxlength="24" placeholder="个人项目留空" value="' + esc(form.teamId) + '"' + off + '></label>' +
+      '<label class="field"><span>' + (form.type==='video'?'首帧图':'参考图') + ' · 公网 HTTPS 地址</span>' +
+      '<textarea id="ud-refs" class="form-input" data-ud="refs" rows="2" placeholder="每行一个地址"' + off + '>' + esc(form.refs) + '</textarea></label></details>';
+    return local + types + list + (params ? '<div class="ud-grid provider-specs">' + params + '</div>' : '') +
+      '<div class="provider-project"><label class="field"><span>项目</span>' + projectSelect + '</label>' + projectMore + '</div>' + advanced;
+  }
+
+  function updreamFormHtml(panel) {
+    const ready = updreamReady(panel);
+    const off = ready && !panel.submitting ? '' : ' disabled';
+    const type = ud.form.type;
+    const projects = panel.projects;
+    // 没有有效选择时首项是不可选的「请选择…」，不会默认落到列表第一项。
+    const pick = (text) => '<option value="" disabled selected>' + esc(text) + '</option>';
+    const projectChosen = projects.list.some((item) => item.id===ud.form.projectId);
+    const projectSelect = projects.loading ? '<select id="ud-project" class="form-input" disabled><option>正在读取项目…</option></select>' :
+      projects.list.length ? '<select id="ud-project" class="form-input" data-ud="projectId"' + off + '>' +
+        (projectChosen ? '' : pick(ud.form.projectId ? '请选择项目（已保存的 ' + ud.form.projectId + ' 在后续页）' : '请选择项目')) +
+        projects.list.map((item) => udOption(item.id,item.name + ' · ' + item.id,ud.form.projectId)).join('') + '</select>' :
+      '<select id="ud-project" class="form-input" disabled><option>' + (projects.error ? '读取失败' : ready ? '没有可用项目' : '—') + '</option></select>';
+    const moreBusy = projects.moreLoading;
+    const projectMore = !projects.loading && projects.page && (udMoreProjects(projects) || projects.moreError) ?
+      '<div class="ud-state ud-wide"><span>已载入 ' + projects.list.length + ' / ' + projects.total + ' 个项目' +
+        (projects.moreError ? ' · <em class="ud-inline-error">' + esc(projects.moreError) + '</em>' : '') + '</span>' +
+        '<button type="button" class="button subtle" data-action="ud-more-projects"' + off + (moreBusy ? ' aria-disabled="true" aria-busy="true"' : '') + '>' +
+        icon(projects.moreError ? 'retry' : 'search') + (moreBusy ? '正在加载…' : projects.moreError ? '重试加载' : '加载更多项目') + '</button></div>' : '';
+    const models = panel.models;
+    const modelChosen = models.list.some((item) => item.value===ud.form.model);
+    const modelSelect = models.loading ? '<select id="ud-model" class="form-input" disabled><option>正在读取模型…</option></select>' :
+      models.list.length ? '<select id="ud-model" class="form-input" data-ud="model"' + off + '>' + (modelChosen ? '' : pick('请选择模型')) +
+        models.list.map((item) => udOption(item.value,item.label===item.value ? item.value : item.label + ' （' + item.value + '）',ud.form.model)).join('') + '</select>' :
+      '<select id="ud-model" class="form-input" disabled><option>' + (models.error ? '读取失败' : ready ? '没有可用模型' : '—') + '</option></select>';
+    const model = updreamModelOf(panel);
+    const params = updreamParamFields(model).map(([key,label,options,fallback]) => {
+      const current = updreamParamValue(key,options,fallback);
+      return '<label class="field ud-param"><span>' + label + '</span><select id="ud-p-' + key + '" class="form-input" data-ud-param="' + key + '"' + off + '>' +
+        options.map((item) => udOption(item.value,item.label,current)).join('') + '</select></label>';
+    }).join('') + (type==='video' && model?.supportsAudio ? '<label class="processing-toggle ud-param ud-audio"><input type="checkbox" id="ud-p-audio" data-ud-param="audio"' +
+      ((typeof ud.form.params.audio==='boolean' ? ud.form.params.audio : model.defaultAudio) ? ' checked' : '') + off + '><span>生成声音</span></label>' : '');
+    if (panel.generator) return providerChoices(panel,model,params,projectSelect,projectMore,off);
+    const refHint = type==='image' ? '参考图：每行一个公网 HTTPS 地址' + (model && Number.isSafeInteger(model.maxRefImages) ? '（最多 ' + Math.min(16,model.maxRefImages) + ' 张）' : '') + '，可留空' :
+      '首帧图：一个公网 HTTPS 地址，留空为纯文本生成';
+    return '<div class="seg ud-type" role="group" aria-label="生成类型">' +
+      ['image','video'].map((value) => '<button type="button" data-action="ud-type" data-value="' + value + '" aria-pressed="' + (type===value) + '"' + off + '>' + (value==='image' ? '图片' : '视频') + '</button>').join('') + '</div>' +
+      '<div class="ud-grid"><label class="field"><span>团队 ID（可选）</span><input id="ud-team" class="form-input" data-ud="teamId" inputmode="numeric" maxlength="24" placeholder="个人项目留空" value="' + esc(ud.form.teamId) + '"' + off + '></label>' +
+      '<label class="field"><span>项目' + (projects.error ? ' · <em class="ud-inline-error">' + esc(projects.error) + '</em>' : '') + '</span>' + projectSelect + '</label>' + projectMore +
+      '<label class="field ud-wide"><span>模型' + (models.error ? ' · <em class="ud-inline-error">' + esc(models.error) + '</em>' : '') + '</span>' + modelSelect + '</label>' + params + '</div>' +
+      '<label class="field"><span>提示词' + (model?.maxPromptLength ? '（上限 ' + model.maxPromptLength + ' 字）' : '') + '</span><textarea id="ud-prompt" class="note-editor" data-ud="prompt" rows="4" maxlength="12000" placeholder="描述要生成的画面"' + off + '>' + esc(ud.form.prompt) + '</textarea></label>' +
+      '<label class="field"><span>' + refHint + '</span><textarea id="ud-refs" class="note-editor ud-refs" data-ud="refs" rows="' + (type==='image' ? 3 : 1) + '" spellcheck="false" placeholder="https://…"' + off + '>' + esc(ud.form.refs) + '</textarea></label>' +
+      '<p class="ac-hint">本机上传的图片不能直接作为参考；请填写可公开访问的 HTTPS 地址。</p>';
+  }
+
+  function updreamActionsHtml(panel) {
+    if (panel.generator && !updreamModelOf(panel)) return '';
+    const check = updreamDraft(panel);
+    const preview = panel.preview && !panel.preview.used && check.key===panel.preview.key ? panel.preview : null;
+    const busy = panel.preparing || panel.submitting;
+    let html = (panel.notice ? '<p class="ud-notice" role="status">' + esc(panel.notice) + '</p>' : '') +
+      (panel.error ? '<p class="ud-error" role="alert">' + esc(panel.error) + '</p>' : '') +
+      (check.error && !busy ? '<p class="ud-check">' + esc(check.error) + '</p>' : '');
+    if (preview) {
+      const request = preview.request || {};
+      const params = request.params && typeof request.params==='object' ? Object.entries(request.params).filter(([key,value]) => !['reference_images','image'].includes(key) && ['string','number','boolean'].includes(typeof value))
+        .map(([key,value]) => key + ' ' + (typeof value==='boolean' ? (value ? '是' : '否') : value)).join(' · ') : '';
+      const refs = check.draft.referenceUrls.length;
+      const price = check.draft.type==='video' ? (preview.estimatedCredits===null ? 'UPdream 没有返回视频报价' : '预估 ' + preview.estimatedCredits + ' 积分') : '图片不提供预估，按 UPdream 实际扣费';
+      html += '<div class="ud-preview" aria-label="预估结果"><strong>' + esc(price) + '</strong>' +
+        '<span>' + esc(check.project.name + ' · ' + check.model.value + (params ? ' · ' + params : '') + (refs ? ' · ' + refs + ' 个参考地址' : '')) + '</span>' +
+        '<span id="ud-expiry" class="ac-hint">确认凭证 ' + Math.max(0,Math.ceil((preview.expiresAt - Date.now())/1000)) + ' 秒后失效</span></div>';
+    } else if (panel.preview && !panel.preview.used) {
+      html += '<p class="ud-check">参数已改动，请重新预估。</p>';
+    }
+    const confirmLabel = panel.submitting ? '正在提交…' : preview && check.draft.type==='video' && preview.estimatedCredits!==null ? '确认提交 · ' + preview.estimatedCredits + ' 积分' : '确认提交';
+    html += '<div class="inline-actions ud-buttons">' +
+      (panel.generator ? '<button type="button" class="button subtle" data-action="provider-done">完成</button>' : '') +
+      '<button type="button" class="button" data-action="ud-prepare"' + (check.error || busy ? ' disabled' : '') + '>' + icon('search') + (panel.preparing ? '正在预估…' : preview ? '重新预估' : '预估') + '</button>' +
+      (panel.generator && !preview && !panel.submitting ? '' : '<button type="button" class="button generate-button" data-action="ud-submit"' + (preview && !busy ? '' : ' disabled') + '>' + icon('spark') + esc(confirmLabel) + '</button>') + '</div>';
+    return html;
+  }
+
+  function updreamTasksHtml() {
+    const nodes = state.nodes.filter((node) => node.updream).sort((a,b) => (b.updream.submittedAt || 0) - (a.updream.submittedAt || 0)).slice(0,6);
+    if (!nodes.length) return '';
+    return '<div class="ud-tasks"><div class="menu-title">画布上的 UPdream 任务</div>' + nodes.map((node) =>
+      '<div class="ud-task"><button type="button" class="ud-task-name" data-action="ud-goto" data-id="' + esc(node.id) + '">' + esc(node.name) + '</button>' +
+      '<span>' + esc(node.status==='ready' ? '已回填' : updreamMeta(node)) + '</span>' +
+      (node.status!=='ready' && !updreamPolls.has(node.id) && updreamLocal() ? '<button type="button" class="button subtle" data-action="updream-refresh" data-id="' + esc(node.id) + '">' + icon('retry') + '查询</button>' : '') +
+      '</div>').join('') + '</div>';
+  }
+
+  // 整块重画时保留输入焦点和光标，避免加载完成打断输入。
+  function renderUpdream() {
+    const panel = ud;
+    const root = panel && udLive(panel) ? (panel.generator ? $('#ud-inline',popover) : $('#ud-panel',dialog)) : null;
+    if (!root) return;
+    const active = document.activeElement;
+    const focusId = active && root.contains(active) ? active.id || (active.dataset.action ? '[data-action="' + active.dataset.action + '"]' + (active.dataset.value ? '[data-value="' + active.dataset.value + '"]' : '') : '') : '';
+    const selection = active && 'selectionStart' in active && typeof active.selectionStart==='number' ? [active.selectionStart,active.selectionEnd] : null;
+    const modelList = $('.provider-models',root);
+    const scroll = modelList?.scrollTop || 0;
+    if (panel.generator && $('.provider-extra',root)) panel.extraOpen = $('.provider-extra',root).open;
+    root.innerHTML = panel.generator ? updreamFormHtml(panel) + '<section id="ud-actions">' + updreamActionsHtml(panel) + '</section>' :
+      '<p class="ac-hint">通过本机 UPdream CLI 生成图片或视频。先「预估」生成一次性确认凭证，再「确认提交」；提交后不会自动重发。</p>' +
+      '<section id="ud-status">' + updreamStatusHtml(panel) + '</section>' +
+      '<section id="ud-form" class="ud-form">' + updreamFormHtml(panel) + '</section>' +
+      '<section id="ud-actions">' + updreamActionsHtml(panel) + '</section>' +
+      '<section id="ud-task-list">' + updreamTasksHtml() + '</section>';
+    if (panel.generator) {
+      positionPopover(currentMenu.anchor,currentMenu);
+      const list = $('.provider-models',root);
+      if (list) {
+        list.scrollTop = scroll;
+        const activeModel = $('.provider-model[aria-pressed=true]',list);
+        if (activeModel && !modelList?.querySelector('.provider-model')) {
+          list.scrollTop = activeModel.offsetTop - list.clientHeight / 2;
+        }
+      }
+      if (panel.preview && !panel.preview.used) popover.scrollTop = popover.scrollHeight;
+    }
+    if (focusId) {
+      const target = focusId.startsWith('[') ? $(focusId,root) : root.querySelector('#' + CSS.escape(focusId));
+      if (target && !target.disabled) {
+        target.focus({preventScroll:true});
+        if (selection && 'setSelectionRange' in target) { try { target.setSelectionRange(...selection); } catch { /* 不是文本框 */ } }
+      }
+    }
+  }
+
+  // 文字输入只刷新按钮区，不重画表单，保证输入法与光标不受打扰。
+  function syncUpdreamActions() {
+    const root = ud && udLive(ud) ? $('#ud-actions',ud.generator ? popover : dialog) : null;
+    if (!root) return;
+    if (ud.preview && !ud.preview.used && updreamDraft(ud).key!==ud.preview.key) {
+      ud.preview = null;
+      ud.notice = '';
+      ud.error = '参数已改动，请重新预估。';
+    }
+    root.innerHTML = updreamActionsHtml(ud);
+    if (ud.generator) positionPopover(currentMenu.anchor,currentMenu);
+  }
+
+  function updreamInput(event,commit) {
+    const control = event.target;
+    if (!(control instanceof Element) || !ud || !control.closest('#ud-panel,#ud-inline')) return;
+    const field = control.dataset.ud;
+    const param = control.dataset.udParam;
+    if (field) {
+      if (field==='teamId') {
+        const value = control.value.replace(/[^0-9]/g,'').slice(0,24);
+        if (control.value!==value) control.value = value;
+        if (!commit) return;
+        if (value===ud.form.teamId) return;
+        ud.form.teamId = value;
+        ud.form.projectId = '';
+        rememberProvider(ud);
+        return loadUpdreamProjects();
+      }
+      if (!['projectId','model','prompt','refs'].includes(field)) return;
+      if (ud.form[field]===control.value) return;
+      ud.form[field] = control.value;
+      if (field==='model') ud.form.params = {};
+    } else if (param && updreamParamKeys.includes(param)) {
+      const model = updreamModelOf(ud);
+      if (param==='audio') ud.form.params.audio = control.checked;
+      else {
+        const options = updreamParamFields(model).find(([key]) => key===param)?.[2] || [];
+        const picked = options.find((item) => String(item.value)===control.value);
+        if (!picked) return;
+        ud.form.params[param] = picked.value;
+      }
+    } else return;
+    rememberProvider(ud);
+    if (['prompt','refs'].includes(field)) syncUpdreamActions();
+    else { ud.error = ''; ud.notice = ''; syncUpdreamActions(); renderUpdream(); }
+  }
+
+  async function prepareUpdream() {
+    const panel = ud;
+    if (!udLive(panel) || panel.preparing || panel.submitting) return;
+    const check = updreamDraft(panel);
+    if (check.error) { panel.error = check.error; return renderUpdream(); }
+    panel.preparing = true;
+    panel.preview = null;
+    panel.error = '';
+    panel.notice = '';
+    renderUpdream();
+    const result = await udLoad(panel,'prepare',(signal) => R.updream.prepare(check.draft,{signal}));
+    if (!udLive(panel) || result.token!==panel.tokens.prepare) return;
+    panel.preparing = false;
+    if (!result.ok) {
+      panel.error = result.error.message || 'UPdream 预估失败。';
+    } else if (updreamDraft(panel).key!==check.key) {
+      panel.error = '预估期间参数有改动，请重新预估。';
+    } else {
+      // 留 5 秒余量，避免凭证在请求路上过期。
+      panel.preview = {...result.value,key:check.key,draft:check.draft,expiresAt:Date.now() + result.value.expiresIn*1000 - 5000,used:false};
+    }
+    renderUpdream();
+    $('[data-action="ud-submit"]:not(:disabled)',panel.generator ? popover : dialog)?.focus({preventScroll:true});
+  }
+
+  async function submitUpdream() {
+    const panel = ud;
+    const preview = panel?.preview;
+    if (!udLive(panel) || !preview || preview.used || panel.submitting || panel.preparing || updreamUsedTickets.has(preview.ticket)) return;
+    if (Date.now() >= preview.expiresAt) {
+      panel.preview = null;
+      panel.error = '确认凭证已过期，请重新预估。';
+      return renderUpdream();
+    }
+    if (updreamDraft(panel).key!==preview.key) {
+      panel.preview = null;
+      panel.error = '参数已改动，请重新预估。';
+      return renderUpdream();
+    }
+    // 先作废凭证再发请求：连点、回车、重画都不会第二次提交。
+    preview.used = true;
+    updreamUsedTickets.add(preview.ticket);
+    panel.submitting = true;
+    panel.error = '';
+    renderUpdream();
+    let task = null;
+    let failure = null;
+    try {
+      // 不挂面板的中止信号：关掉面板也不会丢掉已经发出的提交。
+      task = await R.updream.submit(preview.ticket);
+    } catch (error) {
+      failure = error;
+    }
+    if (task && state && state===panel.board) {
+      const draft = preview.draft;
+      const request = preview.request?.params && typeof preview.request.params==='object' ? preview.request.params : {};
+      let node = null;
+      try {
+        checkpoint();
+        node = G.makeUpdreamResult(state,{taskId:task.taskId,projectId:/^[0-9]{1,24}$/.test(task.projectId) ? task.projectId : draft.projectId,
+          teamId:/^[0-9]{1,24}$/.test(task.teamId) ? task.teamId : draft.teamId || '',type:draft.type,model:draft.model,prompt:draft.prompt,
+          params:Object.fromEntries(Object.entries(request).filter(([key]) => !['reference_images','image'].includes(key))),references:draft.referenceUrls,
+          estimatedCredits:preview.estimatedCredits,idempotencyKey:task.idempotencyKey,taskStatus:'submitted',submittedAt:Date.now()},freeSpot(),
+          panel.generator && lookup(panel.generator.id)===panel.generator ? panel.generator : null);
+      } catch (error) {
+        report(error);
+      }
+      if (node) {
+        renderGraph();
+        persistNow();
+        setSelection('node',node.id);
+        reveal(node);
+        pollUpdream(node,{delayMs:3000});
+      }
+      toast('已提交 UPdream 任务 ' + task.taskId + (node ? '，完成后自动回填到画布' : ''));
+      if (udLive(panel)) {
+        panel.submitting = false;
+        panel.preview = null;
+        panel.notice = '已提交任务 ' + task.taskId + '。如需再生成一次，请重新预估。';
+        renderUpdream();
+      }
+      return;
+    }
+    if (task) return toast('UPdream 任务已提交，画布已切换。任务 ID：' + task.taskId);
+    const message = failure?.unconfirmed && !/核对/.test(failure.message || '') ?
+      (failure.message || 'UPdream 提交失败。') + ' 提交状态未确认，请先到 UPdream 项目核对是否已生成，再决定是否重新预估。' : failure?.message || 'UPdream 提交失败。';
+    if (udLive(panel)) {
+      panel.submitting = false;
+      panel.preview = null;
+      panel.error = message;
+      renderUpdream();
+    } else toast(message);
   }
 
   // ================= 放大到 8K / 16K（本机 Real-ESRGAN 超分，0 次调用） =================
@@ -2321,7 +3382,17 @@
 
   dialog.addEventListener('input',(event) => {
     if (event.target.hasAttribute('data-repaint-size')) repaintEditor?.editor.setSize(Number(event.target.value));
+    updreamInput(event,false);
   });
+  dialog.addEventListener('change',(event) => updreamInput(event,true));
+  dialog.addEventListener('close',() => { if (!dialog.open && !ud?.generator) dropUpdreamPanel(); });
+  popover.addEventListener('input',(event) => {
+    if (event.target.matches('#ud-refs,#ud-team')) updreamInput(event,false);
+  });
+  popover.addEventListener('change',(event) => updreamInput(event,true));
+  popover.addEventListener('toggle',(event) => {
+    if (currentMenu?.kind==='provider' && event.target.matches('.provider-extra')) positionPopover(currentMenu.anchor,currentMenu);
+  },true);
 
   function showJob(job,result) {
     dialogJob = job;
@@ -2809,6 +3880,10 @@
   async function generate(node, retryResult, prepared) {
     if (node?.type==='generate' && node.flow) return openFlowEditor(node);
     if (!node || jobsInFlight.has(node.id)) return;
+    if (!retryResult && !prepared && node.type==='generate' && node.updreamSettings) {
+      if (selected?.id!==node.id) setSelection('node',node.id);
+      return openUpdream(node,$('.provider-pill',details),true);
+    }
     const job = retryResult?.job ?? prepared ?? G.buildJob(state,node.id);
     if (!job.references.length && !job.textReferences?.length && !Object.values(job.fields).some((value) => value.trim())) throw new Error('请先填写提示词或连接参考素材');
     const count = retryResult || prepared ? 1 : variantsOf(node);
@@ -2947,6 +4022,10 @@
     }
     const repaint = repaintRuns.get(node.id) || artCoachRuns.get(node.id) || upscaleRuns.get(node.id);
     if (repaint) { repaint.abort(userCancel); cancelled = true; }
+    if (updreamPolls.has(node.id)) {
+      stopUpdreamPoll(node,'已停止查询；UPdream 任务仍在云端进行，可随时重新查询。');
+      return toast('已停止查询 UPdream 任务（云端任务不受影响）');
+    }
     const layerRun = layerRuns.get(node.id);
     if (layerRun) { layerRun.controller.abort(userCancel); cancelled = true; }
     for (const [cardId,run] of relightRuns) {
@@ -2974,6 +4053,8 @@
     repaintRuns.get(node.id)?.abort();
     artCoachRuns.get(node.id)?.abort();
     upscaleRuns.get(node.id)?.abort();
+    updreamPolls.get(node.id)?.controller.abort();
+    updreamPolls.delete(node.id);
     layerRuns.get(node.id)?.controller.abort();
     layerRuns.delete(node.id);
     relightRuns.get(node.id)?.controller.abort();
@@ -3287,6 +4368,8 @@
     for (const job of jobsInFlight.values()) job.controller.abort();
     jobsInFlight.clear();
     for (const runs of [repaintRuns,artCoachRuns,upscaleRuns,visionRuns,agentRuns]) { for (const controller of runs.values()) controller.abort(); runs.clear(); }
+    for (const run of updreamPolls.values()) run.controller.abort();
+    updreamPolls.clear();
     for (const node of [...state.nodes]) G.removeNode(state,node.id);
     selected = null;
     editingNote = null;
@@ -5456,13 +6539,14 @@
   const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
     'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
     'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','vision-output','vision-copy','run-agent','edit-agent','agent-model-menu','agent-effort-menu','agent-flag','cancel-agent','anchor-document','download-document','detach-document',
-    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-run','upscale-open','upscale-run','focus-ref','mention','edit-prompt','upload-node',
+    'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-tab','artcoach-run','artcoach-lock-draw','artcoach-lock-upload','artcoach-lock-clear','artcoach-lock-apply',
+    'spill-mask-toggle','spill-mask-node','updream-refresh','updream-link','upscale-open','upscale-run','focus-ref','mention','edit-prompt','upload-node',
     'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
     'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
     'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
     'layer-edit-mask-one','layer-edit-fill-one','camera-clear-all']);
   // Openers toggle themselves and in-place updaters keep their popover on screen, so these do not close it first.
-  const keepMenuOpen = new Set(['choose-chat-mention','agent-model-menu','agent-effort-menu','chat-model-menu','chat-effort-menu','artcoach-run','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
+  const keepMenuOpen = new Set(['choose-chat-mention','agent-model-menu','agent-effort-menu','chat-model-menu','chat-effort-menu','artcoach-run','artcoach-tab','artcoach-lock-upload','artcoach-lock-clear','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
     'share-menu','search-open','ref-role','set-ratio','set-resolution','set-output-format','camera-clear-all']);
 
   function focusPrompt() {
@@ -5482,7 +6566,9 @@
     const menu = currentMenu;
     const wireMenu = command.startsWith('wire-') && ['wire-new','port-menu'].includes(menu?.kind) ? menu : null;
     const at = menu?.kind==='canvas-menu' ? menu.world : null;
-    if (!keepMenuOpen.has(command)) closePopover();
+    const insideProvider = menu?.kind==='provider' && popover.contains(control) &&
+      (command.startsWith('ud-') || command.startsWith('provider-'));
+    if (!keepMenuOpen.has(command) && command!=='provider-menu' && !insideProvider) closePopover();
     // K4: a menu can outlive its node (deleted, undone); node actions then do nothing.
     if (nodeActions.has(command) && !node) { closePopover(); return; }
     if (command.startsWith('flow-')) return flowAction(command,node,value,control);
@@ -5841,13 +6927,47 @@
       case 'optimize-prompt': return optimizeNodePrompt(node);
       case 'handoff': return node.job ? showJob(node.job,node) : undefined;
       case 'generate': return generate(node);
+      case 'provider-menu': return node?.type==='generate' && openUpdream(node,control);
+      case 'provider-local': return localProvider();
+      case 'provider-model': return selectCloudModel(value);
+      case 'provider-done': return dismissMenu();
       case 'cancel-gen': return cancelGeneration(node);
       case 'cancel-run': return cancelRun(node);
       case 'artcoach-open': return openArtCoach(node);
-      case 'artcoach-run': return startArtCoach(node);
+      case 'artcoach-tab': return value==='tools' ? openArtCoachTools(node) : openArtCoach(node,value);
+      case 'artcoach-run': return startArtCoach(node,value);
+      case 'artcoach-lock-draw': return openSpillLockEditor(node);
+      case 'artcoach-lock-upload': return chooseSpillLock(node);
+      case 'artcoach-lock-clear':
+        if (spillLockFor(node)) spillLock = null;
+        return openArtCoach(node,'spills');
+      case 'artcoach-lock-apply': return applySpillLockEditor();
+      case 'spill-mask-toggle': return toggleSpillMask(control,node);
+      case 'spill-mask-node': return spillMaskNode(node);
+      case 'updream-open': return openUpdream();
+      case 'ud-recheck': return loadUpdreamStatus();
+      case 'ud-more-projects': return loadMoreUpdreamProjects();
+      case 'ud-prepare': return prepareUpdream();
+      case 'ud-submit': return submitUpdream();
+      case 'ud-goto':
+        if (!lookup(id)) return;
+        dialog.close();
+        setSelection('node',id);
+        return reveal(lookup(id),true);
+      case 'ud-type':
+        if (!ud || ud.submitting || !['image','video'].includes(value) || ud.form.type===value) return;
+        Object.assign(ud.form,{type:value,model:'',params:{}});
+        ud.preview = null;
+        ud.error = '';
+        ud.notice = '';
+        rememberProvider(ud);
+        renderUpdream();
+        return loadUpdreamModels();
+      case 'updream-refresh': return refreshUpdream(node);
+      case 'updream-link': return openUpdreamLink(node);
       case 'upscale-open': return openUpscale(node);
       case 'upscale-run': return startUpscale(node,value);
-      case 'retry': return node?.upscale && upscaleSource(node) ? runUpscale(node) : node?.repaint ? runRepaint(node) : node?.artCoach ? runArtCoach(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
+      case 'retry': return node?.updream ? refreshUpdream(node) : node?.upscale && upscaleSource(node) ? runUpscale(node) : node?.repaint ? runRepaint(node) : node?.artCoach ? runArtCoach(node) : isRelightResult(node) ? retryRelight(node) : generate(resultSource(node),node);
       case 'update-open': return openUpdateDialog();
       case 'update-check': return checkUpdate(true);
       case 'update-apply': return applyUpdate(false);
@@ -8247,6 +9367,16 @@
     if (file) importDraft(file).catch(report);
   });
 
+  maskInput.addEventListener('change',() => {
+    const file = maskInput.files[0];
+    const node = lookup(spillLockTarget);
+    maskInput.value = '';
+    spillLockTarget = null;
+    if (!file) return;
+    if (!node || !canArtCoach(node)) return toast('源图已不可用，请重新选择');
+    setSpillLock(node,file,'upload');
+  });
+
   const layoutMode = () => wide() ? 'side' : narrow() ? 'sheet' : 'drawer';
   let lastMode = layoutMode();
   window.addEventListener('resize',() => {
@@ -8523,8 +9653,10 @@
       endpoint = typeof saved.endpoint==='string'?saved.endpoint:'';
       example = Boolean(saved.example);
       restoreFit = false;
+      updreamForm = normalizeUpdreamForm(saved.updreamForm);
       for (const item of state.nodes) if (item.type==='layers' && settleLayers(item)) interrupted = true;
-      for (const item of state.nodes) if (item.status==='running') {
+      // 已提交的 UPdream 任务在云端继续，刷新后接着查询（不重新提交）。
+      for (const item of state.nodes) if (item.status==='running' && !(item.updream && updreamLocal())) {
         item.status = 'error';
         item.error = '上次请求中断，可以重试。';
         interrupted = true;
@@ -8551,6 +9683,9 @@
     }
     lastSize = {w:canvas.clientWidth,h:canvas.clientHeight};
     window.setTimeout(() => { restoreFit = false; },250);
+    const resumed = state.nodes.filter((node) => node.updream && node.status==='running');
+    for (const node of resumed) pollUpdream(node);
+    if (resumed.length) renderGraph();
     initUpdates();
   }
 

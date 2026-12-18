@@ -501,6 +501,283 @@
     return { ...image, version, seconds: Number.isFinite(seconds) ? seconds : null };
   }
 
+  // 第 26 轮整图串色修复（本机 anime-art-coach v26，不调用模型）。返回修复图、改动蒙版和四项统计；源图不动。
+  const spillSummaryKeys = ['applied', 'changed', 'conflicts', 'deferred'];
+  const embeddedPng = (value) => typeof value === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/]/u.test(value);
+  async function spillRepairStatus({ signal } = {}) {
+    try {
+      const { response, result } = await getLocalJson('/art-coach/spill-repair/status', '串色修复', { signal });
+      if (!response.ok || typeof result?.ready !== 'boolean') return { ready: false, reason: '当前画布服务不支持整图串色修复，请更新后重启本机预览。' };
+      return { ready: result.ready, version: typeof result.version === 'string' ? result.version : '',
+        reason: typeof result.reason === 'string' ? result.reason : '' };
+    } catch {
+      signal?.throwIfAborted();
+      return { ready: false, reason: '本机画布服务暂时不可用。' };
+    }
+  }
+
+  async function spillRepairImage({ source, editLock = null, width = 0, height = 0 } = {}, { signal } = {}) {
+    if (typeof source?.dataUrl !== 'string' || !/^data:image\/(?:png|jpeg|webp);base64,/u.test(source.dataUrl)) throw new Error('请选择一张 PNG、JPEG 或 WebP 位图。');
+    if (editLock && !embeddedPng(editLock.dataUrl)) throw new Error('保护蒙版必须是灰度 PNG。');
+    const body = JSON.stringify({ version: 1, source: { dataUrl: source.dataUrl }, ...(editLock ? { editLock: { dataUrl: editLock.dataUrl } } : {}) });
+    const response = await postLocalText('/art-coach/spill-repair', body, { signal, service: '串色修复', timeoutMs: artCoachTimeoutMs, contentType: 'application/json' });
+    const result = await response.json().catch(() => null);
+    abortIfRequested(signal);
+    if (!response.ok) {
+      throw Object.assign(new Error(typeof result?.error === 'string' && result.error ? result.error : '串色修复失败，请重试。'), { status: response.status });
+    }
+    const summary = result?.summary;
+    if (!isRecord(result) || !embeddedPng(result.resultDataUrl) || !embeddedPng(result.changedDataUrl) || !isRecord(summary)
+        || !spillSummaryKeys.every((key) => Number.isSafeInteger(summary[key]) && summary[key] >= 0)) {
+      throw new Error('串色修复返回了无效结果。');
+    }
+    const image = await readImage(await (await fetch(result.resultDataUrl)).blob());
+    abortIfRequested(signal);
+    if (width && height && (image.width !== width || image.height !== height)) throw new Error('串色修复结果与源图尺寸不一致，已保留原图。');
+    return {
+      ...image,
+      changedDataUrl: result.changedDataUrl,
+      summary: Object.fromEntries(spillSummaryKeys.map((key) => [key, summary[key]])),
+      version: typeof result.version === 'string' ? result.version : '',
+      seconds: Number.isFinite(result.seconds) && result.seconds >= 0 ? result.seconds : null,
+    };
+  }
+
+  // 保护蒙版：白色为保护区。8 位 / 1 位单帧灰度 PNG 原样上传；其他 PNG 或画笔蒙版按亮度乘不透明度转成 8 位灰度。
+  // `scale` 只给画布画笔用（画笔蒙版按长边 1536 缩小过）；上传的文件必须与源图同尺寸。
+  const spillMaskBytes = 32 * 1024 * 1024;
+  function pngHasChunk(bytes, name) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const tag = new TextEncoder().encode(name);
+    for (let i = 8; i + 8 <= bytes.length;) {
+      const length = view.getUint32(i);
+      if (tag.every((value, index) => bytes[i + 4 + index] === value)) return true;
+      if (bytes[i + 4] === 73 && bytes[i + 5] === 68 && bytes[i + 6] === 65 && bytes[i + 7] === 84) return false;
+      i += length + 12;
+    }
+    return false;
+  }
+
+  async function maskGray(blob, width, height) {
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    } catch {
+      throw new Error('无法解码保护蒙版，请上传 PNG。');
+    }
+    let frame = null;
+    return {
+      natural: { width: bitmap.width, height: bitmap.height },
+      draw() {
+        frame = layerCanvas(width, height, { willReadFrequently: true });
+        frame.imageSmoothingEnabled = true;
+        frame.drawImage(bitmap, 0, 0, width, height);
+        const pixels = frame.getImageData(0, 0, width, height).data;
+        const gray = new Uint8Array(width * height);
+        let covered = 0;
+        for (let i = 0; i < gray.length; i += 1) {
+          const at = i * 4;
+          const value = Math.round((0.299 * pixels[at] + 0.587 * pixels[at + 1] + 0.114 * pixels[at + 2]) * pixels[at + 3] / 255);
+          gray[i] = value;
+          if (value >= 128) covered += 1;
+        }
+        return { gray, coverage: covered / gray.length };
+      },
+      close() {
+        bitmap.close?.();
+        if (frame) frame.canvas.width = 1;
+      },
+    };
+  }
+
+  async function spillLockMask(input, { width, height, scale = false, signal } = {}) {
+    maskSize(width, height);
+    if (width > 4096 || height > 4096 || width * height > 16_000_000) throw new Error('串色修复源图单边不能超过 4096 像素，总像素不能超过 1600 万。');
+    let blob = input;
+    if (typeof input === 'string' && input.startsWith('data:image/')) blob = await (await fetch(input)).blob();
+    if (!(blob instanceof Blob) || !blob.size) throw new Error('请上传 PNG 保护蒙版。');
+    if (blob.size > spillMaskBytes) throw new Error('保护蒙版不能超过 32 MB。');
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    abortIfRequested(signal);
+    const png = bytes.length >= 33 && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value);
+    if (!png) throw new Error('保护蒙版必须是 PNG 文件。');
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const declared = { width: view.getUint32(16), height: view.getUint32(20) };
+    if (!scale && (declared.width !== width || declared.height !== height)) {
+      throw new Error(`保护蒙版是 ${declared.width}×${declared.height}，需要与源图同为 ${width}×${height}。`);
+    }
+    const passthrough = !scale && bytes[25] === 0 && [1, 8].includes(bytes[24]) && !pngHasChunk(bytes, 'acTL');
+    // 原样上传时只在缩小的画面上估计覆盖率，转换时按原尺寸重编码。
+    const preview = passthrough ? previewSize(width, height, 512) : { width, height };
+    const decoded = await maskGray(new Blob([bytes], { type: 'image/png' }), preview.width, preview.height);
+    try {
+      if (!scale && (decoded.natural.width !== width || decoded.natural.height !== height)) {
+        throw new Error(`保护蒙版是 ${decoded.natural.width}×${decoded.natural.height}，需要与源图同为 ${width}×${height}。`);
+      }
+      const { gray, coverage } = decoded.draw();
+      abortIfRequested(signal);
+      const dataUrl = passthrough ? await readBlob(new Blob([bytes], { type: 'image/png' }), 'readAsDataURL') : await writeMask(gray, { width, height }, false);
+      return { dataUrl, width, height, coverage, converted: !passthrough };
+    } finally {
+      decoded.close();
+    }
+  }
+
+  // UPdream：只走本机画布服务的 /api/updream/*，凭证留在本机 CLI。提交前必须先 prepare 拿到一次性确认凭证。
+  const updreamRoutes = new Set(['status', 'projects', 'models', 'task', 'prepare', 'submit']);
+  class UpdreamError extends Error {
+    constructor(message, status = 0, extra = {}) {
+      super(message);
+      this.status = status;
+      Object.assign(this, extra);
+    }
+  }
+
+  async function updreamCall(route, { query = null, body = null, signal, timeoutMs = 40_000 } = {}) {
+    if (!updreamRoutes.has(route)) throw new UpdreamError('未知的 UPdream 接口。');
+    const search = query ? '?' + new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined && value !== null && value !== '')).toString() : '';
+    const url = localCanvasUrl('/api/updream/' + route + (search === '?' ? '' : search), 'UPdream');
+    const timeout = AbortSignal.timeout(timeoutMs);
+    let response;
+    try {
+      response = await fetch(url, {
+        method: body ? 'POST' : 'GET', cache: 'no-store', mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+        ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+    } catch {
+      signal?.throwIfAborted();
+      throw new UpdreamError(timeout.aborted ? 'UPdream 请求超时。' : '本机 UPdream 接口暂时不可用。', 0, { network: true });
+    }
+    const result = await response.json().catch(() => null);
+    signal?.throwIfAborted();
+    if (!response.ok) {
+      const message = typeof result?.error === 'string' && result.error ? result.error
+        : response.status === 404 ? '当前画布服务不支持 UPdream，请更新后重启本机预览。' : `UPdream 请求失败（${response.status}）。`;
+      throw new UpdreamError(message, response.status);
+    }
+    if (!isRecord(result)) throw new UpdreamError('UPdream 接口返回了无效内容。', 502);
+    return result;
+  }
+
+  const updreamText = (value, limit = 200) => typeof value === 'string' ? value.slice(0, limit) : '';
+  const updreamOption = (item) => {
+    if (typeof item === 'string' || (Number.isFinite(item) && typeof item === 'number')) return { value: item, label: String(item) };
+    if (isRecord(item) && (typeof item.value === 'string' || Number.isFinite(item.value))) {
+      return { value: item.value, label: updreamText(item.label, 80) || String(item.value) };
+    }
+    return null;
+  };
+  const updreamOptions = (list) => Array.isArray(list) ? list.slice(0, 64).map(updreamOption).filter(Boolean) : [];
+
+  function updreamModel(row) {
+    if (!isRecord(row) || typeof row.value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/u.test(row.value)) return null;
+    const scalar = (value) => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) ? value : undefined;
+    const integer = (value) => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    return {
+      value: row.value, label: updreamText(row.label, 80) || row.value,
+      ratios: updreamOptions(row.ratios), defaultRatio: scalar(row.default_ratio),
+      resolutions: updreamOptions(row.resolutions), defaultResolution: scalar(row.default_resolution),
+      qualities: updreamOptions(row.qualities), defaultQuality: scalar(row.default_quality),
+      aspectRatios: updreamOptions(row.aspect_ratios), defaultAspectRatio: scalar(row.default_aspect_ratio),
+      durations: updreamOptions(row.durations).filter((item) => Number.isSafeInteger(item.value) && item.value > 0), defaultDuration: integer(row.default_duration),
+      modes: updreamOptions(row.modes), defaultMode: scalar(row.default_mode),
+      generateTypes: Array.isArray(row.generate_types) ? row.generate_types.filter((item) => ['t2v', 'i2v'].includes(item)) : [],
+      supportsAudio: row.supports_audio === true || row.supports_sound === true, defaultAudio: row.default_audio === true,
+      maxRefImages: integer(row.max_ref_images), maxPromptLength: integer(row.max_prompt_length),
+    };
+  }
+
+  const updream = Object.freeze({
+    async status({ signal } = {}) {
+      const result = await updreamCall('status', { signal, timeoutMs: 35_000 });
+      return { installed: result.installed === true, authenticated: result.authenticated === true };
+    },
+    async projects({ team = '', page = 1, size = 50, signal } = {}) {
+      const result = await updreamCall('projects', { query: { page, size, team }, signal });
+      if (!Array.isArray(result.projects)) throw new UpdreamError('UPdream 没有返回项目清单。', 502);
+      const projects = result.projects.filter((item) => isRecord(item) && /^[0-9]{1,24}$/u.test(item.project_id ?? ''))
+        .map((item) => ({ id: item.project_id, name: updreamText(item.name, 120) || item.project_id,
+          teamId: /^[0-9]{1,24}$/u.test(item.team_id ?? '') ? item.team_id : '', permission: updreamText(item.permission, 40) }));
+      return { projects, total: Number.isSafeInteger(result.total) ? result.total : projects.length };
+    },
+    async models(type, { signal } = {}) {
+      const result = await updreamCall('models', { query: { type: type === 'video' ? 'video' : 'image' }, signal });
+      if (!Array.isArray(result.models)) throw new UpdreamError('UPdream 没有返回模型目录。', 502);
+      return result.models.map(updreamModel).filter(Boolean);
+    },
+    async prepare(draft, { signal } = {}) {
+      const result = await updreamCall('prepare', { body: draft, signal, timeoutMs: 60_000 });
+      if (typeof result.ticket !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(result.ticket) || !isRecord(result.request)) {
+        throw new UpdreamError('UPdream 没有返回有效的确认凭证。', 502);
+      }
+      const credits = result.estimatedCredits;
+      return {
+        ticket: result.ticket,
+        expiresIn: Number.isFinite(result.expiresIn) && result.expiresIn > 0 ? Math.min(result.expiresIn, 3600) : 300,
+        estimatedCredits: typeof credits === 'number' && Number.isFinite(credits) && credits >= 0 ? credits : null,
+        request: result.request,
+      };
+    },
+    // 提交只发一次：网络中断、超时或 5xx 都视为「状态未确认」，前端不会自动重发。
+    async submit(ticket, { signal } = {}) {
+      let result;
+      try {
+        result = await updreamCall('submit', { body: { ticket, confirmed: true }, signal, timeoutMs: 75_000 });
+      } catch (error) {
+        if (error.network || error.status >= 500 || error.status === 0) error.unconfirmed = true;
+        throw error;
+      }
+      if (typeof result.taskId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(result.taskId)) {
+        throw new UpdreamError(`UPdream 未返回任务 ID，请先到项目核对。请求标识 ${ticket}。`, 502, { unconfirmed: true });
+      }
+      return { taskId: result.taskId, projectId: String(result.projectId ?? ''), teamId: String(result.teamId ?? ''),
+        type: result.type === 'video' ? 'video' : 'image', idempotencyKey: typeof result.idempotencyKey === 'string' ? result.idempotencyKey : ticket };
+    },
+    async task({ taskId, projectId, teamId = '' }, { signal } = {}) {
+      const result = await updreamCall('task', { query: { id: taskId, project: projectId, team: teamId }, signal });
+      return {
+        taskId: typeof result.taskId === 'string' ? result.taskId : taskId,
+        status: typeof result.status === 'string' ? result.status.slice(0, 32) : '',
+        resultUrls: Array.isArray(result.resultUrls) ? result.resultUrls.filter((url) => typeof url === 'string' && url.startsWith('https://')).slice(0, 16) : [],
+      };
+    },
+    // 结果字节由本机服务按任务 ID 从 CLI 取得，前端不代理任何用户填写的地址。
+    async result({ taskId, projectId, teamId = '', index = 0, type = 'image' }, { signal } = {}) {
+      const query = new URLSearchParams({ id: taskId, project: projectId, index: String(index) });
+      if (teamId) query.set('team', teamId);
+      const url = localCanvasUrl('/api/updream/result?' + query, 'UPdream');
+      const timeout = AbortSignal.timeout(180_000);
+      let response;
+      try {
+        response = await fetch(url, { cache: 'no-store', mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      } catch {
+        signal?.throwIfAborted();
+        throw new UpdreamError('无法从本机服务载入 UPdream 结果。', 0, { network: true });
+      }
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new UpdreamError(typeof result?.error === 'string' && result.error ? result.error
+          : response.status === 404 ? '当前画布服务还不能载入 UPdream 结果。' : `载入 UPdream 结果失败（${response.status}）。`, response.status);
+      }
+      const mime = (response.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+      const declared = Number(response.headers.get('Content-Length'));
+      if (declared > referenceFileLimit) throw new UpdreamError('UPdream 结果超过 128 MB，请用外链查看。', 413);
+      let blob;
+      try { blob = await response.blob(); } catch { signal?.throwIfAborted(); throw new UpdreamError('UPdream 结果传输中断。', 0, { network: true }); }
+      abortIfRequested(signal);
+      if (!blob.size) throw new UpdreamError('UPdream 结果为空。', 502);
+      const video = mime.startsWith('video/') || (type === 'video' && !mime.startsWith('image/'));
+      if (!video && !mime.startsWith('image/')) throw new UpdreamError('UPdream 结果不是图片或视频。', 502);
+      const extension = video ? ({ 'video/webm': 'webm', 'video/quicktime': 'mov' }[mime] || 'mp4') : (mime.split('/')[1] || 'png').replace('jpeg', 'jpg');
+      const file = new File([blob], `updream-${taskId}.${extension}`, { type: mime || (video ? 'video/mp4' : 'image/png') });
+      const media = await readReference(file);
+      abortIfRequested(signal);
+      return { ...media, kind: video ? 'video' : 'image' };
+    },
+  });
+
   // 放大到 8K / 16K（本机 Real-ESRGAN 超分，不调用模型）。原图留在本机，浏览器只拿预览和原图 id。
   // 后端超时按源图像素和设备给（GPU 最多 30 分钟、CPU 最多 45 分钟），前端多留 1 分钟。
   const upscaleTimeoutMs = 46 * 60_000;
@@ -5103,7 +5380,7 @@
     return { prompt: polishLocally(source), mode: 'local' };
   }
 
-  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, restyleFlat, readDocument, artCoachStatus, artCoachImage, upscaleStatus, upscaleProgress, upscaleImage, originalUrl, originalExists, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
+  globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, restyleFlat, readDocument, artCoachStatus, artCoachImage, spillRepairStatus, spillRepairImage, spillLockMask, updream, upscaleStatus, upscaleProgress, upscaleImage, originalUrl, originalExists, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
     requestPartMap, decodePartMap, requestFacePartMap, partAnchors, superpixels, emptyLabelMap, paintLabel, remapLabels,
     encodeLabelMap, decodeLabelMap, encodeFillMask, decodeFillMask, suggestFillMask, suggestNoFill,
     imagePixels, pixelPng, cutLayer, fillLayer, splitByMasks, adjustLayer, realignLayer, layerMetrics, alignmentLimits,
