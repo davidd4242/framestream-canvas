@@ -773,13 +773,13 @@
       (agentCatalogError ? menuItem('reload-agent-models','重试加载',id) : '') : '';
     if (kind==='model') {
       return '<div class="menu-title">Codex 模型</div>' + loading +
-        (agentCatalog ? menuItem('set-agent-model','自动 · ' + (agentCatalog.defaultModel || '默认'),id,'',!target.agentModel) +
-          agentCatalog.models.map((model) => menuItem('set-agent-model',model.label || model.id,id,model.id,target.agentModel===model.id)).join('') : '');
+        (agentCatalog ? '<div class="menu-list">' + menuItem('set-agent-model','自动 · ' + (agentCatalog.defaultModel || '默认'),id,'',!target.agentModel) +
+          agentCatalog.models.map((model) => menuItem('set-agent-model',model.label || model.id,id,model.id,target.agentModel===model.id)).join('') + '</div>' : '');
     }
     const model = agentModelOf(target);
     return '<div class="menu-title">推理强度</div>' + loading +
-      (agentCatalog ? menuItem('set-agent-effort','自动 · ' + (agentEffortTitles[model?.defaultEffort] || model?.defaultEffort || '默认'),id,'',!target.agentEffort) +
-        (model?.efforts || []).map((effort) => menuItem('set-agent-effort',agentEffortTitles[effort] || effort,id,effort,target.agentEffort===effort)).join('') : '');
+      (agentCatalog ? '<div class="menu-list">' + menuItem('set-agent-effort','自动 · ' + (agentEffortTitles[model?.defaultEffort] || model?.defaultEffort || '默认'),id,'',!target.agentEffort) +
+        (model?.efforts || []).map((effort) => menuItem('set-agent-effort',agentEffortTitles[effort] || effort,id,effort,target.agentEffort===effort)).join('') + '</div>' : '');
   }
 
   function agentSettingsTarget(id) {
@@ -1595,27 +1595,49 @@
   // U5: Esc closes the menu and hands focus back to whatever opened it.
   function dismissMenu() {
     const anchor = currentMenu?.anchor;
+    // Esc 放弃正在改的名称，不触发 change 保存。
+    const name = $('[data-card-name]',popover);
+    if (name) name.value = name.defaultValue;
     closePopover();
     if (anchor?.isConnected) anchor.focus({preventScroll:true});
     else if (!typing(document.activeElement)) canvas.focus({preventScroll:true});
   }
 
+  // 「新增」和「更多工具」用滑出卡片，手机上从底部滑出。右键菜单（含精修、放大）在原位弹出，其他入口是贴着按钮的下拉卡片。
+  const sheetSides = {'new-node':'left',more:'right'};
+  const headedKinds = new Set(['new-node','more','node-menu','artcoach','upscale']);
+
+  function sheetHtml(html, data) {
+    return '<header class="sheet-head">' +
+      (data.back ? '<button type="button" class="icon-button sheet-x sheet-back" data-action="node-card" data-id="' + esc(data.back) + '" aria-label="返回节点操作" title="返回节点操作">' + icon('chevron') + '</button>' : '') +
+      (data.thumb || '') + '<div class="sheet-title"><strong>' + esc(data.title || '') + '</strong>' + (data.note ? '<small>' + esc(data.note) + '</small>' : '') + '</div>' +
+      '<button type="button" class="icon-button sheet-x" data-action="menu-close" aria-label="关闭" title="关闭">' + icon('close') + '</button></header>' +
+      '<div class="sheet-body">' + html + '</div>';
+  }
+
   function placeMenu(anchor, html, data) {
     if (currentMenu?.kind==='provider' && data.kind!=='provider') closePopover();
     currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
-    popover.innerHTML = html;
-    popover.className = 'glass' + (data.className ? ' ' + data.className : '');
-    const dialogLike = ['params','camera','processing','search','artcoach','upscale','provider'].includes(data.kind);
+    const side = sheetSides[data.kind];
+    const headed = headedKinds.has(data.kind);
+    popover.innerHTML = headed ? sheetHtml(html,data) : html;
+    popover.className = 'glass ' + (side ? 'sheet sheet-' + side : 'drop') + (headed ? ' headed' : '') + (data.className ? ' ' + data.className : '');
+    const dialogLike = headed || ['params','camera','processing','search','artcoach','upscale','provider'].includes(data.kind);
     popover.setAttribute('role',dialogLike ? 'dialog' : 'menu');
-    popover.setAttribute('aria-label',data.kind==='params' ? '比例与分辨率' : data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : data.kind==='artcoach' ? '精修设置' : '操作菜单');
+    popover.setAttribute('aria-label',data.kind==='params' ? '比例与分辨率' : data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : data.kind==='artcoach' ? '精修设置' : data.title || '操作菜单');
     if (data.kind==='provider') popover.setAttribute('aria-label','生成模型与规格');
     popover.hidden = false;
     positionPopover(anchor,data);
     // The @-mention list belongs to the text field and must not take focus from it.
-    if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector('[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
+    if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector(data.kind==='node-menu' ? '.tile' : '[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
   }
 
   function positionPopover(anchor,data) {
+    if (sheetSides[data.kind]) {
+      // 滑出卡片的位置全部由样式决定。
+      for (const name of ['left','top','max-height']) popover.style.removeProperty(name);
+      return;
+    }
     const box = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
     if (data.kind==='provider') {
       const above = box.top-16, below = innerHeight-box.bottom-16;
@@ -1633,13 +1655,35 @@
     y = Math.max(8,Math.min(innerHeight - height - 8,y));
     popover.style.left = left + 'px';
     popover.style.top = y + 'px';
+    popover.classList.toggle('opens-up',y<box.top);
   }
 
   popover.addEventListener('input',(event) => {
     if (event.target.id==='ac-strength') { const out = $('#ac-strength-value'); if (out) out.textContent = Number(event.target.value).toFixed(2); }
   });
 
+  popover.addEventListener('change',(event) => {
+    const field = event.target.closest('[data-card-name]');
+    const node = field && lookup(field.dataset.cardName);
+    if (!node) return;
+    const name = field.value.trim();
+    if (!name || name===node.name) { field.value = node.name; return; }
+    step(() => G.renameNode(state,node.id,name));
+    field.defaultValue = field.value = node.name;
+    const title = $('.sheet-title strong',popover);
+    if (title) title.textContent = referenceName(node);
+    renderGraph();
+    renderBar();
+    persist();
+  });
+
   popover.addEventListener('keydown',(event) => {
+    if (event.key==='Enter' && event.target.matches('[data-card-name]') && !event.isComposing && event.keyCode!==229) {
+      event.preventDefault();
+      event.target.blur();
+      closePopover();
+      return;
+    }
     if (!currentMenu || currentMenu.kind==='mention' || currentMenu.kind==='camera') return;
     if (currentMenu.kind==='provider') {
       if (event.key!=='Tab') return;
@@ -1656,7 +1700,7 @@
     const edge = !onInput && (event.key==='Home' || event.key==='End');
     if (!forward && !backward && !edge) return;
     if (onInput && event.key!=='Tab' && event.target.type==='range') return;
-    const items = [...popover.querySelectorAll('[role="menuitem"],input:not(:disabled)')];
+    const items = [...popover.querySelectorAll('[role="menuitem"]:not(.is-disabled),input:not(:disabled),.sheet-x')];
     if (!items.length) return;
     const index = items.indexOf(document.activeElement);
     const next = edge ? (event.key==='Home' ? 0 : items.length-1) :
@@ -1671,22 +1715,32 @@
       (name?icon(name):'') + esc(label) + '</button>';
   }
 
+  // 卡片：图标 + 名称 + 一句说明。extra 可传 wide（占整行）、danger、is-disabled。
+  function tile(actionName,label,desc,mark,{id='',value='',active=false,extra='',hint=''}={}) {
+    return '<button type="button" role="menuitem" class="menu-item tile ' + extra + '" data-action="' + actionName + '" data-id="' + esc(id) +
+      '" data-value="' + esc(value) + '" aria-current="' + active + '"' + (extra.includes('is-disabled') ? ' aria-disabled="true" tabindex="-1"' : '') + '>' + icon(mark) +
+      '<span class="tile-text"><b>' + esc(label) + '</b>' + (desc ? '<small>' + esc(desc) + '</small>' : '') + '</span>' +
+      (hint ? '<small class="menu-hint">' + esc(hint) + '</small>' : '') + '</button>';
+  }
+  const tiles = (title,items,kind='') => items ? (title ? '<div class="menu-title">' + esc(title) + '</div>' : '') + '<div class="tile-grid ' + kind + '">' + items + '</div>' : '';
+  const nodeTypeNotes = {reference:'上传一张参考图',generate:'写提示词出图',text:'提示词或文档',vision:'读出图里的内容',agent:'按指令处理上游',result:'放一张结果图'};
+
   function openNewMenu(anchor) {
     if (currentMenu?.kind==='new-node') return closePopover();
-    const row = (actionName,label,mark,hint='') => menuItem(actionName,label,'','',false,mark) .replace('</button>',hint ? '<small class="menu-hint">' + hint + '</small></button>' : '</button>');
-    placeMenu(anchor,'<div class="menu-title">上传</div>' + row('upload','上传','upload','图片 / PSD / 视频 / 文档') +
-      '<div class="menu-title">新增节点</div>' + row('new-text','文字','document') + row('new','图片生成','image') +
-      row('new-vision','图像识别','scan') + row('new-agent','Agent 节点','network') +
-      '<div class="menu-title">辅助工具</div>' + row('focus-edit-any','图片编辑器（局部重绘）','edit') + row('relight-open','重新打光','relight','先选中图片') + row('restyle-new','画风迁移','swap','先选中目标图'),{kind:'new-node',side:'right'});
+    placeMenu(anchor,tiles('',tile('upload','上传','图片 / PSD / 视频 / 文档','upload',{extra:'wide'})) +
+      tiles('新增节点',tile('new','图片生成',nodeTypeNotes.generate,'image') + tile('new-text','文字',nodeTypeNotes.text,'document') +
+        tile('new-vision','图像识别',nodeTypeNotes.vision,'scan') + tile('new-agent','Agent 节点',nodeTypeNotes.agent,'network')) +
+      tiles('辅助工具',tile('focus-edit-any','图片编辑器','局部重绘','edit',{extra:'wide'}) + tile('relight-open','重新打光','先选中图片','relight') +
+        tile('restyle-new','画风迁移','先选中目标图','swap')),{kind:'new-node',title:'新增',note:'选一张卡片放到画布上'});
   }
 
   function openWireMenu(wire,event,point) {
     const choices = G.wireChoices(state,wire.id,wire.direction);
     if (!choices.length) return;
     const menuPoint = {left:event.clientX,top:event.clientY,bottom:event.clientY};
-    const items = choices.map((type) => menuItem('wire-create',nodeMenuLabels[type],'',type,false,typeInfo[type][1])).join('');
+    const items = choices.map((type) => tile('wire-create',nodeMenuLabels[type],nodeTypeNotes[type],typeInfo[type][1],{value:type})).join('');
     const drop = {x:event.clientX,y:event.clientY,time:event.timeStamp};
-    placeMenu(menuPoint,'<div class="menu-title">连接到新节点</div>' + items,{kind:'wire-new',wire,point,drop,anchor:event.anchor});
+    placeMenu(menuPoint,tiles('连接到新节点',items),{kind:'wire-new',className:'tiles-wrap',wire,point,drop,anchor:event.anchor});
   }
 
   // TapNow style port menu: the right ⊕ generates from this node, the left ⊕ adds an upstream.
@@ -1703,11 +1757,14 @@
     const labels = direction==='out' ? out : inbound;
     const order = direction==='out' ? ['generate','vision','text','agent','result'] : ['reference','text','vision','agent','generate'];
     const items = order.filter((type) => choices.includes(type)).map((type) =>
-      menuItem(direction==='in' && type==='reference' ? 'wire-upload' : 'wire-create',labels[type][0],'',type,false,labels[type][1])).join('');
+      tile(direction==='in' && type==='reference' ? 'wire-upload' : 'wire-create',labels[type][0],nodeTypeNotes[type],labels[type][1],{value:type})).join('');
     if (!items) return toast(direction==='out' ? '结果完成后才能引用' : '此节点没有可添加的上游');
-    placeMenu(portElement,'<div class="menu-title">' + (direction==='out' ? '引用该节点生成' : '添加上游') + '</div>' + items,
-      {kind:'port-menu',wire:{id:node.id,direction},point:world,anchor:portElement,drop:event ? {x:event.clientX,y:event.clientY,time:event.timeStamp} : undefined,side:direction==='out' ? 'right' : undefined,align:direction==='in' ? 'right' : undefined});
+    placeMenu(portElement,tiles(direction==='out' ? '引用该节点生成' : '添加上游',items),
+      {kind:'port-menu',className:'tiles-wrap',wire:{id:node.id,direction},point:world,anchor:portElement,drop:event ? {x:event.clientX,y:event.clientY,time:event.timeStamp} : undefined,side:direction==='out' ? 'right' : undefined,align:direction==='in' ? 'right' : undefined});
   }
+
+  const roleChips = (roles,edge) => '<div class="menu-title">参考用途</div><div class="menu-seg chips">' +
+    roles.map((role) => menuItem('set-role',role,edge.id,role,role===edge.role)).join('') + '</div>';
 
   function openEdgeMenu(id,anchor) {
     const edge = state.edges.find((item) => item.id===id);
@@ -1716,8 +1773,7 @@
     const wasOpen = currentMenu?.kind==='edge' && currentMenu.id===id;
     setSelection('edge',id);
     if (wasOpen) return closePopover();
-    const options = G.roles.includes(edge.role) ? '<div class="menu-title">参考用途</div>' +
-      G.roles.map((role) => menuItem('set-role',role,id,role,role===edge.role)).join('') : '<div class="menu-title">' + esc(edge.role) + '</div>';
+    const options = G.roles.includes(edge.role) ? roleChips(G.roles,edge) : '<div class="menu-title">' + esc(edge.role) + '</div>';
     placeMenu(bounds,options + '<div class="menu-sep"></div>' + menuItem('disconnect','断开连线',id,'',false,'unlink'),{kind:'edge',id});
     drawEdges();
   }
@@ -1732,15 +1788,14 @@
     if (!edge) return;
     if (currentMenu?.kind==='edge' && currentMenu.id===edgeId) return closePopover();
     const roles = G.roles.filter((role) => referenceRoles.includes(role) || role===edge.role);
-    placeMenu(anchor,'<div class="menu-title">参考用途</div>' + roles.map((role) => menuItem('set-role',role,edgeId,role,role===edge.role)).join(''),{kind:'edge',id:edgeId,up:true});
+    placeMenu(anchor,roleChips(roles,edge),{kind:'edge',id:edgeId,up:true});
   }
 
   function openStyleMenu(anchor,node) {
     if (currentMenu?.kind==='style' && currentMenu.id===node.id) return closePopover();
-    placeMenu(anchor,'<div class="menu-title">风格参考图</div>' +
-      menuItem('style-canvas','从画布选择',node.id,'',false,'focus') +
-      menuItem('style-library','从素材库选择',node.id,'',false,'library') +
-      menuItem('style-upload','上传图片',node.id,'',false,'upload'),{kind:'style',id:node.id,up:true});
+    placeMenu(anchor,tiles('风格参考图',tile('style-canvas','画布','点选一张图','focus',{id:node.id}) +
+      tile('style-library','素材库','已存的素材','library',{id:node.id}) +
+      tile('style-upload','上传','本机图片','upload',{id:node.id}),'three'),{kind:'style',id:node.id,up:true,className:'tiles-wrap'});
   }
 
   function openCountMenu(anchor,node) {
@@ -1756,78 +1811,83 @@
     cameraWheels.get(Object.keys(cameraOptions)[0])?.element.focus({preventScroll:true});
   }
 
-  function openColorMenu(anchor,node) {
-    if (currentMenu?.kind==='color' && currentMenu.id===node.id) return closePopover();
-    const swatches = [['默认',''],...pins].map(([name,color]) => '<button type="button" role="menuitem" class="swatch' + (color ? '' : ' none') + '" style="--pin:' + (color || 'transparent') + '" data-action="set-color" data-id="' + esc(node.id) +
-      '" data-value="' + color + '" aria-label="' + name + '" aria-current="' + ((node.color || '')===color) + '"></button>').join('');
-    placeMenu(anchor,'<div class="menu-title">文字卡片颜色</div><div class="swatch-row">' + swatches + '</div>',{kind:'color',id:node.id});
+  function swatchRow(node) {
+    return '<div class="menu-title">文字卡片颜色</div><div class="swatch-row">' + [['默认',''],...pins].map(([name,color]) => '<button type="button" role="menuitem" class="swatch' + (color ? '' : ' none') + '" style="--pin:' + (color || 'transparent') + '" data-action="set-color" data-id="' + esc(node.id) +
+      '" data-value="' + color + '" aria-label="' + name + '" aria-current="' + ((node.color || '')===color) + '"></button>').join('') + '</div>';
   }
 
+  function openColorMenu(anchor,node) {
+    if (currentMenu?.kind==='color' && currentMenu.id===node.id) return closePopover();
+    placeMenu(anchor,swatchRow(node),{kind:'color',id:node.id});
+  }
+
+  // 节点的全部操作在鼠标旁弹出的一张卡片里：改名、标记、颜色、素材库分类都直接可点，不再打开下一层菜单。
   function openNodeMenu(node,point) {
     const id = node.id;
     const image = canSeeImage(node);
-    const kbd = (text) => '<small class="menu-hint">' + text + '</small>';
-    const row = (actionName,label,mark,hint='',extra='') => menuItem(actionName,label,id,'',false,mark,extra).replace('</button>',(hint ? kbd(hint) : '') + '</button>');
-    const markItem = (value,label) => menuItem('node-mark',node.mark===value ? '取消' + label : label,id,node.mark===value ? '' : value,false,value==='ok' ? 'check' : 'close');
-    const textTools = node.type==='text' ? '<div class="menu-sep"></div>' +
-      row('anchor-document',node.document ? '更换文档' : '导入文档','document') +
-      (node.document?.text && node.text!==node.document.text ? row('insert-document','插入文档正文','plus') : '') +
-      (node.document ? row('detach-document','取消锚定文档','unlink') : '') +
-      (node.document?.blob instanceof Blob ? row('download-document','下载原文档','download') : '') : '';
-    const kindTools = (node.type==='vision' ? row('describe-image','识别图像','scan') : '') +
-      (node.type==='agent' ? row('edit-agent','编辑 Agent 指令','edit') + row('run-agent','运行 Agent','spark') : '') +
-      (image ? row('new-vision-from','连接图像识别','scan') : '') +
-      (canSplitNode(node) ? row('layer-split','图层拆分','layers') : '') +
-      (canRelight(node) ? row('relight-open','重新打光','relight') : '') +
-      (node.type==='reference' && canRestyle(node) ? row('flow-new','画风迁移流程','network') : '') +
-      (canRestyle(node) ? row('restyle-new','画风迁移','swap') : '') +
-      (canArtCoach(node) ? row('artcoach-open','精修去 AI 味','wand','0 次调用') : '') +
-      (canUpscale(node) ? row('upscale-open','放大到 8K / 16K','upscale','0 次调用') : '') +
-      (node.type==='restyle' ? row('restyle-open','打开比例编辑器','expand') : '') +
-      (canRecompose(node) ? row('relight-compose',composeToggleLabel(node),'swap','0 次调用') : '') +
-      (node.type==='relight' ? (relightRuns.has(node.id) ? row('relight-cancel','取消打光','stop') : row('relight-generate','生成重新打光','spark')) : '') +
-      (node.type==='layers' ? row('layer-view','图层视图','layers','双击') : '');
-    const html = '<div class="menu-title">' + esc(referenceName(node)) + '</div>' +
-      (image && hasFn(R.library,'add') ? row('library-save','存到素材库','library') : '') +
-      markItem('ok','标为 OK') + markItem('ng','标为 NG') + '<div class="menu-sep"></div>' +
-      row('node-copy','复制','copy','⌘C') +
-      menuItem('node-paste','粘贴',id,'',false,'paste','') .replace('</button>',kbd('⌘V') + '</button>').replace('class="menu-item ','class="menu-item ' + (nodeClip ? '' : 'is-disabled ')) +
-      row('duplicate','副本','copy') + row('delete','删除','trash','⌫') +
-      (image ? row('copy-image','复制图片到剪贴板','image') : '') +
-      kindTools + textTools + '<div class="menu-sep"></div>' + row('rename','重命名','edit');
-    placeMenu({left:point.x,top:point.y,bottom:point.y},html,{kind:'node-menu',id,world:worldPoint(localPoint(point.x,point.y))});
+    // 紧凑排版：只显示图标和名称，说明放在悬停提示里。
+    const card = (actionName,label,desc,mark,options={}) => tile(actionName,label,'',mark,{id,...options}).replace('<button ','<button title="' + esc(desc || label) + '" ');
+    const mark = (value,label,name) => menuItem('node-mark',label,id,node.mark===value ? '' : value,node.mark===value,name);
+    const basics = card('node-copy','复制','','copy') + card('node-paste','粘贴','','paste',{extra:nodeClip ? '' : 'is-disabled'}) +
+      card('duplicate','副本','','layers') + (image ? card('copy-image','复制图片','','image') : '');
+    const tools = (node.type==='vision' ? card('describe-image','识别图像','读出画面内容','scan') : '') +
+      (node.type==='agent' ? card('edit-agent','编辑指令','Agent 要做什么','edit') + card('run-agent','运行 Agent','按指令执行','spark') : '') +
+      (image ? card('new-vision-from','图像识别','连接识别节点','scan') : '') +
+      (canSplitNode(node) ? card('layer-split','图层拆分','拆成可编辑图层','layers') : '') +
+      (canRelight(node) ? card('relight-open','重新打光','拖动光源改光影','relight') : '') +
+      (canRestyle(node) ? card('restyle-new','画风迁移','换成另一种画法','swap') : '') +
+      (node.type==='reference' && canRestyle(node) ? card('flow-new','迁移流程','分步完成画风迁移','network') : '') +
+      (canArtCoach(node) ? card('artcoach-open','精修去 AI 味','本机 · 0 次调用','wand') : '') +
+      (canUpscale(node) ? card('upscale-open','放大','到 8K / 16K · 0 次调用','upscale') : '') +
+      (node.type==='restyle' ? card('restyle-open','比例编辑器','调整身体比例','expand') : '') +
+      (canRecompose(node) ? card('relight-compose',composeToggleLabel(node),'0 次调用','swap') : '') +
+      (node.type==='relight' ? (relightRuns.has(node.id) ? card('relight-cancel','取消打光','停止本次生成','stop') : card('relight-generate','生成打光','按当前光源出图','spark')) : '') +
+      (node.type==='layers' ? card('layer-view','图层视图','也可以双击卡片','layers') : '');
+    const documents = node.type==='text' ? card('anchor-document',node.document ? '更换文档' : '导入文档','txt / md / pdf / docx','document') +
+      (node.document?.text && node.text!==node.document.text ? card('insert-document','插入正文','写入文字卡片','plus') : '') +
+      (node.document ? card('detach-document','取消锚定','与文档断开','unlink') : '') +
+      (node.document?.blob instanceof Blob ? card('download-document','下载原文档','','download') : '') : '';
+    const html = '<label class="field card-name"><span>名称</span><input class="form-input" maxlength="72" autocomplete="off" data-card-name="' + esc(id) + '" value="' + esc(node.name) + '"></label>' +
+      '<div class="menu-title">标记</div><div class="menu-seg marks">' + mark('ok',node.mark==='ok' ? '已标为 OK' : '标为 OK','check') + mark('ng',node.mark==='ng' ? '已标为 NG' : '标为 NG','close') + '</div>' +
+      (node.type==='text' ? swatchRow(node) : '') +
+      tiles('常用',basics,'four') + tiles('处理这个节点',tools,'compact') + tiles('文档',documents,'compact') +
+      (image && hasFn(R.library,'add') ? '<div class="menu-title">存到素材库</div><div class="menu-seg chips">' +
+        libraryCategories.map((name) => menuItem('save-lib-cat',name,id,name)).join('') + '</div>' : '') +
+      '<div class="tile-grid sheet-end">' + card('delete','删除节点','','trash',{extra:'wide danger',hint:'⌫'}) + '</div>';
+    placeMenu({left:point.x,top:point.y,bottom:point.y},html,{kind:'node-menu',id,className:'node-menu-card',title:referenceName(node),note:typeInfo[node.type]?.[0] || '',
+      thumb:image ? '<img class="sheet-thumb" alt="" data-image-node="' + esc(id) + '">' : '',world:worldPoint(localPoint(point.x,point.y))});
+    loadCardImages(popover);
   }
 
   function openCanvasMenu(point) {
     const world = worldPoint(localPoint(point.x,point.y));
-    const kbd = (text) => '<small class="menu-hint">' + text + '</small>';
-    const row = (actionName,label,mark,hint='',disabled=false) => menuItem(actionName,label,'','',false,mark,disabled?'is-disabled':'').replace('</button>',(hint ? kbd(hint) : '') + '</button>');
+    const off = (disabled) => ({extra:disabled ? 'is-disabled' : ''});
     placeMenu({left:point.x,top:point.y,bottom:point.y},
-      row('upload','上传','upload') + '<div class="menu-sep"></div><div class="menu-title">新增节点</div>' +
-      row('new','图片生成','image') + row('new-text','文字','document') + row('new-vision','图像识别','scan') + row('new-agent','Agent 节点','network') + '<div class="menu-sep"></div>' +
-      row('undo','撤销','undo','⌘Z',!history.canUndo) + row('redo','重做','redo','⇧⌘Z',!history.canRedo) + row('node-paste','粘贴','paste','⌘V',!nodeClip),
-      {kind:'canvas-menu',world});
+      tiles('放到这里',tile('upload','上传','图片 / PSD / 视频','upload',{extra:'wide'}) + tile('new','图片生成',nodeTypeNotes.generate,'image') + tile('new-text','文字',nodeTypeNotes.text,'document') +
+        tile('new-vision','图像识别',nodeTypeNotes.vision,'scan') + tile('new-agent','Agent 节点',nodeTypeNotes.agent,'network')) +
+      tiles('',tile('undo','撤销','⌘Z','undo',off(!history.canUndo)) + tile('redo','重做','⇧⌘Z','redo',off(!history.canRedo)) +
+        tile('node-paste','粘贴','⌘V','paste',off(!nodeClip)),'three'),
+      {kind:'canvas-menu',world,className:'tiles-wrap'});
   }
 
   function openCanvasNameMenu(anchor) {
     if (currentMenu?.kind==='canvas-name') return closePopover();
-    placeMenu(anchor,'<div class="menu-title">画布</div>' + menuItem('canvas-rename','重命名画布','','',false,'edit') +
-      menuItem('canvas-new','新建画布（清空当前内容）','','',false,'plus') + menuItem('draft-import','导入草稿','','',false,'upload') +
-      menuItem('draft-export','导出草稿','','',false,'download'),{kind:'canvas-name'});
+    placeMenu(anchor,tiles('画布',tile('canvas-rename','重命名','改画布名称','edit') + tile('canvas-new','新建画布','清空当前内容','plus') +
+      tile('draft-import','导入草稿','读取 JSON','upload') + tile('draft-export','导出草稿','存为 JSON','download')),{kind:'canvas-name',className:'tiles-wrap'});
   }
 
   function openMoreMenu(anchor) {
     if (currentMenu?.kind==='more') return closePopover();
-    placeMenu(anchor,menuItem('panel-history','历史生成','','',false,'history') + menuItem('settings','生成方式与端点','','',false,'bolt') +
-      (hasFn(R.updream,'prepare') ? menuItem('updream-open','UPdream 生成（图片 / 视频）','','',false,'spark') : '') +
-      menuItem('help','操作说明','','',false,'help') +
-      menuItem('update-check','检查更新','','',false,'update') + '<p class="menu-version">版本 ' + esc(versionLabel()) + '</p>',{kind:'more',align:'right'});
+    placeMenu(anchor,tiles('',tile('panel-history','历史生成','找回以前的图','history') + tile('settings','生成方式','端点与自动重试','bolt') +
+      (hasFn(R.updream,'prepare') ? tile('updream-open','UPdream 生成','图片 / 视频','spark') : '') +
+      tile('help','操作说明','快捷键与用法','help') + tile('update-check','检查更新','看看有没有新版','update')) +
+      '<p class="menu-version">版本 ' + esc(versionLabel()) + '</p>',{kind:'more',title:'更多工具'});
   }
 
   function openShareMenu(anchor) {
     if (currentMenu?.kind==='share') return closePopover();
-    placeMenu(anchor,menuItem('export-handoff','导出交接 JSON','','',false,'download') + menuItem('copy-handoff','复制交接指令','','',false,'copy') +
-      menuItem('download-all','下载全部结果','','',false,'image'),{kind:'share',align:'right'});
+    placeMenu(anchor,tiles('分享与导出',tile('copy-handoff','复制交接指令','粘贴给别的工具','copy',{extra:'wide'}) + tile('export-handoff','导出交接 JSON','包含参考图','download',{extra:'wide'}) +
+      tile('download-all','下载全部结果','保存所有结果图','image',{extra:'wide'})),{kind:'share',align:'right',className:'tiles-wrap narrow'});
   }
 
   function searchResults(term) {
@@ -1860,7 +1920,7 @@
       '<form id="endpoint-form" class="field"><span>自定义生图端点 URL（可选）</span><input type="url" id="endpoint" class="form-input" placeholder="http://127.0.0.1:8180/generate" value="' +
       esc(endpoint) + '"><button class="button generate-button" type="submit">保存设置</button></form>' +
       '<label class="processing-toggle"><input type="checkbox" id="auto-retry"' + (autoRetryOn() ? ' checked' : '') + '><span>失败自动重试一次（仅模型偶发失败：生成失败或没返回有效图片；额度、参数、超时不重试。重试会多 1 次调用）</span></label>' +
-      '<p>端点接受 JSON POST，返回图片、imageDataUrl 或 imageUrl。跨域端点需允许当前预览来源。</p>');
+      '<p>端点接受 JSON POST，返回图片、imageDataUrl 或 imageUrl。跨域端点需允许当前预览来源。</p>','settings');
   }
 
   function openHelp() {
@@ -1873,9 +1933,9 @@
       '<li>选中一张立绘或结果，点工具条的「重新打光」会在右侧建一张打光卡片并连线；在右侧检查器拖光球、换预设、调强度色温，点「生成」前会确认调用次数（每张 1 次）。结果默认只把光影搬到原图，可在结果上切换为模型原图（0 次调用）。</li>' +
       '<li>选中一张位图，点工具条的「精修去 AI 味」：默认是「整图串色修复 v26」，修回色块之间渗进的串色，可以用画笔圈出或上传同尺寸灰度 PNG 作为保护区（白色不改动），结果附改动蒙版和修复统计；切到「经典精修」可减淡过度渲染和塑料反光。都在本机运行、不调用模型、不消耗积分，结果新建在右侧并连线，原图不变。</li>' +
       '<li>右上角「更多工具」里的「UPdream 生成」通过本机 UPdream CLI 生成图片或视频：先选项目、模型和参数，点「预估」拿到一次性确认凭证（视频会显示积分报价），再点「确认提交」。提交后结果节点自动查询任务并回填；重试只会重新查询，不会再提交。参考图只接受公网 HTTPS 地址。</li>' +
-      '<li>右键节点可标为 OK / NG、复制粘贴、存到素材库；右键画布可上传、新增节点、撤销重做。</li>' +
+      '<li>右键节点会弹出操作卡片，可直接改名、标为 OK / NG、复制粘贴、存到素材库；右键画布可上传、新增节点、撤销重做。</li>' +
       '<li>右侧 Agent 面板可读取画布并给出建议卡片，点「应用」才会改动画布，且永远不会自动生图。</li>' +
-      '<li>离线编排时，点发送会弹出交接面板，可复制指令或导出含参考图的 JSON。</li></ul>');
+      '<li>离线编排时，点发送会弹出交接面板，可复制指令或导出含参考图的 JSON。</li></ul>','help');
   }
 
   function openImage(node) {
@@ -2124,15 +2184,15 @@
       '<p class="ac-hint">白色为保护区（不会改动）。上传的 PNG 需与源图同为 ' + esc(shownSize(node.width,node.height)) + '。</p></div>';
   }
 
-  // 设置卡片贴在节点右侧弹出（与右键菜单同一个浮层），不遮住画布。环境检查期间先显示「检查中」，晚到的结果不会盖住别的菜单。
+  // 设置卡片贴在节点右侧弹出，可返回节点操作，不遮住画布。环境检查期间先显示「检查中」，晚到的结果不会盖住别的菜单。
   async function openArtCoach(node,tab=artCoachTab) {
     if (!canArtCoach(node)) return toast('请先选中一张已就绪的位图（参考图或生成结果）');
     const spills = tab!=='classic' ? canSpillRepair() : !hasFn(R,'artCoachImage');
     artCoachTab = spills ? 'spills' : 'classic';
     const ticket = ++artCoachOpening;
     const anchor = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]') || canvas;
-    const head = '<div class="menu-title">精修去 AI 味 · 本机算法 · 0 次调用</div>' + artCoachTabs(node,artCoachTab);
-    const options = {kind:'artcoach',id:node.id,side:'right',className:'artcoach-card'};
+    const head = artCoachTabs(node,artCoachTab);
+    const options = {kind:'artcoach',id:node.id,side:'right',className:'artcoach-card',title:'精修去 AI 味',note:'本机算法 · 0 次调用',back:node.id};
     placeMenu(anchor,head + '<div class="ac-body" aria-busy="true"><p class="ac-hint">正在检查本机环境…</p></div>',options);
     const status = await (spills ? R.spillRepairStatus() : R.artCoachStatus());
     if (ticket!==artCoachOpening || lookup(node.id)!==node || currentMenu?.kind!=='artcoach' || currentMenu.id!==node.id) return;
@@ -2157,7 +2217,7 @@
       '<label class="processing-toggle ac-check"><input type="checkbox" id="ac-keep-highlight"' + (p.highlight==='keep' ? ' checked' : '') + '><span>保留高光（只整理阴影与描线）</span></label>' +
       '<label class="processing-toggle ac-check"><input type="checkbox" id="ac-protect-eyes"' + (p.protectEyes ? ' checked' : '') + '><span>保护眼睛</span></label>' +
       '<button type="button" class="button generate-button ac-run" data-action="artcoach-run" data-id="' + esc(node.id) + '">' + icon('wand') + '精修</button></div>',
-    {kind:'artcoach',id:node.id,side:'right',className:'artcoach-card'});
+    options);
   }
 
   // 全部精修工具：由独立模块 CanvasArtCoachTools 提供界面与算法；这里只负责打开它，以及在「放回画布」时新建已就绪的结果。
@@ -3185,8 +3245,8 @@
     const status = await R.upscaleStatus();
     if (lookup(node.id)!==node) return;
     const anchor = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]') || canvas;
-    const head = '<div class="menu-title">放大 · 本机超分 · 0 次调用</div>';
-    const options = {kind:'upscale',id:node.id,side:'right',className:'artcoach-card upscale-card'};
+    const head = '';
+    const options = {kind:'upscale',id:node.id,side:'right',className:'artcoach-card upscale-card',title:'放大',note:'本机超分 · 0 次调用',back:node.id};
     if (!status.ready) {
       return placeMenu(anchor,head + '<div class="ac-body"><p>' + esc(status.reason || '本机放大环境还没有就绪。') + '</p>' +
         '<p class="ac-hint">安装只需一次，装好后重启本机预览即可使用。</p></div>',options);
@@ -6536,17 +6596,17 @@
     if (layerEditor?.peek) { layerEditor.peek = false; paintEditorPixels(); paintAnts(); }
   });
 
-  const nodeActions = new Set(['new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
+  const nodeActions = new Set(['node-card','new-vision-from','fill','set-color','color-menu','open-params','set-output-format','set-ratio','set-resolution','set-variants','count-menu',
     'style-menu','style-canvas','style-library','style-upload','camera-menu','camera-clear','delete','rename','duplicate','derive','preview','repaint-open',
     'download-result','edit-note','edit-note-full','ocr','ocr-image','describe-image','vision-output','vision-copy','run-agent','edit-agent','agent-model-menu','agent-effort-menu','agent-flag','cancel-agent','anchor-document','download-document','detach-document',
     'insert-document','capture-video','optimize-prompt','handoff','generate','cancel-gen','retry','cancel-run','artcoach-open','artcoach-tab','artcoach-run','artcoach-lock-draw','artcoach-lock-upload','artcoach-lock-clear','artcoach-lock-apply',
     'spill-mask-toggle','spill-mask-node','updream-refresh','updream-link','upscale-open','upscale-run','focus-ref','mention','edit-prompt','upload-node',
-    'node-copy','node-mark','library-save','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
+    'node-copy','node-mark','save-lib-cat','copy-image','voice','pick-refs','focus-edit',
     'layer-split','split-submit','layer-select','layer-eye','layer-retry','layer-retry-failed','layer-extract','layer-rename','layer-compare','layer-adjust-reset',
     'layer-mask-ai','layer-mask-manual','layer-edit-mask','layer-edit-fill','layer-view','layer-solo','layer-realign','layer-delete','layer-repaint','layer-repaint-submit',
     'layer-edit-mask-one','layer-edit-fill-one','camera-clear-all']);
   // Openers toggle themselves and in-place updaters keep their popover on screen, so these do not close it first.
-  const keepMenuOpen = new Set(['choose-chat-mention','agent-model-menu','agent-effort-menu','chat-model-menu','chat-effort-menu','artcoach-run','artcoach-tab','artcoach-lock-upload','artcoach-lock-clear','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
+  const keepMenuOpen = new Set(['menu-close','choose-chat-mention','agent-model-menu','agent-effort-menu','chat-model-menu','chat-effort-menu','artcoach-run','artcoach-tab','artcoach-lock-upload','artcoach-lock-clear','edge','choose-mention','new-menu','open-params','style-menu','count-menu','camera-menu','color-menu','canvas-menu','more-menu',
     'share-menu','search-open','ref-role','set-ratio','set-resolution','set-output-format','camera-clear-all']);
 
   function focusPrompt() {
@@ -6845,6 +6905,11 @@
         return;
       case 'voice': return toggleVoice(node);
       case 'color-menu': return openColorMenu(control,node);
+      case 'menu-close': return dismissMenu();
+      case 'node-card': {
+        const box = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]')?.getBoundingClientRect();
+        return openNodeMenu(node,box ? {x:box.left+box.width/2,y:box.top+box.height/2} : {x:innerWidth/2,y:innerHeight/2});
+      }
       case 'set-color':
         if ((node.color || '')===value) return;
         checkpoint();
@@ -7026,10 +7091,6 @@
         if (!hasFn(R.library,'remove')) return;
         await R.library.remove(id);
         return loadPanelData();
-      }
-      case 'library-save': {
-        const point = {left:event.clientX,top:event.clientY,bottom:event.clientY};
-        return placeMenu(point,'<div class="menu-title">存到素材库</div>' + libraryCategories.map((name) => menuItem('save-lib-cat',name,node.id,name,false,'library')).join(''),{kind:'save-library',id:node.id});
       }
       case 'save-lib-cat': return saveToLibrary(node,value);
       case 'history-item': {

@@ -2897,7 +2897,8 @@ for (const width of [375,768,1440]) test('画风迁移完整流程 · ' + width 
     await click(card + ' [data-action="flow-open"]');
     await ready(title,name,hasCanvas);
   };
-  const fits=() => cdp.eval(`(() => { const box= document.querySelector('#dialog').getBoundingClientRect(); return box.left>=0 && box.right<=innerWidth+1; })()`);
+  // 窗口从右侧滑入：等动画停下再量最终位置。
+  const fits=() => cdp.eval(`(async () => { const dialog=document.querySelector('#dialog'); await Promise.allSettled(dialog.getAnimations().map((item) => item.finished)); const box=dialog.getBoundingClientRect(); return box.left>=0 && box.right<=innerWidth+1; })()`);
   const confirm=async (title,accept=true) => {
     const ok='#dialog[open] [data-action="confirm-ok"]:enabled';
     await cdp.until(`(${heading(title)}) && ${exists(ok)}`,'确认弹窗「' + title + '」');
