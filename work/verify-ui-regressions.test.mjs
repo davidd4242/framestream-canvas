@@ -2498,6 +2498,47 @@ const runVision = async (expectText) => {
   await sleep(120);
 };
 
+test('S1 弹簧切换：卡片打开会冲过终点再弹回；右键卡片换成精修时从原位接着弹；减弱动态效果时直接到位', { skip, timeout: 60_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/s1/${characterSeed}`);
+  await cdp.until("document.querySelector('.node.ref')", 'ref node');
+  const trace = (action) => cdp.eval(`(async () => {
+    const card = document.getElementById('popover'), out = [], start = performance.now();
+    ${action};
+    while (performance.now() - start < 900) {
+      const box = card.getBoundingClientRect();
+      out.push({ x: box.left, w: box.width, h: box.height });
+      await new Promise(requestAnimationFrame);
+    }
+    return { out, running: card.getAnimations({ subtree: true }).filter((item) => Number.isFinite(item.effect.getComputedTiming().endTime)).length };
+  })()`);
+  const close = async () => { await cdp.eval("document.querySelector('#popover [data-action=menu-close]').click()"); await sleep(350); };
+  const context = "document.querySelector('.node.ref .node-card').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))";
+  const sheet = "document.querySelector('.dock-btn').click()";
+
+  const opened = await trace(sheet);
+  const end = opened.out.at(-1).x;
+  assert.ok(opened.out[0].x < end - 30, '从左侧滑入');
+  assert.ok(Math.max(...opened.out.map((item) => item.x)) > end + 1.5, '冲过终点再弹回');
+  assert.equal(opened.running, 0, '动画会停下');
+  await close();
+
+  const node = await trace(context);
+  const swapped = await trace("document.querySelector('#popover [data-action=artcoach-open]').click()");
+  assert.ok(Math.abs(swapped.out[0].x - node.out.at(-1).x) < 12, '新卡片从旧卡片的位置出发');
+  assert.ok(Math.abs(swapped.out[0].h - node.out.at(-1).h) < 24, '新卡片从旧卡片的高度出发');
+  assert.ok(Math.abs(swapped.out.at(-1).x - node.out.at(-1).x) > 40, '弹到节点旁边');
+  await close();
+
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  try {
+    const still = await trace(sheet);
+    assert.ok(still.out.every((item) => Math.abs(item.x - end) < 0.6), '减弱动态效果时没有位移');
+  } finally {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+  }
+});
+
 test('W1 图像识别：结果显示在原卡片、不新增文本卡；正文滚轮只滚文字；双击放大；输出为文本节点；已有下游同步；刷新后兼容', { skip, timeout: 90_000 }, async () => {
   await boardWithVision('w1');
   const nodes = await nodeCount();
@@ -2878,7 +2919,9 @@ for (const width of [375,768,1440]) test('画风迁移完整流程 · ' + width 
       else {target.files=data.files;target.dispatchEvent(new Event('change',{bubbles:true}));}
     })()`);
   };
-  const fileVisible=(name) => cdp.eval(`(() => {
+  // 换步骤时内容会弹入：等有终点的动画都停下再量。
+  const fileVisible=(name) => cdp.eval(`(async () => {
+    await Promise.allSettled(document.querySelector('#dialog').getAnimations({subtree:true}).filter((item) => Number.isFinite(item.effect.getComputedTiming().endTime)).map((item) => item.finished));
     const input=document.querySelector(${JSON.stringify(control(name))});
     if (!input) return false;
     const rect=input.getBoundingClientRect();

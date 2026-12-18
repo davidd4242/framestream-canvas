@@ -1079,24 +1079,35 @@ dialog.updream { width: min(620px, calc(100vw - 24px)); }
 .provider-menu .provider-specs:has(> :nth-child(4)) { grid-template-columns: repeat(2,minmax(0,1fr)); }
 .provider-menu .provider-models { position: relative; }
 
+/* ---- 弹簧曲线：阻尼弹簧的解析解采样，参数与 SwiftUI .spring(response:dampingFraction:) 同义 ----
+   --spring：response 0.42、damping 0.66，用于出现与切换；--spring-out：response 0.30、临界阻尼，用于收起，不回弹。 */
+:root {
+  --spring: linear(0, 0.0333, 0.117, 0.2307, 0.3582, 0.4871, 0.6091, 0.7185, 0.8124, 0.8895, 0.9501, 0.9954, 1.0273, 1.0478, 1.059, 1.0631, 1.0621, 1.0574, 1.0506, 1.0427, 1.0345, 1.0266, 1.0194, 1.0132, 1.0081, 1.004, 1.0009, 0.9987, 0.9972, 0.9964, 0.996, 0.996, 0.9963, 0.9967, 0.9972, 0.9977, 1);
+  --spring-t: 0.66s;
+  --spring-out: linear(0, 0.0254, 0.0868, 0.1674, 0.2559, 0.3452, 0.4308, 0.51, 0.5816, 0.6453, 0.7009, 0.7492, 0.7905, 0.8258, 0.8555, 0.8806, 0.9016, 0.9191, 0.9336, 0.9457, 0.9556, 0.9638, 0.9705, 0.976, 0.9805, 0.9842, 0.9872, 0.9897, 0.9916, 0.9932, 0.9945, 0.9956, 0.9965, 0.9972, 0.9977, 0.9982, 1);
+  --spring-out-t: 0.42s;
+}
+
 /* ---- 卡片式菜单：滑出卡片 .sheet，下拉卡片 .drop，内容用 .tile 卡片网格 ---- */
-#popover { --slide: 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); opacity: 1; transition: opacity 0.16s ease, transform var(--slide), display 0.22s allow-discrete; }
-#popover[hidden] { opacity: 0; pointer-events: none; }
-#popover.drop[hidden] { transform: translateY(-6px); }
-#popover.drop.opens-up[hidden] { transform: translateY(6px); }
+#popover { opacity: 1; transition: opacity 0.16s ease, transform var(--spring-t) var(--spring); }
+#popover[hidden] { opacity: 0; pointer-events: none; transition: opacity 0.16s ease, transform var(--spring-out-t) var(--spring-out), display 0.2s allow-discrete; }
+/* 下拉卡片从触发它的按钮处长出来，原点由 positionPopover 写入。相机滚轮要量实际尺寸，只位移不缩放。 */
+#popover.drop { transform-origin: var(--ox, 50%) var(--oy, 0); }
+#popover.drop[hidden] { transform: scale(0.9); }
+#popover.drop.camera-wrap[hidden] { transform: translateY(16px); }
 #popover.headed { width: 328px; max-width: calc(100vw - 16px); padding: 0; overflow: hidden; display: flex; flex-direction: column; border-radius: 18px; background: #191919; box-shadow: 0 18px 56px rgba(0, 0, 0, 0.6); }
 #popover.node-menu-card { width: 316px; }
 #popover.sheet-left { left: 72px; top: 50%; translate: 0 -50%; max-height: calc(100dvh - 140px); }
 #popover.sheet-right { right: 12px; top: 58px; max-height: calc(100dvh - 70px); }
-#popover.sheet-left[hidden] { transform: translateX(-28px); }
-#popover.sheet-right[hidden] { transform: translateX(40px); }
+#popover.sheet-left[hidden] { transform: translateX(-64px); }
+#popover.sheet-right[hidden] { transform: translateX(64px); }
 @media (min-width: 1100px) { #app.agent-open ~ #popover.sheet-right { right: calc(var(--agent-w) + 12px); } }
 @starting-style {
   #popover:not([hidden]) { opacity: 0; }
-  #popover.drop:not([hidden]) { transform: translateY(-6px); }
-  #popover.drop.opens-up:not([hidden]) { transform: translateY(6px); }
-  #popover.sheet-left:not([hidden]) { transform: translateX(-28px); }
-  #popover.sheet-right:not([hidden]) { transform: translateX(40px); }
+  #popover.drop:not([hidden]) { transform: scale(0.8); }
+  #popover.drop.camera-wrap:not([hidden]) { transform: translateY(24px); }
+  #popover.sheet-left:not([hidden]) { transform: translateX(-64px); }
+  #popover.sheet-right:not([hidden]) { transform: translateX(64px); }
 }
 .sheet-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 10px 10px 16px; border-bottom: 1px solid var(--line); }
 .sheet-head:has(.sheet-back) { padding-left: 8px; }
@@ -1150,16 +1161,20 @@ dialog.updream { width: min(620px, calc(100vw - 24px)); }
 #popover.headed.artcoach-card .ac-body { padding: 2px 4px 6px; }
 
 /* 素材面板同样滑出 */
-.side-panel { transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.16s ease; }
-@starting-style { .side-panel:not([hidden]) { transform: translateX(-28px); opacity: 0; } }
+.side-panel, .rl-panel { transition: transform var(--spring-t) var(--spring), opacity 0.16s ease; }
+.side-panel[hidden] { transform: translateX(-64px); opacity: 0; pointer-events: none; transition: transform var(--spring-out-t) var(--spring-out), opacity 0.16s ease, display 0.2s allow-discrete; }
+@starting-style {
+  .side-panel:not([hidden]) { transform: translateX(-64px); opacity: 0; }
+  .rl-panel:not([hidden]) { transform: translateX(64px); opacity: 0; }
+}
 
 /* 设置、说明、UPdream、更新：从右侧滑出，不再弹到画面中央 */
-dialog:is(.settings, .help, .updream, .update) { margin: 12px 12px auto auto; width: min(420px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border-radius: 18px; transform: translateX(40px); opacity: 0; transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.18s ease, overlay 0.24s allow-discrete, display 0.24s allow-discrete; }
+dialog:is(.settings, .help, .updream, .update) { margin: 12px 12px auto auto; width: min(420px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); border-radius: 18px; transform: translateX(72px); opacity: 0; transition: transform var(--spring-out-t) var(--spring-out), opacity 0.18s ease, overlay 0.22s allow-discrete, display 0.22s allow-discrete; }
 dialog.updream { width: min(460px, calc(100vw - 24px)); }
-dialog:is(.settings, .help, .updream, .update)[open] { transform: none; opacity: 1; }
+dialog:is(.settings, .help, .updream, .update)[open] { transform: none; opacity: 1; transition: transform var(--spring-t) var(--spring), opacity 0.18s ease, overlay 0.22s allow-discrete, display 0.22s allow-discrete; }
 dialog:is(.settings, .help, .updream, .update)::backdrop { background: rgba(0, 0, 0, 0.32); backdrop-filter: none; }
 dialog:is(.settings, .help, .updream, .update) .dialog-head { position: sticky; top: 0; z-index: 1; background: #171717; }
-@starting-style { dialog:is(.settings, .help, .updream, .update)[open] { transform: translateX(40px); opacity: 0; } }
+@starting-style { dialog:is(.settings, .help, .updream, .update)[open] { transform: translateX(72px); opacity: 0; } }
 
 /* 选择框：所有面板统一用同款下拉卡片；不支持的浏览器保持系统样式 */
 @supports (appearance: base-select) {
@@ -1175,10 +1190,10 @@ dialog:is(.settings, .help, .updream, .update) .dialog-head { position: sticky; 
 }
 
 /* 工作台类窗口（全部精修工具、画风迁移流程）：整块从右侧滑出 */
-dialog:is(.act-dialog, .flow-dialog) { margin: auto 12px auto auto; border-radius: 18px; transform: translateX(48px); opacity: 0; transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.18s ease, overlay 0.26s allow-discrete, display 0.26s allow-discrete; }
-dialog:is(.act-dialog, .flow-dialog)[open] { transform: none; opacity: 1; }
+dialog:is(.act-dialog, .flow-dialog) { margin: auto 12px auto auto; border-radius: 18px; transform: translateX(72px); opacity: 0; transition: transform var(--spring-out-t) var(--spring-out), opacity 0.18s ease, overlay 0.22s allow-discrete, display 0.22s allow-discrete; }
+dialog:is(.act-dialog, .flow-dialog)[open] { transform: none; opacity: 1; transition: transform var(--spring-t) var(--spring), opacity 0.18s ease, overlay 0.22s allow-discrete, display 0.22s allow-discrete; }
 dialog:is(.act-dialog, .flow-dialog)::backdrop { background: rgba(0, 0, 0, 0.4); backdrop-filter: none; }
-@starting-style { dialog:is(.act-dialog, .flow-dialog)[open] { transform: translateX(48px); opacity: 0; } }
+@starting-style { dialog:is(.act-dialog, .flow-dialog)[open] { transform: translateX(72px); opacity: 0; } }
 .act-dialog .act-list { gap: 8px; }
 .act-dialog .act-item { padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, 0.035); }
 .act-dialog .act-item:hover { border-color: var(--line-hover); background: rgba(255, 255, 255, 0.08); }
@@ -1205,16 +1220,20 @@ details.act-adv > .act-fields { margin-top: 12px; }
 .rl-sec[open] { padding-bottom: 10px; }
 @supports selector(::details-content) {
   :is(.provider-extra, .act-adv, .rl-describe, .rl-sec, .vision-anchor) { interpolate-size: allow-keywords; }
-  :is(.provider-extra, .act-adv, .rl-describe, .rl-sec, .vision-anchor)::details-content { height: 0; overflow: clip; transition: height 0.2s ease, content-visibility 0.2s allow-discrete; }
-  :is(.provider-extra, .act-adv, .rl-describe, .rl-sec, .vision-anchor)[open]::details-content { height: auto; }
+  :is(.provider-extra, .act-adv, .rl-describe, .rl-sec, .vision-anchor)::details-content { height: 0; overflow: clip; transition: height var(--spring-out-t) var(--spring-out), content-visibility var(--spring-out-t) allow-discrete; }
+  :is(.provider-extra, .act-adv, .rl-describe, .rl-sec, .vision-anchor)[open]::details-content { height: auto; transition: height var(--spring-t) var(--spring), content-visibility var(--spring-t) allow-discrete; }
 }
+
+/* 按下卡片轻微收缩，松手弹回 */
+:is(.tile, .template-card, .act-item, .provider-model, .rl-preset) { transition: scale var(--spring-t) var(--spring), background-color 0.14s, border-color 0.14s, color 0.14s; }
+:is(.tile, .act-item, .provider-model, .rl-preset):active:not(:disabled) { scale: 0.97; transition-duration: 0.1s; transition-timing-function: ease-out; }
 
 @media (max-width: 720px) {
   #popover.sheet { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-width: none; translate: none; max-height: 78dvh; border-radius: 20px; }
-  #popover.sheet[hidden] { transform: translateY(48px); }
-  @starting-style { #popover.sheet:not([hidden]) { transform: translateY(48px); } }
-  dialog:is(.settings, .help, .updream, .update) { margin: auto 8px 8px; width: auto; max-width: none; max-height: 84dvh; transform: translateY(48px); }
-  @starting-style { dialog:is(.settings, .help, .updream, .update)[open] { transform: translateY(48px); opacity: 0; } }
+  #popover.sheet[hidden] { transform: translateY(96px); }
+  @starting-style { #popover.sheet:not([hidden]) { transform: translateY(96px); } }
+  dialog:is(.settings, .help, .updream, .update) { margin: auto 8px 8px; width: auto; max-width: none; max-height: 84dvh; transform: translateY(96px); }
+  @starting-style { dialog:is(.settings, .help, .updream, .update)[open] { transform: translateY(96px); opacity: 0; } }
 }
 
 /* ---- 第 26 轮算法工作台（CanvasArtCoachTools）：与画布同款对话框，桌面双栏、窄屏单栏 ---- */
@@ -13707,6 +13726,7 @@ var RestyleFlow = (() => {
     S.renderedKey = S.detail === 'form' ? S.opId : S.jobId;
     S.scroll.scrollTop = keep ? top : 0;
     S.main.dataset.view = S.view;
+    if (!keep && S.dialog.open) globalThis.CanvasSpring?.swap(S.scroll, { x: 40 });
   }
 
   function renderWelcome() {
@@ -14300,12 +14320,12 @@ var RestyleFlow = (() => {
       case 'close': return requestClose();
       case 'keep-open': S.confirmClose = false; return renderBanner();
       case 'confirm-close': return close();
-      case 'tab': S.tab = value === 'jobs' ? 'jobs' : 'ops'; writeStore({ tab: S.tab }); renderBrowser(); return S.browser.querySelector('.act-search')?.focus();
-      case 'group': S.group = value; writeStore({ group: value }); return renderBrowser();
+      case 'tab': S.tab = value === 'jobs' ? 'jobs' : 'ops'; writeStore({ tab: S.tab }); renderBrowser(); globalThis.CanvasSpring?.swap(S.browseBody, { x: S.tab === 'jobs' ? 28 : -28 }); return S.browser.querySelector('.act-search')?.focus();
+      case 'group': S.group = value; writeStore({ group: value }); renderBrowser(); return globalThis.CanvasSpring?.swap(S.browseBody, { y: 20 });
       case 'op': return selectOp(value);
       case 'jump': S.tab = 'ops'; return selectOp(value);
       case 'job': return showJob(value);
-      case 'back': S.view = 'list'; S.main.dataset.view = 'list'; return S.browser.querySelector('[aria-current="true"]')?.focus();
+      case 'back': S.view = 'list'; S.main.dataset.view = 'list'; globalThis.CanvasSpring?.swap(S.browser, { x: -40 }); return S.browser.querySelector('[aria-current="true"]')?.focus();
       case 'retry-load': S.loads.abort(); S.loads = new AbortController(); return load();
       case 'refresh-jobs': return loadJobs();
       case 'run': return run();
@@ -15981,8 +16001,13 @@ var RestyleFlow = (() => {
     renderBar();
   }
 
+  // 点卡片里的按钮时，旧卡片先关、新卡片在同一次点击里打开；记下旧卡片的位置，让新卡片从那里接着弹。
+  let closedCard = null;
+  const cardNow = () => ({kind:currentMenu.kind,id:currentMenu.id,rect:popover.getBoundingClientRect(),at:performance.now()});
+
   function closePopover() {
     const previous = currentMenu;
+    if (previous && !popover.hidden) closedCard = cardNow();
     currentMenu = null;
     popover.hidden = true;
     if (previous?.kind==='provider') {
@@ -16017,7 +16042,52 @@ var RestyleFlow = (() => {
       '<div class="sheet-body">' + html + '</div>';
   }
 
+  // ---- 弹簧切换 ----
+  // 曲线和时长统一取自样式表的 --spring / --spring-t。减弱动态效果或不支持 linear() 时直接到位。
+  const springTiming = () => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || !CSS.supports('transition-timing-function','linear(0, 1)')) return null;
+    const style = getComputedStyle(document.documentElement);
+    return {easing:style.getPropertyValue('--spring').trim(),duration:parseFloat(style.getPropertyValue('--spring-t'))*1000};
+  };
+
+  // 换内容：新内容从切换方向弹入。x 为正表示前进（从右来），为负表示返回。
+  function springIn(element,{x=0,y=0} = {}) {
+    const timing = element && springTiming();
+    if (!timing) return;
+    for (const item of element.getAnimations()) if (item.id==='spring-in') item.cancel();
+    element.animate([{transform:'translate(' + x + 'px,' + y + 'px)'},{transform:'none'}],{...timing,id:'spring-in'});
+    element.animate([{opacity:0},{opacity:1}],{duration:160,easing:'ease-out',id:'spring-in'});
+  }
+
+  // 卡片逐张弹入，间隔 18 毫秒，最多错开 10 张。
+  function springTiles(root) {
+    const timing = springTiming();
+    if (!timing) return;
+    [...root.querySelectorAll('.tile,.template-card')].forEach((item,index) => {
+      const delay = Math.min(index,10)*18;
+      item.animate([{transform:'translateY(14px)'},{transform:'none'}],{...timing,delay,fill:'backwards',id:'spring-in'});
+      item.animate([{opacity:0},{opacity:1}],{duration:160,delay,fill:'backwards',id:'spring-in'});
+    });
+  }
+
+  // 卡片换成另一张卡片：外框从旧的位置和大小弹到新的。中途再切换会从当时的画面接着走。
+  function springFrame(element,from) {
+    const timing = springTiming();
+    if (!timing) return;
+    for (const item of element.getAnimations()) item.finish();
+    const to = element.getBoundingClientRect();
+    if (Math.abs(from.left-to.left)+Math.abs(from.top-to.top)+Math.abs(from.width-to.width)+Math.abs(from.height-to.height)<2) return;
+    element.animate([
+      {transform:'translate(' + (from.left-to.left) + 'px,' + (from.top-to.top) + 'px)',width:from.width + 'px',height:from.height + 'px',maxHeight:'none',overflow:'hidden'},
+      {transform:'none',width:to.width + 'px',height:to.height + 'px',maxHeight:'none',overflow:'hidden'}
+    ],{...timing,id:'spring-frame'});
+  }
+  const stopFrame = (element) => { for (const item of element.getAnimations()) if (item.id==='spring-frame') item.cancel(); };
+  globalThis.CanvasSpring = Object.freeze({swap:springIn});
+
   function placeMenu(anchor, html, data) {
+    const before = !popover.hidden && currentMenu ? cardNow() : closedCard && performance.now()-closedCard.at<30 ? closedCard : null;
+    closedCard = null;
     if (currentMenu?.kind==='provider' && data.kind!=='provider') closePopover();
     currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
     const side = sheetSides[data.kind];
@@ -16030,11 +16100,18 @@ var RestyleFlow = (() => {
     if (data.kind==='provider') popover.setAttribute('aria-label','生成模型与规格');
     popover.hidden = false;
     positionPopover(anchor,data);
+    if (data.kind!=='mention') {
+      const swapped = before && (before.kind!==data.kind || before.id!==data.id);
+      if (before) springFrame(popover,before.rect);
+      if (swapped && headed) springIn($('.sheet-body',popover),{x:before.kind==='node-menu' ? 28 : data.kind==='node-menu' ? -28 : 0});
+      if (!before || swapped) springTiles(popover);
+    }
     // The @-mention list belongs to the text field and must not take focus from it.
     if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector(data.kind==='node-menu' ? '.tile' : '[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
   }
 
   function positionPopover(anchor,data) {
+    stopFrame(popover);
     if (sheetSides[data.kind]) {
       // 滑出卡片的位置全部由样式决定。
       for (const name of ['left','top','max-height']) popover.style.removeProperty(name);
@@ -16058,6 +16135,9 @@ var RestyleFlow = (() => {
     popover.style.left = left + 'px';
     popover.style.top = y + 'px';
     popover.classList.toggle('opens-up',y<box.top);
+    const within = (value,size) => Math.max(0,Math.min(size,value)) + 'px';
+    popover.style.setProperty('--ox',within((box.left+(box.right ?? box.left))/2-left,width));
+    popover.style.setProperty('--oy',within((box.top+box.bottom)/2-y,height));
   }
 
   popover.addEventListener('input',(event) => {
@@ -16309,10 +16389,12 @@ var RestyleFlow = (() => {
     closePopover();
     closeVideoPreview();
     repaintEditor = null;
+    const swapped = dialog.open && $('.dialog-head strong',dialog)?.textContent!==title;
     dialog.className = kind;
     $('#dialog-content').innerHTML = '<header class="dialog-head"><strong>' + esc(title) + '</strong>' +
       iconButton('close','close-dialog','关闭') + '</header><div class="dialog-body">' + content + '</div>';
     if (!dialog.open) dialog.showModal();
+    else if (swapped) springIn($('.dialog-body',dialog),{x:40});
   }
 
   function openSettings() {
@@ -21429,6 +21511,7 @@ var RestyleFlow = (() => {
         ud.notice = '';
         rememberProvider(ud);
         renderUpdream();
+        springIn($('.provider-models',ud.generator ? popover : dialog) || $('#ud-form',dialog),{x:value==='video' ? 28 : -28});
         return loadUpdreamModels();
       case 'updream-refresh': return refreshUpdream(node);
       case 'updream-link': return openUpdreamLink(node);
@@ -21474,6 +21557,7 @@ var RestyleFlow = (() => {
       case 'library-tab':
         libraryCategory = value;
         renderPanel();
+        springIn($('#panel-grid'),{x:28});
         return loadPanelData();
       case 'library-upload':
         fileTarget = {library:true};
@@ -22538,9 +22622,12 @@ var RestyleFlow = (() => {
 
   function togglePanel(kind) {
     closePopover();
+    const switching = panelKind && panelKind!==kind;
     panelKind = panelKind===kind ? null : kind;
     libraryPickFor = null;
     renderPanel();
+    if (switching) springIn($('.panel-body',sidePanel),{y:24});
+    if (panelKind) springTiles(sidePanel);
     if (panelKind==='library' || panelKind==='history') loadPanelData();
   }
 

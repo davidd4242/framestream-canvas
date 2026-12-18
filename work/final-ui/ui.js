@@ -1579,8 +1579,13 @@
     renderBar();
   }
 
+  // 点卡片里的按钮时，旧卡片先关、新卡片在同一次点击里打开；记下旧卡片的位置，让新卡片从那里接着弹。
+  let closedCard = null;
+  const cardNow = () => ({kind:currentMenu.kind,id:currentMenu.id,rect:popover.getBoundingClientRect(),at:performance.now()});
+
   function closePopover() {
     const previous = currentMenu;
+    if (previous && !popover.hidden) closedCard = cardNow();
     currentMenu = null;
     popover.hidden = true;
     if (previous?.kind==='provider') {
@@ -1615,7 +1620,52 @@
       '<div class="sheet-body">' + html + '</div>';
   }
 
+  // ---- 弹簧切换 ----
+  // 曲线和时长统一取自样式表的 --spring / --spring-t。减弱动态效果或不支持 linear() 时直接到位。
+  const springTiming = () => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || !CSS.supports('transition-timing-function','linear(0, 1)')) return null;
+    const style = getComputedStyle(document.documentElement);
+    return {easing:style.getPropertyValue('--spring').trim(),duration:parseFloat(style.getPropertyValue('--spring-t'))*1000};
+  };
+
+  // 换内容：新内容从切换方向弹入。x 为正表示前进（从右来），为负表示返回。
+  function springIn(element,{x=0,y=0} = {}) {
+    const timing = element && springTiming();
+    if (!timing) return;
+    for (const item of element.getAnimations()) if (item.id==='spring-in') item.cancel();
+    element.animate([{transform:'translate(' + x + 'px,' + y + 'px)'},{transform:'none'}],{...timing,id:'spring-in'});
+    element.animate([{opacity:0},{opacity:1}],{duration:160,easing:'ease-out',id:'spring-in'});
+  }
+
+  // 卡片逐张弹入，间隔 18 毫秒，最多错开 10 张。
+  function springTiles(root) {
+    const timing = springTiming();
+    if (!timing) return;
+    [...root.querySelectorAll('.tile,.template-card')].forEach((item,index) => {
+      const delay = Math.min(index,10)*18;
+      item.animate([{transform:'translateY(14px)'},{transform:'none'}],{...timing,delay,fill:'backwards',id:'spring-in'});
+      item.animate([{opacity:0},{opacity:1}],{duration:160,delay,fill:'backwards',id:'spring-in'});
+    });
+  }
+
+  // 卡片换成另一张卡片：外框从旧的位置和大小弹到新的。中途再切换会从当时的画面接着走。
+  function springFrame(element,from) {
+    const timing = springTiming();
+    if (!timing) return;
+    for (const item of element.getAnimations()) item.finish();
+    const to = element.getBoundingClientRect();
+    if (Math.abs(from.left-to.left)+Math.abs(from.top-to.top)+Math.abs(from.width-to.width)+Math.abs(from.height-to.height)<2) return;
+    element.animate([
+      {transform:'translate(' + (from.left-to.left) + 'px,' + (from.top-to.top) + 'px)',width:from.width + 'px',height:from.height + 'px',maxHeight:'none',overflow:'hidden'},
+      {transform:'none',width:to.width + 'px',height:to.height + 'px',maxHeight:'none',overflow:'hidden'}
+    ],{...timing,id:'spring-frame'});
+  }
+  const stopFrame = (element) => { for (const item of element.getAnimations()) if (item.id==='spring-frame') item.cancel(); };
+  globalThis.CanvasSpring = Object.freeze({swap:springIn});
+
   function placeMenu(anchor, html, data) {
+    const before = !popover.hidden && currentMenu ? cardNow() : closedCard && performance.now()-closedCard.at<30 ? closedCard : null;
+    closedCard = null;
     if (currentMenu?.kind==='provider' && data.kind!=='provider') closePopover();
     currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
     const side = sheetSides[data.kind];
@@ -1628,11 +1678,18 @@
     if (data.kind==='provider') popover.setAttribute('aria-label','生成模型与规格');
     popover.hidden = false;
     positionPopover(anchor,data);
+    if (data.kind!=='mention') {
+      const swapped = before && (before.kind!==data.kind || before.id!==data.id);
+      if (before) springFrame(popover,before.rect);
+      if (swapped && headed) springIn($('.sheet-body',popover),{x:before.kind==='node-menu' ? 28 : data.kind==='node-menu' ? -28 : 0});
+      if (!before || swapped) springTiles(popover);
+    }
     // The @-mention list belongs to the text field and must not take focus from it.
     if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector(data.kind==='node-menu' ? '.tile' : '[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
   }
 
   function positionPopover(anchor,data) {
+    stopFrame(popover);
     if (sheetSides[data.kind]) {
       // 滑出卡片的位置全部由样式决定。
       for (const name of ['left','top','max-height']) popover.style.removeProperty(name);
@@ -1656,6 +1713,9 @@
     popover.style.left = left + 'px';
     popover.style.top = y + 'px';
     popover.classList.toggle('opens-up',y<box.top);
+    const within = (value,size) => Math.max(0,Math.min(size,value)) + 'px';
+    popover.style.setProperty('--ox',within((box.left+(box.right ?? box.left))/2-left,width));
+    popover.style.setProperty('--oy',within((box.top+box.bottom)/2-y,height));
   }
 
   popover.addEventListener('input',(event) => {
@@ -1907,10 +1967,12 @@
     closePopover();
     closeVideoPreview();
     repaintEditor = null;
+    const swapped = dialog.open && $('.dialog-head strong',dialog)?.textContent!==title;
     dialog.className = kind;
     $('#dialog-content').innerHTML = '<header class="dialog-head"><strong>' + esc(title) + '</strong>' +
       iconButton('close','close-dialog','关闭') + '</header><div class="dialog-body">' + content + '</div>';
     if (!dialog.open) dialog.showModal();
+    else if (swapped) springIn($('.dialog-body',dialog),{x:40});
   }
 
   function openSettings() {
@@ -7027,6 +7089,7 @@
         ud.notice = '';
         rememberProvider(ud);
         renderUpdream();
+        springIn($('.provider-models',ud.generator ? popover : dialog) || $('#ud-form',dialog),{x:value==='video' ? 28 : -28});
         return loadUpdreamModels();
       case 'updream-refresh': return refreshUpdream(node);
       case 'updream-link': return openUpdreamLink(node);
@@ -7072,6 +7135,7 @@
       case 'library-tab':
         libraryCategory = value;
         renderPanel();
+        springIn($('#panel-grid'),{x:28});
         return loadPanelData();
       case 'library-upload':
         fileTarget = {library:true};
@@ -8136,9 +8200,12 @@
 
   function togglePanel(kind) {
     closePopover();
+    const switching = panelKind && panelKind!==kind;
     panelKind = panelKind===kind ? null : kind;
     libraryPickFor = null;
     renderPanel();
+    if (switching) springIn($('.panel-body',sidePanel),{y:24});
+    if (panelKind) springTiles(sidePanel);
     if (panelKind==='library' || panelKind==='history') loadPanelData();
   }
 

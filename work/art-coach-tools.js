@@ -750,6 +750,7 @@
     S.renderedKey = S.detail === 'form' ? S.opId : S.jobId;
     S.scroll.scrollTop = keep ? top : 0;
     S.main.dataset.view = S.view;
+    if (!keep && S.dialog.open) globalThis.CanvasSpring?.swap(S.scroll, { x: 40 });
   }
 
   function renderWelcome() {
@@ -1343,12 +1344,12 @@
       case 'close': return requestClose();
       case 'keep-open': S.confirmClose = false; return renderBanner();
       case 'confirm-close': return close();
-      case 'tab': S.tab = value === 'jobs' ? 'jobs' : 'ops'; writeStore({ tab: S.tab }); renderBrowser(); return S.browser.querySelector('.act-search')?.focus();
-      case 'group': S.group = value; writeStore({ group: value }); return renderBrowser();
+      case 'tab': S.tab = value === 'jobs' ? 'jobs' : 'ops'; writeStore({ tab: S.tab }); renderBrowser(); globalThis.CanvasSpring?.swap(S.browseBody, { x: S.tab === 'jobs' ? 28 : -28 }); return S.browser.querySelector('.act-search')?.focus();
+      case 'group': S.group = value; writeStore({ group: value }); renderBrowser(); return globalThis.CanvasSpring?.swap(S.browseBody, { y: 20 });
       case 'op': return selectOp(value);
       case 'jump': S.tab = 'ops'; return selectOp(value);
       case 'job': return showJob(value);
-      case 'back': S.view = 'list'; S.main.dataset.view = 'list'; return S.browser.querySelector('[aria-current="true"]')?.focus();
+      case 'back': S.view = 'list'; S.main.dataset.view = 'list'; globalThis.CanvasSpring?.swap(S.browser, { x: -40 }); return S.browser.querySelector('[aria-current="true"]')?.focus();
       case 'retry-load': S.loads.abort(); S.loads = new AbortController(); return load();
       case 'refresh-jobs': return loadJobs();
       case 'run': return run();
