@@ -50,6 +50,8 @@ const seedFor = (title) => '#seed=' + Buffer.from(JSON.stringify({ title, fields
 
 // ---- in-page fetch mock (runs before the canvas scripts on every navigation) ----
 const mockScript = String.raw`(() => {
+  // 清单缓存只在专门的测试里跨页面保留
+  if (location.origin !== 'null' && location.pathname !== '/provider-cache/') { try { localStorage.removeItem('canvas-updream-cache'); } catch {} }
   const realFetch = window.fetch.bind(window);
   const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
   const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
@@ -107,8 +109,29 @@ const mockScript = String.raw`(() => {
     if (route === 'updream:projects') return json(200, { projects: [{ project_id: '123', name: 'Mock' }, { project_id: '456', name: 'Team', team_id: '789' }], page: 1, size: 50, total: 2 });
     if (route === 'updream:models') {
       const image = [{ value: 'image-exact', label: 'Exact image', ratios: ['16:9', '1:1'], default_ratio: '16:9', resolutions: ['1K', '2K'], default_resolution: '1K', max_ref_images: 2 }];
+      if (cfg.formats) image.push({ value: 'image-alpha', label: 'Alpha image', ratios: ['1:1'], resolutions: ['1K'], qualities: ['high'], supports_transparency: true, output_formats: ['png', 'gif'] },
+        { value: 'image-vector', label: 'Vector image', ratios: ['1:1'], resolutions: ['1K'], supports_transparency: true, output_formats: ['png', 'svg'] });
       const video = [{ value: 'video-exact', label: 'Exact video', durations: [5, 10], default_duration: 5, resolutions: ['720p'], generate_types: ['t2v', 'i2v'], supports_audio: true, default_audio: true }];
-      return json(200, { type: url.searchParams.get('type'), models: url.searchParams.get('type') === 'video' ? video : image });
+      if (cfg.core) {
+        const span = (min, max) => ({ min, max });
+        video.push({ value: 'video-modes', label: 'Modes', durations: [-1, 5], default_duration: 5, resolutions: ['720p'], generate_types: ['t2v', 'i2v', 'firstlast', 'ref2v', 'video_edit'],
+          operation_constraints: { first_last_frame: { images: span(1, 2) }, reference_to_video: { images: span(0, 9), audios: span(0, 3), videos: span(0, 5) } } });
+      }
+      const catalogue = { image, video,
+        audio: [{ value: 'tts', label: 'TTS', supports_voice: true, audio_formats: ['mp3', 'pcm'], default_format: 'mp3', emotions: ['happy'], speed_range: [0.5, 2], vol_range: [0.01, 10], pitch_range: [-12, 12], supports_reference_audio: false, max_reference_audios: 0 },
+          { value: 'seed', label: 'Seed', supports_voice: false, audio_formats: ['wav'], default_format: 'wav', supports_reference_audio: true, max_reference_audios: 3, supports_reference_image: true, max_ref_images: 1 }],
+        music: [{ value: 'music-2.6', label: 'Music 2.6', supports_instrumental: true, supports_lyrics: true, audio_formats: ['mp3'], default_format: 'mp3' }, { value: 'music-cover', label: 'Cover', audio_formats: ['mp3'] },
+          { value: 'mureka-9.6', label: 'Mureka', supports_instrumental: true, supports_reference_audio: true, max_reference_audios: 2, styles: ['pop', 'jazz'], min_duration: 120, max_duration: 300, audio_formats: ['mp3'] }],
+        text: [{ value: 'writer', label: 'Writer', supports_image: true, max_ref_images: 5 }] };
+      const type = url.searchParams.get('type');
+      return json(200, { type, models: catalogue[type], ...(type === 'audio' ? { voices: [{ label: '中文女声', lang: 'zh', voice_id: 'Sweet Lady', previewUrl: 'https://cdn.example.com/v.mp3' }] } : {}) });
+    }
+    if (route === 'updream:upload') {
+      const count = read('__uploads', 0) + 1;
+      write('__uploads', count);
+      if (cfg.uploadMode === 'fail') return json(502, { error: '上传状态未确认，请重新上传。' });
+      const audio = init.body.type.startsWith('audio/');
+      return json(200, { url: 'https://cdn.example.com/up-' + count + (audio ? '.mp3' : '.png'), assetId: String(count), type: audio ? 'audio' : 'image', name: url.searchParams.get('name') });
     }
     if (route === 'updream:prepare') {
       const tickets = read('__tickets', {});
@@ -117,7 +140,8 @@ const mockScript = String.raw`(() => {
       write('__tickets', tickets);
       const params = body.type === 'video' ? { duration: body.duration, resolution: body.resolution, generate_type: body.referenceUrls?.length ? 'i2v' : 't2v', audio: body.audio }
         : { num_images: 1, ratio: body.ratio, image_resolution: body.resolution, ...(body.referenceUrls?.length ? { reference_images: body.referenceUrls } : {}) };
-      return json(200, { ticket, expiresIn: cfg.expiresIn ?? 300, estimatedCredits: body.type === 'video' ? (cfg.estimate ?? 12) : null,
+      const planned = cfg.estimates?.[Object.keys(tickets).length - 1];
+      return json(200, { ticket, expiresIn: cfg.expiresIn ?? 300, estimatedCredits: planned !== undefined ? planned : body.type === 'video' ? (cfg.estimate ?? 12) : body.type === 'image' ? (cfg.imageEstimate ?? null) : null,
         request: { type: body.type, projectId: body.projectId, teamId: body.teamId || '', model: body.model, prompt: body.prompt, params } });
     }
     if (route === 'updream:submit') {
@@ -127,6 +151,8 @@ const mockScript = String.raw`(() => {
       if (!ticket?.open) return json(409, { error: '此 UPdream 确认凭证已使用或已过期。' });
       ticket.open = false;
       write('__tickets', tickets);
+      if (cfg.secondSubmit && read('__tasks', 0) === 1) return json(cfg.secondSubmit, { error: '第二次提交出错（测试）。' });
+      if (cfg.submitMode === 'rejected') return json(400, { error: 'UPdream 拒绝了参数，请核对项目和模型设置。原因：参考图无法读取（REF_IMAGE_INVALID）' });
       if (cfg.submitMode === 'unconfirmed') return json(504, { error: 'UPdream 提交状态未确认，请先到项目核对。请求标识 ' + body.ticket + '。' });
       const count = read('__tasks', 0) + 1;
       write('__tasks', count);
@@ -137,10 +163,21 @@ const mockScript = String.raw`(() => {
       const index = polls[url.searchParams.get('id')] = (polls[url.searchParams.get('id')] || 0) + 1;
       write('__polls', polls);
       const sequence = cfg.taskSequence || ['completed'];
-      return json(200, { taskId: url.searchParams.get('id'), status: sequence[Math.min(index, sequence.length) - 1], resultUrls: ['https://cdn.example.com/out.png'] });
+      return json(200, { taskId: url.searchParams.get('id'), status: cfg.statuses?.[url.searchParams.get('id')] || sequence[Math.min(index, sequence.length) - 1], resultUrls: ['https://cdn.example.com/out.png'], ...(cfg.resultText ? { resultText: cfg.resultText } : {}) });
     }
     if (route === 'updream:result') {
+      const file = cfg.results?.[url.searchParams.get('id')];
+      if (file) return realFetch(file);
       if (cfg.resultMode === '404') return json(404, { error: '未知的 UPdream 接口。' });
+      if (cfg.resultMode === 'svg') return new Response(cfg.resultSvg, { status: 200, headers: { 'Content-Type': 'image/svg+xml' } });
+      if (cfg.resultMode === 'audio') {
+        const rate = 8000, samples = rate * 2, bytes = new DataView(new ArrayBuffer(44 + samples));
+        const tag = (at, word) => [...word].forEach((letter, index) => bytes.setUint8(at + index, letter.charCodeAt(0)));
+        tag(0, 'RIFF'); bytes.setUint32(4, 36 + samples, true); tag(8, 'WAVEfmt '); bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true);
+        bytes.setUint32(24, rate, true); bytes.setUint32(28, rate, true); bytes.setUint16(32, 1, true); bytes.setUint16(34, 8, true); tag(36, 'data'); bytes.setUint32(40, samples, true);
+        for (let i = 0; i < samples; i++) bytes.setUint8(44 + i, 128);
+        return new Response(bytes.buffer, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+      }
       if (cfg.resultMode === 'video') return new Response(await makeWebm(), { status: 200, headers: { 'Content-Type': 'video/webm' } });
       return new Response(pngBytes(cfg.resultPng), { status: 200, headers: { 'Content-Type': 'image/png' } });
     }
@@ -148,6 +185,7 @@ const mockScript = String.raw`(() => {
   };
 })();`;
 
+const files = {};
 let sandbox, html, server, origin, chrome, cdp;
 
 class Page {
@@ -231,7 +269,7 @@ class Page {
 // Mock configuration lives in localStorage so it survives reloads; the call log too.
 const setMock = (config) => cdp.eval(`localStorage.setItem('__mock', ${JSON.stringify(JSON.stringify(config))}); true`);
 const calls = (route) => cdp.eval(`(JSON.parse(localStorage.getItem('__calls') || '[]')).filter((call) => call.route===${JSON.stringify(route)})`);
-const resetMock = (config = {}) => cdp.eval(`for (const key of ['__calls','__tickets','__tasks','__polls']) localStorage.removeItem(key); localStorage.setItem('__mock', ${JSON.stringify(JSON.stringify(config))}); true`);
+const resetMock = (config = {}) => cdp.eval(`for (const key of ['canvas-updream-cache','canvas-updream-project','__calls','__tickets','__tasks','__polls','__uploads']) localStorage.removeItem(key); localStorage.setItem('__mock', ${JSON.stringify(JSON.stringify(config))}); true`);
 const click = (selector) => cdp.eval(`(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('missing ' + ${JSON.stringify(selector)}); element.click(); return true; })()`);
 const text = (selector) => cdp.eval(`document.querySelector(${JSON.stringify(selector)})?.textContent || ''`);
 const toast = () => cdp.eval("document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent");
@@ -286,6 +324,10 @@ before(async () => {
   writeFileSync(resolve(sandbox, 'mask-wrong.png'), paint(32, 24, () => [255], 1));
   writeFileSync(resolve(sandbox, 'mask-rgba.png'), paint(W, H, (x) => (x < 32 ? [255, 255, 255, 255] : [0, 0, 0, 255])));
   server = createServer((request, response) => {
+    if (request.url.startsWith('/files/')) {
+      response.writeHead(200, { 'Content-Type': 'image/png' }).end(files[request.url.slice(7)]);
+      return;
+    }
     if (request.method === 'GET' && !request.url.startsWith('/api/') && !request.url.startsWith('/art-coach')) {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
       return;
@@ -297,7 +339,7 @@ before(async () => {
   origin = `http://127.0.0.1:${server.address().port}`;
   const profile = resolve(sandbox, 'profile');
   chrome = spawn(browser, [
-    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--headless=new', '--disable-gpu', '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--window-size=1440,900', 'about:blank',
   ], { stdio: 'ignore' });
   const portFile = resolve(profile, 'DevToolsActivePort');
@@ -344,13 +386,14 @@ test('提示词栏直接选择 UPdream 模型和规格，重载后按当前提�
   await cdp.until("!!document.querySelector('#popover .provider-model[data-value=image-exact]')", 'inline model choice');
   assert.equal(await cdp.eval("document.querySelector('#dialog').open"), false);
   await click('#popover .provider-model[data-value=image-exact]');
-  await cdp.until("!!document.querySelector('#popover #ud-project option[value=\"123\"]')");
-  await setField('#popover #ud-project','123','change');
-  await setField('#popover #ud-p-resolution','2K','change');
-  await setField('#popover #ud-p-ratio','1:1','change');
+  await cdp.until("!!document.querySelector('#popover .pv-card')");
+  assert.equal(await cdp.eval("document.querySelectorAll('#popover #ud-project, #popover #ud-team, #popover #ud-refs, #popover select').length"), 0, '没有项目、团队、参考图和下拉菜单');
+  assert.deepEqual(await cdp.eval("[...document.querySelectorAll('#popover [data-param=resolution] .pv-card')].map((e) => e.textContent)"), ['1K','2K'], '只列该模型支持的分辨率');
+  await click('#popover .pv-card[data-key=resolution][data-value="2K"]');
+  await click('#popover .pv-card[data-key=ratio][data-value="1:1"]');
   await click('#popover [data-action=provider-done]');
   assert.match(await text(provider), /Exact image/);
-  assert.match(await text('#prompt-bar .specs-pill'), /1:1 · 2K/);
+  assert.match(await text('#prompt-bar .pill-specs'), /1:1 · 2K/);
   assert.equal((await calls('updream:prepare')).length,0);
   await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'provider saved', 8000);
   await cdp.reload();
@@ -383,17 +426,59 @@ test('提示词栏视频规格跟随模型，切回本机后恢复原画布参�
   await click('#popover [data-action=ud-type][data-value=video]');
   await cdp.until("!!document.querySelector('.provider-model[data-value=video-exact]')");
   await click('#popover .provider-model[data-value=video-exact]');
-  await setField('#ud-project','123','change');
-  await setField('#ud-p-duration','10','change');
+  await click('#popover .pv-card[data-key=duration][data-value="10"]');
   await click('[data-action=provider-done]');
-  assert.match(await text('#prompt-bar .specs-pill'), /10 秒/);
+  assert.match(await text('#prompt-bar .pill-specs'), /10 秒/);
   await click('#prompt-bar [data-action=generate]');
   await cdp.until("!!document.querySelector('#popover [data-action=ud-submit]:enabled')");
   assert.match(await text('#popover [data-action=ud-submit]'), /12 积分/);
   await click('#popover [data-action=provider-local]');
   assert.match(await text('#prompt-bar .provider-pill'), /本机生图/);
-  assert.match(await text('#prompt-bar .specs-pill'), /9:16 · 4K/);
+  assert.match(await text('#prompt-bar .pill-specs'), /9:16 · 4K/);
   assert.equal((await calls('updream:submit')).length,0);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('提示词栏窗口：本机规格与模型同窗；清单只在打开画布时检查一次；连好的参考图在预估时自动上传，同图不重传', { skip, timeout: 60_000 }, async () => {
+  const seed = {title:'合并窗口',fields:{subject:'海边'},ratio:'9:16',resolution:'4K',references:[{name:'立绘',dataUrl:dataUrl(sourcePng)}]};
+  const link = origin + '/provider-cache/#seed=' + Buffer.from(JSON.stringify(seed)).toString('base64url');
+  const pill = '#prompt-bar .provider-pill';
+  const count = async (route) => (await calls('updream:' + route)).length;
+  await cdp.open(link);
+  await resetMock({imageEstimate:45});
+  await cdp.reload();
+  assert.equal(await count('status'), 0, '没用过 UPdream 时打开画布不启动 CLI');
+  await click(pill);
+  await cdp.until("!!document.querySelector('.provider-model')");
+  await click('#popover [data-action=set-ratio][data-value="1:1"]');
+  assert.match(await text('#prompt-bar .pill-specs'), /1:1 · 4K/);
+  assert.equal(await cdp.eval("document.querySelector('#popover [data-action=set-ratio][data-value=\"1:1\"]').getAttribute('aria-current')"), 'true', '本机规格留在同一窗口');
+  for (let i = 0; i < 3; i++) { await cdp.key('Escape','Escape',27).catch(() => {}); await cdp.eval("document.getElementById('popover').hidden || document.body.click()"); await click(pill); }
+  if (await cdp.eval("document.getElementById('popover').hidden")) await click(pill);
+  assert.equal(await cdp.eval("!!document.querySelector('.provider-model')"), true, '再次打开立即有清单');
+  assert.deepEqual([await count('status'), await count('models'), await count('projects')], [1,1,1], '重复打开不再检查');
+  await click('#popover .provider-model[data-value=image-exact]');
+  assert.match(await text('#popover'), /已连接 1 张参考图/);
+  assert.equal(await count('upload'), 0);
+  await click('#popover [data-action=ud-prepare]');
+  await cdp.until("!!document.querySelector('#popover [data-action=ud-submit]:enabled')");
+  assert.match(await text('#popover .ud-preview'), /Mock/, '确认前看得到项目名');
+  await click('#popover .pv-card[data-key=resolution][data-value="2K"]');
+  assert.equal(await cdp.eval("!!document.querySelector('#popover [data-action=ud-submit]:enabled')"), false, '改规格后旧凭证作废');
+  await click('#popover [data-action=ud-prepare]');
+  await cdp.until("!!document.querySelector('#popover [data-action=ud-submit]:enabled')");
+  assert.equal(await count('upload'), 1, '同一张只传一次');
+  const [,last] = await calls('updream:prepare');
+  assert.deepEqual(last.body.referenceUrls, ['https://cdn.example.com/up-1.png']);
+  assert.match(last.body.prompt, /^附图按以下顺序对应.*\n参考图 1：@[^\n]+（(角色|画风|构图|动作)参考[^\n]*）\n\n/, '送出的提示词写明参考图用途');
+  assert.doesNotMatch(last.body.prompt, /参考图 2/, '同图只算一张，编号与上传的地址一致');
+  assert.equal(await count('submit'), 0);
+  await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'saved', 8000);
+  await cdp.reload();
+  await cdp.until("JSON.parse(localStorage.getItem('__calls')).filter((c) => c.route==='updream:status').length===2", '重新打开画布时检查一次');
+  await click(pill);
+  assert.equal(await cdp.eval("!!document.querySelector('.provider-model')"), true, '检查期间也能直接用');
+  assert.equal(await count('status'), 2);
   assert.deepEqual(cdp.errors, []);
 });
 
@@ -558,7 +643,7 @@ test('UPdream 面板：读取项目与模型，参考地址只收公网 HTTPS，
   assert.equal(await cdp.eval(`document.querySelector('[data-action="ud-submit"]').disabled`), true, 'nothing to confirm before an estimate');
   await click('[data-action="ud-prepare"]');
   await cdp.until(`!document.querySelector('[data-action="ud-submit"]').disabled`, 'ticket ready');
-  assert.match(await text('.ud-preview'), /图片不提供预估，按 UPdream 实际扣费/);
+  assert.match(await text('.ud-preview'), /这次没有查到图片报价，按 UPdream 实际扣费/);
   assert.match(await text('.ud-preview'), /Mock · image-exact/);
   const [prepare] = await calls('updream:prepare');
   assert.deepEqual(prepare.body, { type: 'image', projectId: '123', model: 'image-exact', prompt: '雨夜站台，霓虹倒影',
@@ -633,8 +718,11 @@ test('UPdream 晚到响应：切换类型只采用最后一次模型目录；关
   await setField('#ud-prompt', '保留在草稿里的提示词');
   await click('[data-action="close-dialog"]');
 
+  // 已有缓存时重新打开不再检查；点「重新检查」才会重读。
   await setMock({ hold: ['updream:status'] });
   await openUpdreamPanel();
+  await panelReady('video-exact');
+  await click('[data-action="ud-recheck"]');
   await cdp.until(`/正在检查本机 UPdream CLI/.test(document.getElementById('ud-status').textContent)`, 'status loading');
   await click('[data-action="close-dialog"]');
   assert.equal(await cdp.eval(`window.__release('updream:status')`), 1);
@@ -703,5 +791,362 @@ test('UPdream 刷新后继续查询；结果载入失败给外链后备，重新
   const failed = `[...document.querySelectorAll('.node')].filter((item) => item.querySelector('.node-title')?.textContent.startsWith('UPdream 视频')).at(-1)`;
   await cdp.until(`/失败：UPdream 任务失败/.test(${failed}.querySelector('.node-foot').textContent) && /重新查询/.test(${failed}.querySelector('.node-foot').textContent)`, 'task failure', 15_000);
   assert.equal((await calls('updream:submit')).length, 3);
+  assert.deepEqual(cdp.errors, []);
+});
+
+// ---- 生成核心：视频方式、素材上传、语音、音乐、文本 ----
+const chooseType = async (type, model) => {
+  await click(`[data-action="ud-type"][data-value="${type}"]`);
+  await panelReady(model);
+  if (await cdp.eval("document.getElementById('ud-model').value") !== model) await setField('#ud-model', model, 'change');
+};
+const estimateDraft = async () => {
+  await cdp.until(`!document.querySelector('[data-action="ud-prepare"]').disabled`, 'prepare enabled: ' + await text('#ud-actions'));
+  await click('[data-action="ud-prepare"]');
+  await cdp.until(`!document.querySelector('[data-action="ud-submit"]').disabled`, 'ticket');
+  return (await calls('updream:prepare')).at(-1).body;
+};
+const nodeCard = (title) => `[...document.querySelectorAll('.node')].find((item) => item.querySelector('.node-title')?.textContent===${JSON.stringify(title)})`;
+
+test('UPdream 素材：从画布选图会上传并填好地址，同一张只传一次；首尾帧、多图参考按规则校验，换顺序和移除有效', { skip, timeout: 60_000 }, async () => {
+  await cdp.open(`${origin}/u1/${seedFor('UPdream 素材')}`);
+  await resetMock({ core: true });
+  await openUpdreamPanel();
+  await panelReady('image-exact');
+  await chooseType('video', 'video-modes');
+  assert.equal(await cdp.eval(`[...document.querySelectorAll('#ud-p-generateType option')].map((option) => option.value).join()`), 'auto,firstlast,ref2v', 'video editing is not offered');
+  assert.equal(await cdp.eval(`document.querySelector('#ud-p-duration option').textContent`), '自动');
+  await setField('#ud-prompt', '两帧之间平滑过渡');
+  await setField('#ud-p-generateType', 'firstlast', 'change');
+  await cdp.until(`/首尾帧需要 2 张图/.test(document.getElementById('ud-actions').textContent)`, 'two frames needed');
+  await click('[data-action="ud-pick"][data-value="images"]');
+  assert.equal((await calls('updream:upload')).length, 0, 'opening the picker uploads nothing');
+  await click('.ud-picker [data-action="ud-pick-node"]');
+  await cdp.until(`document.getElementById('ud-refs').value==='https://cdn.example.com/up-1.png'`, 'uploaded address');
+  const [upload] = await calls('updream:upload');
+  assert.deepEqual(upload.query, { project: '123', name: '立绘' });
+  await setField('#ud-refs', 'https://cdn.example.com/up-1.png\nhttps://cdn.example.com/last.png');
+  await cdp.until(`document.querySelectorAll('#ud-mats-images .ud-mat').length===2`, 'two rows');
+  assert.match(await text('#ud-mats-images'), /首帧立绘尾帧last\.png/);
+  await click('#ud-mats-images .ud-mat:nth-child(2) [data-action="ud-mat-up"]');
+  let body = await estimateDraft();
+  assert.equal(body.generateType, 'firstlast');
+  assert.deepEqual(body.referenceUrls, ['https://cdn.example.com/last.png', 'https://cdn.example.com/up-1.png']);
+  await click('#ud-mats-images [data-action="ud-mat-remove"]');
+  await cdp.until(`/参数已改动/.test(document.getElementById('ud-actions').textContent)`, 'old ticket dropped');
+  await setField('#ud-p-generateType', 'ref2v', 'change');
+  await setField('#ud-audio-refs', 'https://cdn.example.com/a.mp3');
+  body = await estimateDraft();
+  assert.deepEqual([body.generateType, body.referenceUrls, body.audioUrls], ['ref2v', ['https://cdn.example.com/up-1.png'], ['https://cdn.example.com/a.mp3']]);
+  await chooseType('image', 'image-exact');
+  await setField('#ud-refs', '', 'change');
+  await click('[data-action="ud-pick"][data-value="images"]');
+  await click('.ud-picker [data-action="ud-pick-node"]');
+  await cdp.until(`document.getElementById('ud-refs').value==='https://cdn.example.com/up-1.png'`, 'cached address');
+  assert.equal((await calls('updream:upload')).length, 1, 'the same picture is uploaded once per project');
+  assert.equal((await calls('updream:submit')).length, 0);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('UPdream 上传失败：显示原因、不改已有地址、不自动重传', { skip, timeout: 40_000 }, async () => {
+  await cdp.open(`${origin}/u2/${seedFor('UPdream 上传失败')}`);
+  await resetMock({ uploadMode: 'fail' });
+  await openUpdreamPanel();
+  await panelReady('image-exact');
+  await setField('#ud-refs', 'https://cdn.example.com/keep.png');
+  await click('[data-action="ud-pick"][data-value="images"]');
+  await click('.ud-picker [data-action="ud-pick-node"]');
+  await cdp.until(`/上传状态未确认/.test(document.getElementById('ud-actions').textContent)`, 'failure shown');
+  await sleep(300);
+  assert.equal((await calls('updream:upload')).length, 1);
+  assert.equal(await cdp.eval(`document.getElementById('ud-refs').value`), 'https://cdn.example.com/keep.png');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('UPdream 语音：必须选音色，参数按范围校验；结果可播放，刷新后仍在，也能当参考音频上传', { skip, timeout: 90_000 }, async () => {
+  await cdp.open(`${origin}/u3/${seedFor('UPdream 语音')}`);
+  await resetMock({ resultMode: 'audio' });
+  await openUpdreamPanel();
+  await panelReady('image-exact');
+  await chooseType('audio', 'tts');
+  assert.equal(await cdp.eval(`!!document.querySelector('.ud-materials')`), false, 'speech takes no references');
+  await setField('#ud-prompt', '你好，世界');
+  await cdp.until(`/请选择音色/.test(document.getElementById('ud-actions').textContent)`, 'voice needed');
+  await setField('#ud-x-voiceId', 'Sweet Lady', 'change');
+  await cdp.until(`!!document.querySelector('[data-action="ud-voice-preview"]')`, 'voice preview');
+  await setField('#ud-x-speed', '3');
+  await cdp.until(`/语速要在 0.5 到 2 之间/.test(document.getElementById('ud-actions').textContent)`, 'speed range');
+  await setField('#ud-x-speed', '1.2');
+  await setField('#ud-x-emotion', 'happy', 'change');
+  await sleep(50);
+  assert.equal(await cdp.eval(`[...document.querySelectorAll('#ud-x-format option')].map((option) => option.value).join()`), 'mp3', 'raw pcm cannot be played back');
+  assert.deepEqual(await estimateDraft(), { type: 'audio', projectId: '123', model: 'tts', prompt: '你好，世界', referenceUrls: [], format: 'mp3', voiceId: 'Sweet Lady', speed: 1.2, emotion: 'happy' });
+  assert.match(await text('.ud-preview'), /语音不提供预估，按 UPdream 实际扣费/);
+  await click('[data-action="ud-submit"]');
+  await cdp.until(`/已提交任务 task-1/.test(document.getElementById('ud-actions').textContent)`, 'submitted');
+  await click('[data-action="close-dialog"]');
+  const card = nodeCard('UPdream 语音 · tts');
+  await cdp.until(`!!${card}?.querySelector('.ud-play')`, 'audio card', 15_000);
+  assert.match(await cdp.eval(`${card}.querySelector('.node-foot').textContent`), /0:02 · UPdream 语音.*播放/);
+  await cdp.until(`document.getElementById('save-button').dataset.state==='saved'`, 'saved', 8000);
+  await cdp.reload();
+  await cdp.until(`!!${card}?.querySelector('.ud-play')`, 'audio survives a reload');
+  await cdp.eval(`${card}.querySelector('.node-foot [data-action="updream-play"]').click(); true`);
+  await cdp.until(`!!${card}.querySelector('.ud-sound.is-playing')`, 'playing');
+  await cdp.until(`!${card}.querySelector('.ud-sound.is-playing')`, 'stops at the end', 8000);
+  await openUpdreamPanel();
+  await panelReady('tts');
+  await setField('#ud-model', 'seed', 'change');
+  await click('[data-action="ud-pick"][data-value="audios"]');
+  await click('.ud-picker [data-action="ud-pick-node"]');
+  await cdp.until(`document.getElementById('ud-audio-refs').value==='https://cdn.example.com/up-1.mp3'`, 'audio uploaded');
+  const body = await estimateDraft();
+  assert.deepEqual([body.format, body.audioUrls, body.voiceId], ['wav', ['https://cdn.example.com/up-1.mp3'], undefined]);
+  await setField('#ud-refs', 'https://cdn.example.com/x.png');
+  await cdp.until(`/参考图和参考音频只能用一种/.test(document.getElementById('ud-actions').textContent)`, 'image or audio, not both');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('UPdream 音乐：歌词与纯音乐、曲风与参考用途随模型变化；翻唱模型标明暂不支持', { skip, timeout: 60_000 }, async () => {
+  await cdp.open(`${origin}/u4/${seedFor('UPdream 音乐')}`);
+  await resetMock({});
+  await openUpdreamPanel();
+  await panelReady('image-exact');
+  await chooseType('music', 'music-2.6');
+  await setField('#ud-prompt', '轻快的城市流行');
+  await cdp.until(`/请输入歌词，或打开「纯音乐」/.test(document.getElementById('ud-actions').textContent)`, 'lyrics needed');
+  await cdp.eval(`document.getElementById('ud-x-instrumental').click(); true`);
+  await cdp.until(`!document.getElementById('ud-x-lyrics')`, 'no lyrics for instrumentals');
+  assert.deepEqual(await estimateDraft(), { type: 'music', projectId: '123', model: 'music-2.6', prompt: '轻快的城市流行', lyrics: '', instrumental: true });
+  await cdp.eval(`document.getElementById('ud-x-instrumental').click(); true`);
+  await setField('#ud-model', 'music-cover', 'change');
+  await cdp.until(`/翻唱模型的参考音频参数没有公开/.test(document.getElementById('ud-actions').textContent)`, 'cover blocked');
+  await setField('#ud-model', 'mureka-9.6', 'change');
+  await cdp.eval(`document.querySelector('[data-udx="style"][value="jazz"]').click(); true`);
+  await sleep(50);
+  let body = await estimateDraft();
+  assert.deepEqual([body.styles, body.audioRefs, body.instrumental], [['jazz'], [], false]);
+  await setField('#ud-x-lyrics', '[Verse] 雨落在窗');
+  await setField('#ud-x-lyrics', '[Verse] 雨落在窗', 'change');
+  await cdp.until(`!!document.getElementById('ud-x-gender') && !document.querySelector('.ud-styles')`, 'lyrics mode fields');
+  await setField('#ud-audio-refs', 'https://cdn.example.com/a.mp3\nhttps://cdn.example.com/b.mid');
+  await cdp.until(`document.querySelectorAll('#ud-mats-audios select').length===2`, 'purposes');
+  await cdp.until(`/旋律参考只能单独使用/.test(document.getElementById('ud-actions').textContent)`, 'melody stands alone');
+  await setField('#ud-audio-refs', 'https://cdn.example.com/a.mp3');
+  await cdp.until(`/曲风参考和音乐描述只能用一种/.test(document.getElementById('ud-actions').textContent)`, 'style reference or prompt');
+  await setField('#ud-prompt', '');
+  body = await estimateDraft();
+  assert.deepEqual([body.prompt, body.audioRefs], ['', [{ url: 'https://cdn.example.com/a.mp3', purpose: 'reference' }]]);
+  assert.equal(body.styles, undefined);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('UPdream 文本：结果显示在卡片里，可存为文本节点；画布图片可作参考', { skip, timeout: 60_000 }, async () => {
+  await cdp.open(`${origin}/u5/${seedFor('UPdream 文本')}`);
+  await resetMock({ resultText: '一段<b>写好</b>的旁白' });
+  await openUpdreamPanel();
+  await panelReady('image-exact');
+  await chooseType('text', 'writer');
+  await setField('#ud-prompt', '给这张立绘写旁白');
+  await click('[data-action="ud-pick"][data-value="images"]');
+  await click('.ud-picker [data-action="ud-pick-node"]');
+  await cdp.until(`document.getElementById('ud-refs').value!==''`, 'picture attached');
+  assert.deepEqual(await estimateDraft(), { type: 'text', projectId: '123', model: 'writer', prompt: '给这张立绘写旁白', referenceUrls: ['https://cdn.example.com/up-1.png'] });
+  await click('[data-action="ud-submit"]');
+  await cdp.until(`/已提交任务 task-1/.test(document.getElementById('ud-actions').textContent)`, 'submitted');
+  await click('[data-action="close-dialog"]');
+  const card = nodeCard('UPdream 文本 · writer');
+  await cdp.until(`(${card}?.querySelector('.ud-text')?.textContent || '').includes('一段<b>写好</b>的旁白')`, 'escaped text result', 15_000);
+  assert.equal((await calls('updream:result')).length, 0, 'text needs no file download');
+  await cdp.eval(`${card}.querySelector('.node-foot [data-action="updream-text"]').click(); true`);
+  await cdp.until(`[...document.querySelectorAll('.node.text .note-preview, .node.note .note-preview')].some((item) => /写好/.test(item.textContent))`, 'text node');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('UPdream 图片报价：确认按钮显示积分；提交被拒时显示 UPdream 给的原因，不建节点也不重发', { skip, timeout: 40_000 }, async () => {
+  await cdp.open(`${origin}/u6/${seedFor('UPdream 图片报价')}`);
+  await resetMock({ imageEstimate: 60, submitMode: 'rejected' });
+  await openUpdreamPanel();
+  await panelReady('image-exact');
+  await setField('#ud-prompt', '雨夜站台');
+  await estimateDraft();
+  assert.match(await text('.ud-preview'), /预估 60 积分/);
+  assert.match(await text('[data-action="ud-submit"]'), /确认提交 · 60 积分/);
+  const nodes = (await cdp.nodes()).length;
+  await click('[data-action="ud-submit"]');
+  await cdp.until(`/参考图无法读取（REF_IMAGE_INVALID）/.test(document.getElementById('ud-actions').textContent)`, 'reason shown');
+  await sleep(300);
+  assert.equal((await calls('updream:submit')).length, 1);
+  assert.equal((await cdp.nodes()).length, nodes);
+  assert.equal(await cdp.eval(`document.querySelector('[data-action="ud-submit"]').disabled`), true);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('UPdream 输出格式：只有平台标明支持的模型能选透明 PNG 或 SVG；参数随节点保存；SVG 结果保留矢量源，含不支持内容时放预览', { skip, timeout: 60_000 }, async () => {
+  const card = (value) => `#popover .pv-card[data-key=outputFormat][data-value="${value}"]`;
+  const values = () => cdp.eval("[...document.querySelectorAll('#popover .pv-card[data-key=outputFormat]')].map((item) => item.dataset.value)");
+  const vector = '<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12"><path fill="#f00" d="M0 0h24v12H0z"/></svg>';
+  await cdp.open(`${origin}/fmt/${seedFor('输出格式')}`);
+  await resetMock({ formats: true, taskSequence: ['completed'], resultMode: 'svg', resultSvg: vector });
+  await cdp.reload();
+  await click('#prompt-bar .provider-pill');
+  await cdp.until("!!document.querySelector('.provider-model[data-value=image-vector]')");
+  await click('#popover .provider-model[data-value=image-exact]');
+  assert.deepEqual(await values(), [], '不支持的模型不显示');
+  await click('#popover .provider-model[data-value=image-alpha]');
+  assert.deepEqual(await values(), ['', 'transparent', 'fine']);
+  await click(card('transparent'));
+  assert.match(await text('#prompt-bar .pill-specs'), /透明 · 1:1 · 1K · 高/);
+  await click('#popover .provider-model[data-value=image-vector]');
+  assert.deepEqual(await values(), ['', 'transparent', 'fine', 'svg']);
+  await click(card(''));
+  await setField('#prompt-bar textarea[data-field=subject]', '一颗红色方块');
+  await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'saved', 8000);
+  await click('#prompt-bar [data-action=generate]');
+  await cdp.until("!!document.querySelector('#popover [data-action=ud-submit]:enabled')", 'default ticket');
+  assert.equal('outputFormat' in (await calls('updream:prepare')).at(-1).body, false, '默认不带参数');
+  for (const [format, source] of [['transparent', null], ['svg', vector]]) {
+    await click(card(format));
+    assert.equal(await cdp.eval("!!document.querySelector('#popover [data-action=ud-submit]:enabled')"), false, '换格式后旧凭证作废');
+    await click('#popover [data-action=ud-prepare]');
+    await cdp.until("!!document.querySelector('#popover [data-action=ud-submit]:enabled')", format);
+    assert.equal((await calls('updream:prepare')).at(-1).body.outputFormat, format);
+    if (!source) continue;
+    await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'saved', 8000);
+    await cdp.reload();
+    assert.match(await text('#prompt-bar .pill-specs'), /SVG/, '刷新后仍是 SVG');
+    await click('#prompt-bar [data-action=generate]');
+    await cdp.until("!!document.querySelector('#popover [data-action=ud-submit]:enabled')", 'after reload');
+    await click('#popover [data-action=ud-submit]');
+  }
+  const result = "[...document.querySelectorAll('.node')].find((item) => /UPdream 图片/.test(item.querySelector('.node-title')?.textContent))";
+  await cdp.until(`!!${result}?.querySelector('.node-media.has-image')`, 'svg result', 15_000);
+  assert.match(await cdp.eval(`${result}.textContent`), /1024 ?[×x] ?512 · SVG/);
+  await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'saved', 8000);
+  await cdp.reload();
+  assert.match(await cdp.eval(`${result}.textContent`), /· SVG/, '刷新后仍保留矢量源');
+  const styled = await cdp.eval(`(async () => { const real = window.fetch; window.fetch = async () => new Response('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><style>path{fill:red}</style><path d="M0 0h40v20H0z"/></svg>', { headers: { 'Content-Type': 'image/svg+xml' } });
+    try { const out = await window.CanvasRuntime.updream.result({ taskId: 'task-1', projectId: '123' }); return [out.svgSource, out.svgPreviewOnly, out.width, out.height, out.dataUrl.slice(0, 21)]; } finally { window.fetch = real; } })()`);
+  assert.deepEqual(styled, ['', true, 1024, 512, 'data:image/png;base64']);
+  assert.deepEqual(cdp.errors, []);
+});
+
+// 精细透明：FINE_PAIR 指向放有 white.png、black.png 的文件夹时，用真实的一对图代替合成图。
+function finePair() {
+  if (process.env.FINE_PAIR) return ['white', 'black'].map((name) => readFileSync(resolve(process.env.FINE_PAIR, name + '.png')));
+  const scene = (x, y) => {
+    const grain = ((x * 7 + y * 13) % 29) * 4 + ((x >> 3) + (y >> 3)) % 2 * 60;
+    if ((x - 90) ** 2 + (y - 128) ** 2 < 60 ** 2) return [[60 + grain, 90, 40 + grain / 2], 1];
+    if (x > 160 && x < 230 && y > 60 && y < 200) return [[200 - grain / 2, 60 + grain / 2, 180], 0.5];
+    return [[0, 0, 0], 0];
+  };
+  return [253, 6].map((ground) => paint(256, 256, (x, y) => { const [color, a] = scene(x, y); return [...color.map((v) => Math.round(v * a + ground * (1 - a))), 255]; }));
+}
+const fineResult = "[...document.querySelectorAll('.node')].find((item) => /UPdream 图片/.test(item.querySelector('.node-title')?.textContent))";
+async function fineStart(name, config) {
+  [files.white, files.black] = finePair();
+  files.shifted = paint(256, 256, (x) => [x * 91 % 256, x * 37 % 200, 80, 255]);
+  await cdp.open(`${origin}/${name}/${seedFor('精细透明')}`);
+  await resetMock({ formats: true, imageEstimate: 45, results: { 'task-1': '/files/white', 'task-2': '/files/black' }, ...config });
+  await cdp.eval("localStorage.removeItem('canvas-updream-fine')");
+  await cdp.reload();
+  await setField('#prompt-bar textarea[data-field=subject]', '撑透明伞的人');
+  await click('#prompt-bar .provider-pill');
+  await cdp.until("!!document.querySelector('.provider-model[data-value=image-alpha]')");
+  await click('#popover .provider-model[data-value=image-alpha]');
+  await click('#popover .pv-card[data-key=outputFormat][data-value=fine]');
+  assert.match(await text('#prompt-bar .pill-specs'), /精细透明 · 1:1/);
+  await click('#popover [data-action=ud-prepare]');
+  await cdp.until("!!document.querySelector('#popover [data-action=ud-submit]:enabled')", 'fine quote');
+}
+const fineText = () => cdp.eval(`${fineResult}?.textContent || ''`);
+const fineWait = (pattern, label) => cdp.until(`${pattern}.test(${fineResult}?.textContent || '')`, label, 20_000);
+
+test('精细透明：一次确认总价，依次出白底和黑底图，在本机合成半透明 PNG；刷新后仍在', { skip, timeout: 60_000 }, async () => {
+  await fineStart('fine', {});
+  assert.match(await text('#popover .ud-preview'), /预估 90 积分.*白底图（45）和黑底图（45）/);
+  const [first, second] = (await calls('updream:prepare')).map((call) => call.body);
+  assert.equal('outputFormat' in first, false);
+  assert.match(first.prompt, /撑透明伞的人[\s\S]*纯白色 #FFFFFF/);
+  assert.equal(second.referenceUrls.length, 1);
+  assert.equal((await calls('updream:submit')).length, 0, '确认前不提交');
+  await click('#popover [data-action=ud-submit]');
+  await fineWait('/精细透明/', 'composited');
+  const submits = await calls('updream:submit');
+  assert.equal(submits.length, 2);
+  const black = (await calls('updream:prepare'))[2].body;
+  assert.deepEqual([black.referenceUrls, black.model, black.ratio, black.projectId], [['https://cdn.example.com/out.png'], 'image-alpha', '1:1', first.projectId]);
+  assert.match(black.prompt, /纯黑色 #000000/);
+  await cdp.until(`${fineResult}.querySelector('.node-media img')?.naturalWidth > 0`, 'picture shown', 10_000);
+  const pixels = await cdp.eval(`(async () => { const image = new Image(); image.src = ${fineResult}.querySelector('.node-media img').src; await image.decode();
+    const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight; const g = canvas.getContext('2d'); g.drawImage(image, 0, 0);
+    const data = g.getImageData(0, 0, canvas.width, canvas.height).data; let clear = 0, half = 0, solid = 0; for (let i = 3; i < data.length; i += 4) data[i] < 3 ? clear++ : data[i] > 252 ? solid++ : half++;
+    const total = data.length / 4; return [clear / total, half / total, solid / total]; })()`);
+  assert.ok(pixels.every((share) => share > 0.05), JSON.stringify(pixels));
+  if (process.env.FINE_SHOT) writeFileSync(process.env.FINE_SHOT, Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'saved', 15_000);
+  await cdp.reload();
+  assert.match(await fineText(), /精细透明/);
+  await sleep(300);
+  assert.equal((await calls('updream:submit')).length, 2, '刷新后不再提交');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('精细透明：两张对不上时说明原因并保留白底图，不交出坏图', { skip, timeout: 60_000 }, async () => {
+  await fineStart('fine-off', { results: { 'task-1': '/files/white', 'task-2': '/files/shifted' } });
+  await click('#popover [data-action=ud-submit]');
+  await fineWait('/白底图（未合成透明）/', 'white kept');
+  assert.match(await toast(), /没有合成透明图，已保留白底图/);
+  assert.equal(await cdp.eval(`!!${fineResult}.querySelector('.node-media.has-image')`), true);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('精细透明：黑底图涨价时停下，按钮写明新积分，点了才提交', { skip, timeout: 60_000 }, async () => {
+  await fineStart('fine-price', { estimates: [45, 45, 60, 60] });
+  await click('#popover [data-action=ud-submit]');
+  await fineWait('/继续出黑底图 · 60 积分/', 'held');
+  assert.equal((await calls('updream:submit')).length, 1);
+  await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'saved', 8000);
+  await cdp.reload();
+  await sleep(500);
+  assert.match(await fineText(), /继续出黑底图 · 60 积分/);
+  assert.equal((await calls('updream:submit')).length, 1, '刷新不会自己提交');
+  await cdp.eval(`${fineResult}.querySelector('[data-action=retry]').click()`);
+  await fineWait('/精细透明/', 'composited');
+  assert.equal((await calls('updream:submit')).length, 2);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('精细透明：黑底图提交未确认时，重新查询和刷新都不会再提交；明确被拒则可由用户继续', { skip, timeout: 60_000 }, async () => {
+  await fineStart('fine-lost', { secondSubmit: 504 });
+  await click('#popover [data-action=ud-submit]');
+  await fineWait('/提交状态未确认/', 'unconfirmed');
+  assert.equal((await calls('updream:submit')).length, 2);
+  await cdp.eval(`${fineResult}.querySelector('[data-action=retry]').click()`);
+  await sleep(400);
+  await cdp.until("document.getElementById('save-button').dataset.state==='saved'", 'saved', 8000);
+  await cdp.reload();
+  await fineWait('/提交状态未确认/', 'still unconfirmed');
+  assert.equal((await calls('updream:submit')).length, 2);
+  await fineStart('fine-refused', { secondSubmit: 400 });
+  await click('#popover [data-action=ud-submit]');
+  await fineWait('/继续出黑底图 · 45 积分/', 'refused');
+  assert.equal((await calls('updream:submit')).length, 2);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('精细透明：黑底图任务失败退回白底图；同一张白底图已提交过黑底图时不重复提交；没有报价不给确认', { skip, timeout: 60_000 }, async () => {
+  await fineStart('fine-failed', { statuses: { 'task-2': 'failed' } });
+  await click('#popover [data-action=ud-submit]');
+  await fineWait('/继续出黑底图 · 45 积分/', 'black failed');
+  assert.match(await fineText(), /黑底图生成失败/);
+  await cdp.eval("localStorage.setItem('canvas-updream-fine', '[\"task-1\"]')");
+  await cdp.eval(`${fineResult}.querySelector('[data-action=retry]').click()`);
+  await fineWait('/已经提交过黑底图/', 'ledger');
+  assert.equal((await calls('updream:submit')).length, 2);
+  await fineStart('fine-unpriced', {});
+  await setMock({ formats: true, imageEstimate: null });
+  await click('#popover [data-action=ud-prepare]');
+  await cdp.until("/没有查到两张图的报价/.test(document.querySelector('#popover')?.textContent || '')", 'no quote');
   assert.deepEqual(cdp.errors, []);
 });

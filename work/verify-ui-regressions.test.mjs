@@ -281,7 +281,9 @@ before(async () => {
     }
     if (request.method === 'GET' && request.url === '/agent-models') {
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ defaultModel: 'gpt-test-a',
-        models: [{ id: 'gpt-test-a', label: 'GPT-Test-A', efforts: ['low', 'medium', 'high'], defaultEffort: 'low' }, { id: 'gpt-test-b', label: 'GPT-Test-B', efforts: ['medium', 'high'], defaultEffort: 'medium' }] }));
+        models: [{ id: 'gpt-test-a', label: 'GPT-Test-A', efforts: ['low', 'medium', 'high'], defaultEffort: 'low' }, { id: 'gpt-test-b', label: 'GPT-Test-B', efforts: ['medium', 'high'], defaultEffort: 'medium' },
+          ...(mock.claudeDown ? [] : [{ id: 'claude-test', label: 'Claude Test', provider: 'claude', efforts: ['low', 'high'], defaultEffort: 'high' }])],
+        providers: { codex: { available: true, error: '' }, claude: mock.claudeDown ? { available: false, error: '请先登录 Claude <官方> 账号。' } : { available: true, error: '' } } }));
       return;
     }
     if (request.method === 'GET') {
@@ -310,6 +312,7 @@ before(async () => {
       // 图层拆分第 1 步 / 脸部放大复识别：按图例上色的部位分区图。
       let promptText = '';
       try { promptText = JSON.parse(body).prompt || ''; } catch { promptText = body; }
+      try { mock.lastJob = JSON.parse(body); } catch { mock.lastJob = null; }
       if (mock.flowMode) {
         const mode=mock.flowMode;
         const job=JSON.parse(body);
@@ -365,6 +368,7 @@ before(async () => {
       mock.repaints++;
       let body = '';
       for await (const chunk of request) body += chunk;
+      try { mock.lastRepaint = JSON.parse(body); } catch { mock.lastRepaint = null; }
       if (mock.flowMode) {
         mock.flowMode.repaints.push(JSON.parse(body));
         response.writeHead(200,{'Content-Type':'image/png'}).end(Buffer.from(mock.flowMode.image.split(',')[1],'base64'));
@@ -381,8 +385,11 @@ before(async () => {
       return;
     }
     if (request.method === 'POST' && request.url === '/optimize-prompt' && mock.optimize) {
-      for await (const _chunk of request);
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      mock.optimizeBody = JSON.parse(raw);
       await mock.optimize;
+      if (mock.optimizeError) { response.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: mock.optimizeError })); return; }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ prompt: '优化后的提示词' }));
       return;
     }
@@ -420,7 +427,7 @@ before(async () => {
   origin = `http://127.0.0.1:${server.address().port}`;
   const profile = resolve(sandbox, 'profile');
   chrome = spawn(browser, [
-    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--headless=new', '--disable-gpu', '--enable-unsafe-swiftshader', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--window-size=1440,900', 'about:blank',
   ], { stdio: 'ignore' });
   const portFile = resolve(profile, 'DevToolsActivePort');
@@ -893,7 +900,7 @@ test('F6/F7/F8 the focused field survives refreshes, text paste is not an import
     document.querySelector('#popover button').click(); })()`);
   assert.equal(await cdp.eval("document.querySelector('#prompt-body textarea[data-field=\"subject\"]')===window.__field && document.activeElement===window.__field"), true, 'same focused textarea');
   assert.equal(await cdp.eval("[window.__field.selectionStart, window.__field.selectionEnd].join()"), '1,2');
-  assert.match(await cdp.eval("document.querySelector('#prompt-body [data-action=\"open-params\"]').textContent.trim()"), /4K/, 'the rest of the bar did update');
+  assert.match(await cdp.eval("document.querySelector('#prompt-body .provider-pill').textContent.trim()"), /4K/, 'the rest of the bar did update');
   // F7: pasting text into a field does not become an import.
   const prevented = await cdp.eval(`(() => { const data = new DataTransfer(); data.setData('text/plain', '粘贴的文字'); data.items.add(new File([new Uint8Array(4)], 'a.png', {type:'image/png'}));
     const event = new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}); window.__field.dispatchEvent(event); return event.defaultPrevented; })()`);
@@ -912,6 +919,50 @@ test('F6/F7/F8 the focused field survives refreshes, text paste is not an import
   assert.equal(await cdp.eval("document.querySelector('#prompt-body textarea[data-field=\"subject\"]').value"), '优化后的提示词');
   mock.optimize = null;
   assert.deepEqual(cdp.errors, []);
+});
+
+test('Agent models are grouped by provider and the prompt optimizer follows the sidebar model', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  const menu = async () => {
+    await cdp.eval("document.querySelector('#agent-tools [data-action=\"chat-model-menu\"]').click()");
+    await cdp.until("document.querySelector('#popover [data-value=\"gpt-test-b\"]')", 'model menu');
+    return cdp.eval("[...document.querySelectorAll('#popover .menu-title')].map((item) => item.textContent)");
+  };
+  const optimize = async () => {
+    mock.optimizeBody = null;
+    await selectNode('gen');
+    await cdp.eval("(() => { const field = document.querySelector('#prompt-body textarea[data-field=\"subject\"]'); field.value = '站台'; field.dispatchEvent(new Event('input', {bubbles:true})); document.querySelector('#prompt-body [data-action=\"optimize-prompt\"]').click(); })()");
+    for (let i = 0; i < 50 && !mock.optimizeBody; i++) await sleep(40);
+    await sleep(120);
+    return mock.optimizeBody;
+  };
+  try {
+    mock.optimize = Promise.resolve();
+    mock.claudeDown = true;
+    await cdp.open(`${origin}/providers/${boardSeed}`);
+    await cdp.eval("localStorage.removeItem('canvas-agent-chat'); document.getElementById('agent-toggle').click()");
+    await cdp.until("document.querySelector('#agent-tools [data-action=\"chat-model-menu\"]')?.textContent.includes('GPT-Test-A')", 'catalog');
+    assert.deepEqual(await menu(), ['Agent 模型', 'Codex', 'Claude']);
+    assert.equal(await cdp.eval("document.querySelector('#popover .agent-provider-note').textContent"), '请先登录 Claude <官方> 账号。');
+    mock.claudeDown = false;
+    await cdp.eval("document.querySelector('#popover [data-action=\"reload-agent-models\"]').click()");
+    await sleep(200);
+    await cdp.eval("document.getElementById('popover').hidden || document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))");
+    if (!await cdp.eval("Boolean(document.querySelector('#popover [data-value=\"claude-test\"]'))")) await menu();
+    assert.equal(await cdp.eval("document.querySelectorAll('#popover .agent-provider-note').length"), 0);
+    assert.deepEqual(await optimize(), { prompt: '站台' }, 'automatic leaves the choice to the server');
+    await menu();
+    await cdp.eval("document.querySelector('#popover [data-value=\"claude-test\"]').click()");
+    assert.match(await cdp.eval("document.getElementById('agent-tools').textContent"), /Claude Test.*推理 高/s);
+    assert.deepEqual(await optimize(), { prompt: '站台', model: 'claude-test' });
+    mock.optimizeError = 'Claude 登录已失效。';
+    await optimize();
+    assert.match(await cdp.eval("document.getElementById('toast').textContent"), /Claude 登录已失效。 已改用本地文字润色/);
+    assert.deepEqual(cdp.errors, []);
+  } finally {
+    mock.optimize = null; mock.optimizeError = ''; mock.claudeDown = false;
+    await cdp.eval("localStorage.removeItem('canvas-agent-chat'); document.querySelector('#app.agent-open') && document.getElementById('agent-toggle').click()");
+  }
 });
 
 test('⌘C on a node replaces the system clipboard, so ⌘V pastes that node and not an older copied image', { skip, timeout: 40_000 }, async () => {
@@ -1838,7 +1889,7 @@ test('M4 自定义清单自动切自定义、小地图不遮挡、引线标注�
 });
 
 // ================= 第三轮：相机滚轮、编辑模式、魔棒、快捷键、侧栏停靠、图层视图、统一风格 =================
-const wheelState = () => cdp.eval(`(() => { const out = {}; for (const slot of document.querySelectorAll('#popover .wheel-slot')) { const sel = slot.querySelector('.wheel-item[aria-selected="true"]'); out[slot.dataset.key] = sel ? sel.dataset.value : null; } return out; })()`);
+const wheelState = () => cdp.eval(`(() => { const out = {}; for (const slot of document.querySelectorAll('#popover .wheel-slot')) { const sel = slot.querySelector('.wheel-item[aria-selected="true"]'); out[slot.dataset.key] = sel ? sel.dataset.value : null; } for (const dial of document.querySelectorAll('#popover .dial')) { const text = dial.querySelector('output').textContent; out[dial.dataset.key] = text === '不指定' ? '' : text; } return out; })()`);
 const cameraPill = () => cdp.eval("document.querySelector('#prompt-bar [data-action=\"camera-menu\"] span').textContent");
 async function wheelOn(selector, deltaY) {
   const box = await boxOf(selector);
@@ -1846,13 +1897,13 @@ async function wheelOn(selector, deltaY) {
   await sleep(350);
 }
 
-test('N1 相机控制是 4 列滚轮选择器：滚轮每格一项、「不指定」取消、点击/拖动/键盘、整个弹层只算一个撤销步骤、无横向滚动条', { skip, timeout: 40_000 }, async () => {
+test('N1 相机控制：机身与镜头是滚轮，焦段与光圈是无级刻度；滚动/拖动/点击/键盘、「不指定」取消、整个弹层只算一个撤销步骤、无横向滚动条', { skip, timeout: 40_000 }, async () => {
   await cdp.viewport(1440, 900);
   await cdp.open(`${origin}/n1/${boardSeed}`);
   await selectNode('gen');
   assert.equal(await cameraPill(), '摄影机控制');
   await clickIn('#prompt-bar [data-action="camera-menu"]');
-  await cdp.until("document.querySelectorAll('#popover .wheel').length===4", 'four wheels');
+  await cdp.until("document.querySelectorAll('#popover .wheel').length===2 && document.querySelectorAll('#popover .dial').length===2", 'four wheels');
   assert.deepEqual(await wheelState(), { body: '', lens: '', focal: '', aperture: '' }, '初始全部「不指定」');
   const layout = await cdp.eval(`(() => {
     const pop = document.getElementById('popover');
@@ -1875,18 +1926,39 @@ test('N1 相机控制是 4 列滚轮选择器：滚轮每格一项、「不指�
   await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', 100);
   assert.equal((await wheelState()).body, 'ARRI Alexa 35');
   assert.match(await cameraPill(), /ARRI/);
-  // 焦段：点击某一项滚到中间并选中
-  await cdp.eval("document.querySelector('#popover .wheel-slot[data-key=\"focal\"] .wheel-item[data-value=\"50mm\"]').click()");
+  // 焦段：点标数字的刻度会对准它；方向键每次 1mm；滚轮连续走
+  const track = (key) => `#popover .dial[data-key="${key}"] .dial-track`;
+  await cdp.eval(`document.querySelector('${track('focal')}').focus()`);
+  await cdp.key('ArrowDown', 'ArrowDown', 40);
+  assert.equal((await wheelState()).focal, '41mm', '从 40mm 起按 1mm 走');
+  const mark = await cdp.eval(`(() => { const b = [...document.querySelectorAll('${track('focal')} b')].find((e) => e.textContent === '50').getBoundingClientRect(); return { x: b.left + 8, y: b.top }; })()`);
+  await cdp.mouse('mousePressed', mark.x, mark.y + 4); await cdp.mouse('mouseReleased', mark.x, mark.y + 4);
   await sleep(500);
-  assert.equal((await wheelState()).focal, '50mm');
-  // 鼠标拖动列：向上拖约两格
-  const aperture = await boxOf('#popover .wheel-slot[data-key="aperture"] .wheel');
-  const from = { x: aperture.x + aperture.w / 2, y: aperture.y + aperture.h / 2 + 30 };
+  assert.equal((await wheelState()).focal, '50mm', '点刻度附近对准标数');
+  await wheelOn(track('focal'), 100);
+  const focal = parseInt((await wheelState()).focal, 10);
+  assert.ok(focal > 50 && focal < 85, `滚一下只走一小段：${focal}`);
+  // 光圈：拖动时连续取值，能停在标准档之间
+  const aperture = await boxOf(track('aperture'));
+  const from = { x: aperture.x + aperture.w / 2, y: aperture.y + aperture.h / 2 }, seen = new Set();
   await cdp.mouse('mousePressed', from.x, from.y);
-  for (let i = 1; i <= 6; i++) { await cdp.mouse('mouseMoved', from.x, from.y - i * 11); await sleep(20); }
-  await cdp.mouse('mouseReleased', from.x, from.y - 66);
-  await sleep(500);
-  assert.notEqual((await wheelState()).aperture, '', '拖动后光圈选中了某一项');
+  for (let i = 1; i <= 8; i++) { await cdp.mouse('mouseMoved', from.x, from.y + i * 7); await sleep(20); seen.add((await wheelState()).aperture); }
+  await sleep(120);
+  await cdp.mouse('mouseReleased', from.x, from.y + 56);
+  await sleep(300);
+  assert.ok(seen.size >= 6, `拖动中数值连续变化：${[...seen]}`);
+  assert.match((await wheelState()).aperture, /^f\/[23]\.\d$/);
+  assert.match(await cameraPill(), /ARRI/);
+  const written = await cdp.eval("document.querySelector('#popover .dial[data-key=\"aperture\"] .dial-track').getAttribute('aria-valuetext')");
+  assert.equal(written, (await wheelState()).aperture);
+  // 单独清除一项，不影响另一项；Delete 只清数值，不会删掉节点
+  await clickIn('#popover .dial[data-key="aperture"] .dial-clear');
+  assert.equal((await wheelState()).aperture, '');
+  assert.equal((await wheelState()).focal, `${focal}mm`);
+  await cdp.eval(`document.querySelector('${track('focal')}').focus()`);
+  await cdp.key('Delete', 'Delete', 46);
+  assert.equal((await wheelState()).focal, '');
+  assert.equal(await cdp.eval("Boolean(document.querySelector('#prompt-bar [data-action=\"camera-menu\"]')) && !document.getElementById('popover').hidden"), true, '节点与面板都还在');
   // 键盘：焦点在镜头列，↓ 换一项，← 换到机身列
   await cdp.eval("document.querySelector('#popover .wheel-slot[data-key=\"lens\"] .wheel').focus()");
   await cdp.key('ArrowDown', 'ArrowDown', 40);
@@ -1894,6 +1966,12 @@ test('N1 相机控制是 4 列滚轮选择器：滚轮每格一项、「不指�
   assert.equal((await wheelState()).lens, 'Cooke S4');
   await cdp.key('ArrowLeft', 'ArrowLeft', 37);
   assert.equal(await cdp.eval("document.activeElement.closest('.wheel-slot')?.dataset.key"), 'body');
+  // 四列并排，刻度列也能用 ←→ 切换
+  const tops = await cdp.eval("[...document.querySelectorAll('#popover .wheel, #popover .dial-track')].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.height)]; })");
+  assert.equal(tops.length, 4); assert.equal(new Set(tops.map(String)).size, 1, `四列同一高度：${tops}`);
+  await cdp.eval(`document.querySelector('${track('focal')}').focus()`);
+  await cdp.key('ArrowLeft', 'ArrowLeft', 37);
+  assert.equal(await cdp.eval("document.activeElement.closest('.wheel-slot')?.dataset.key"), 'lens');
   // 「不指定」= 取消：机身滚回第一项
   await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', -100);
   assert.equal((await wheelState()).body, '', '滚回「不指定」清除机身');
@@ -1906,7 +1984,8 @@ test('N1 相机控制是 4 列滚轮选择器：滚轮每格一项、「不指�
   // 再选一次，Esc 关闭；整个弹层会话只算一个撤销步骤
   await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', 100);
   await wheelOn('#popover .wheel-slot[data-key="lens"] .wheel', 100);
-  await wheelOn('#popover .wheel-slot[data-key="focal"] .wheel', 100);
+  await wheelOn(track('focal'), 100);
+  await wheelOn(track('focal'), 100);
   assert.match(await cameraPill(), /ARRI/);
   await cdp.key('Escape', 'Escape', 27);
   assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true, 'Esc 关闭弹层');
@@ -1925,8 +2004,54 @@ test('N1 相机控制是 4 列滚轮选择器：滚轮每格一项、「不指�
   await cdp.open(`${origin}/n1b/${boardSeed}`);
   await selectNode('gen');
   await clickIn('#prompt-bar [data-action="camera-menu"]');
-  await cdp.until("document.querySelectorAll('#popover .wheel').length===4", 'wheels at 375');
+  await cdp.until("document.querySelectorAll('#popover .wheel').length===2 && document.querySelectorAll('#popover .dial').length===2", 'wheels at 375');
   assert.equal(await cdp.eval("(() => { const pop = document.getElementById('popover'); const box = pop.getBoundingClientRect(); return pop.scrollWidth <= pop.clientWidth && box.left >= 0 && box.right <= innerWidth; })()"), true, '375 下弹层不横向溢出');
+  await cdp.viewport(1440, 900);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('N1b 摄影机预览卡片：贴在面板旁且不重叠、未指定时是基本画面、每一项都会改变画面、清除后还原、随面板关闭', { skip, timeout: 60_000 }, async () => {
+  const boxes = () => cdp.eval("(() => { const b = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; }; return { card: b('camera-preview'), pop: b('popover'), w: innerWidth, h: innerHeight, hidden: document.getElementById('camera-preview').hidden }; })()");
+  const apart = ({ card, pop, w, h }) => {
+    assert.ok(card.l >= 0 && card.t >= 0 && card.r <= w && card.b <= h, `卡片在窗口内：${JSON.stringify(card)}`);
+    assert.ok(card.l >= pop.r || card.r <= pop.l || card.t >= pop.b || card.b <= pop.t, '卡片不压住滚轮面板');
+  };
+  // 重画后立刻读像素，再与上一张比较平均差
+  const grab = async (camera) => cdp.eval(`(() => { const P = CanvasCameraPreview, c = window.__cam ||= document.createElement('canvas'), r = window.__camR ||= P.renderer(c); const ok = r.draw(P.settings(${JSON.stringify(camera)}), 240, 160); if (!ok) return null;
+    const k = document.createElement('canvas'); k.width = 60; k.height = 40; const x = k.getContext('2d'); x.drawImage(c, 0, 0, 60, 40); return [...x.getImageData(0, 0, 60, 40).data]; })()`);
+  const apartBy = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/n1cam/${boardSeed}`);
+  await selectNode('gen');
+  await clickIn('#prompt-bar [data-action="camera-menu"]');
+  await cdp.until("!document.getElementById('camera-preview').hidden", 'preview card');
+  await sleep(800);
+  apart(await boxes());
+  const title = () => cdp.eval("document.querySelector('#camera-preview strong').textContent");
+  assert.equal(await title(), '基本预览');
+  if (await cdp.eval("document.querySelector('#camera-preview .cp-empty').hidden")) {
+    const base = await grab({});
+    assert.equal(apartBy(base, await grab({})), 0, '同一组设定画面一致');
+    for (const camera of [{ body: 'ARRI Alexa 35' }, { body: 'RED V-Raptor' }, { lens: 'Cooke S4' }, { lens: 'Panavision C 系列' }, { focal: '16mm' }, { focal: '135mm' }, { aperture: 'f/1.4' }]) assert.ok(apartBy(base, await grab(camera)) > 1, `画面有变化：${JSON.stringify(camera)}`);
+  }
+  await wheelOn('#popover .dial[data-key="focal"] .dial-track', 100);
+  await sleep(500);
+  assert.match(await title(), /^4\dmm$/);
+  await clickIn('#camera-preview');
+  assert.equal((await boxes()).hidden, false, '点卡片不会关闭面板');
+  await clickIn('#popover [data-action="camera-clear-all"]');
+  await sleep(500);
+  assert.equal(await title(), '基本预览', '清除全部后回到基本画面');
+  await cdp.key('Escape', 'Escape', 27);
+  assert.equal((await boxes()).hidden, true, '随面板关闭');
+  await cdp.viewport(375, 812);
+  await cdp.open(`${origin}/n1cam375/${boardSeed}`);
+  await selectNode('gen');
+  await clickIn('#prompt-bar [data-action="camera-menu"]');
+  await cdp.until("document.querySelectorAll('#popover .wheel').length===2 && document.querySelectorAll('#popover .dial').length===2", 'wheels at 375');
+  await sleep(800);
+  const small = await boxes();
+  if (!small.hidden) apart(small);
   await cdp.viewport(1440, 900);
   assert.deepEqual(cdp.errors, []);
 });
@@ -2230,8 +2355,8 @@ test('N8 评审修正：四个工具图标各不相同、相机四列等宽单�
   await cdp.open(`${origin}/n8/${boardSeed}`);
   await selectNode('gen');
   await clickIn('#prompt-bar [data-action="camera-menu"]');
-  await cdp.until("document.querySelectorAll('#popover .wheel').length===4", 'wheels');
-  const cam = await cdp.eval(`(() => { const w = [...document.querySelectorAll('#popover .wheel-slot')].map((e) => Math.round(e.getBoundingClientRect().width));
+  await cdp.until("document.querySelectorAll('#popover .wheel').length===2 && document.querySelectorAll('#popover .dial').length===2", 'wheels');
+  const cam = await cdp.eval(`(() => { const w = [...document.querySelectorAll('#popover .wheel-slot, #popover .dial-slot')].map((e) => Math.round(e.getBoundingClientRect().width));
     const pop = document.getElementById('popover').getBoundingClientRect();
     const bands = getComputedStyle(document.querySelector('#popover .wheel-row'), '::before');
     const slotBorders = [...document.querySelectorAll('#popover .wheel-slot, #popover .wheel')].some((e) => parseFloat(getComputedStyle(e).borderLeftWidth) > 0 || getComputedStyle(e, '::before').content !== 'none');
@@ -2301,7 +2426,7 @@ test('N5 第三轮截图：编辑模式 / 图层视图 / 相机滚轮（1440、7
     await cdp.open(`${origin}/camshot${w}/${boardSeed}`);
     await selectNode('gen');
     await clickIn('#prompt-bar [data-action="camera-menu"]');
-    await cdp.until("document.querySelectorAll('#popover .wheel').length===4", 'wheels');
+    await cdp.until("document.querySelectorAll('#popover .wheel').length===2 && document.querySelectorAll('#popover .dial').length===2", 'wheels');
     await wheelOn('#popover .wheel-slot[data-key="body"] .wheel', 100);
     await shot(`camera-${w}`);
   }
@@ -2595,7 +2720,10 @@ test('W1 图像识别：结果显示在原卡片、不新增文本卡；正文�
   await wheelAt(cx, cy, 600);
   assert.equal(await zoomValue(), zoom0, '滚到头后继续滚也不缩放画布');
   assert.equal(await cdp.eval(`document.querySelector('${visionCard}').style.getPropertyValue('--fade-bottom')`), '0px', '到底后无底部渐隐');
-  await wheelAt(1300, 700, -240);
+  // 前面的测试可能留着 Agent 面板，先找一个确实是空白画布的位置。
+  const blank = await cdp.eval("(() => { for (let y = 780; y > 80; y -= 40) for (let x = 1400; x > 40; x -= 40) { const e = document.elementFromPoint(x, y); if (e?.id === 'canvas') return [x, y]; } return null; })()");
+  assert.ok(blank, '找到空白画布');
+  await wheelAt(...blank, -240);
   assert.notEqual(await zoomValue(), zoom0, '在空白画布上滚轮仍然缩放');
   await cdp.eval("document.getElementById('zoom-slider').value = 100; document.getElementById('zoom-slider').dispatchEvent(new Event('input', { bubbles: true }))");
   await sleep(200);
@@ -3085,4 +3213,190 @@ test('画风迁移记账在并发、取消、限流和中断后恢复', {skip}, 
   })()`);
   assert.deepEqual(outcome,{calls:3,concurrent:true,active:{partition:0,generate:1,repaint:0,total:1,unknown:0,pending:1},
     total:3,generation:2,repaint:1,unknown:1,skipped:2,fresh:0});
+});
+
+// ---- 图片工具：更多编辑 ----
+const openTool = async (kind, type = 'ref') => {
+  // 新结果会把画面带过去，先缩放回全部节点再点。
+  await cdp.eval("document.querySelector('[data-action=\"fit\"]').click()");
+  await sleep(350);
+  await selectNode(type);
+  await cdp.eval(`document.querySelector('.node.${type} [data-action="image-edit"]').click()`);
+  await cdp.until("document.querySelector('#popover [data-action=\"image-tool\"]')", 'edit menu');
+  await cdp.eval(`document.querySelector('#popover [data-action="image-tool"][data-value="${kind}"]').click()`);
+  await cdp.until("document.getElementById('dialog').open", kind + ' dialog');
+};
+const runTool = () => cdp.eval("document.querySelector('#dialog [data-action=\"it-run\"]').click()");
+const setTool = (key, value) => cdp.eval(`(() => { const field = document.querySelector('#dialog [data-it="${key}"]'); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+const cardCount = () => cdp.eval("document.querySelectorAll('.node[data-node]').length");
+const pngSize = (url) => { const bytes = Buffer.from(url.split(',')[1], 'base64'); return [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]; };
+
+test('T1 切分、调色板、拼图：本机完成、0 次调用、结果是新节点、⌘Z 可撤销', { skip, timeout: 60_000 }, async () => {
+  mock.mode = 'ok';
+  await cdp.open(`${origin}/t1/${characterSeed}`);
+  const calls = [mock.requests, mock.repaints], start = await cardCount();
+  await openTool('split');
+  await cdp.eval("document.querySelector('#dialog [data-key=\"grid\"][data-value=\"2x2\"]').click()");
+  assert.equal(await cdp.eval("document.querySelectorAll('#dialog .it-cell').length"), 4);
+  await cdp.eval("document.querySelector('#dialog .it-cell').click()");
+  assert.match(await cdp.eval("document.querySelector('#dialog [data-action=\"it-run\"]').textContent"), /切成 3 张/);
+  await runTool();
+  await cdp.until(`document.querySelectorAll('.node[data-node]').length===${start + 3}`, 'three pieces');
+  assert.equal(await cdp.eval("[...document.querySelectorAll('.node.ref .node-foot span')].filter((item) => item.textContent==='128 × 192').length"), 3);
+  await cdp.eval("document.getElementById('canvas').focus()");
+  // 切出的三张保持选中，可以直接拼回一张
+  await cdp.eval("document.querySelector('.group-bar [data-group=\"collage\"]').click()");
+  await cdp.until("document.querySelector('#dialog .it-preview canvas')?.width>300", 'collage preview');
+  assert.equal(await cdp.eval("document.querySelectorAll('#dialog .it-picks [aria-pressed=\"true\"]').length"), 3);
+  await setTool('gap', '0');
+  await setTool('columns', '3');
+  await runTool();
+  await cdp.until(`document.querySelectorAll('.node[data-node]').length===${start + 4}`, 'collage');
+  assert.ok(await cdp.eval("[...document.querySelectorAll('.node.ref .node-foot span')].some((item) => item.textContent==='2046 × 1023')"));
+  await cdp.eval("document.getElementById('canvas').focus()");
+  await cdp.key('z', 'KeyZ', 90, 4);
+  await cdp.key('z', 'KeyZ', 90, 4);
+  await cdp.until(`document.querySelectorAll('.node[data-node]').length===${start}`, 'undone');
+  await openTool('palette');
+  await cdp.until("document.querySelectorAll('#dialog .it-palette button').length>=4", 'palette');
+  assert.equal(await cdp.eval("document.querySelector('#dialog .it-palette button').dataset.value"), '#ffffff');
+  assert.ok(await cdp.eval("[...document.querySelectorAll('#dialog .it-palette button')].some((item) => item.dataset.value==='#7a4a2b')"));
+  await runTool();
+  await cdp.until(`document.querySelectorAll('.node[data-node]').length===${start + 1}`, 'palette card');
+  assert.deepEqual([mock.requests, mock.repaints], calls, '没有调用模型');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('T2 扩图与擦除：各 1 次 /repaint，扩图送出放大的画框，擦除不必写提示词，原图不变', { skip, timeout: 60_000 }, async () => {
+  mock.mode = 'ok';
+  await cdp.open(`${origin}/t2/${characterSeed}`);
+  const before = mock.repaints, start = await cardCount();
+  await openTool('outpaint');
+  await cdp.eval("document.querySelector('#dialog [data-key=\"ratio\"][data-value=\"same\"]').click()");
+  assert.equal(await cdp.eval("document.querySelector('#dialog [data-action=\"it-run\"]').disabled"), true, '画框没变大时不能提交');
+  await cdp.eval("document.querySelector('#dialog [data-key=\"ratio\"][data-value=\"1:1\"]').click()");
+  // 拖动原图到最左边
+  const frame = await cdp.eval("(() => { const box = document.querySelector('#dialog .it-frame').getBoundingClientRect(); return {x:box.x+box.width/2,y:box.y+box.height/2}; })()");
+  await cdp.drag(frame, -400, 0);
+  assert.equal(await cdp.eval("document.querySelector('#dialog .it-source').style.left"), '0%');
+  await runTool();
+  await cdp.until("[...document.querySelectorAll('.node.output .node-foot span')].length===1", 'outpaint result');
+  for (let i = 0; i < 50 && mock.repaints === before; i++) await sleep(50);
+  assert.equal(mock.repaints, before + 1);
+  assert.deepEqual(pngSize(mock.lastRepaint.source.dataUrl), [charH, charH]);
+  assert.deepEqual(pngSize(mock.lastRepaint.mask.dataUrl), [charH, charH]);
+  assert.match(mock.lastRepaint.prompt, /向外延伸/);
+  await cdp.until("/扩图完成/.test(document.getElementById('toast').textContent)", 'outpaint done');
+  await openTool('erase');
+  const overlay = await cdp.eval("(() => { const box = document.querySelector('#dialog .repaint-overlay').getBoundingClientRect(); return {x:box.x+box.width/2,y:box.y+box.height/2}; })()");
+  await cdp.drag(overlay, 30, 20);
+  await cdp.eval("document.querySelector('#dialog [data-action=\"repaint-submit\"]').click()");
+  await cdp.until("/擦除完成/.test(document.getElementById('toast').textContent)", 'erase done');
+  assert.equal(mock.repaints, before + 2);
+  assert.match(mock.lastRepaint.prompt, /去掉选区里的内容/);
+  assert.equal(await cardCount(), start + 2);
+  assert.equal(await cdp.eval("document.querySelector('.node.ref .node-foot span').textContent"), '256 × 384');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('T3 多宫格与全景：新建连好线的生图节点，按钮写明 1 次调用后不再问第二遍', { skip, timeout: 60_000 }, async () => {
+  mock.mode = 'ok';
+  await cdp.open(`${origin}/t3/${characterSeed}`);
+  await cdp.eval("sessionStorage.removeItem('canvas-local-generation-confirmed')");
+  const before = mock.requests, start = await cardCount();
+  await openTool('grid');
+  await cdp.eval("document.querySelector('#dialog [data-key=\"preset\"][data-value=\"storyboard\"]').click()");
+  await cdp.eval("document.querySelector('#dialog [data-key=\"grid\"][data-value=\"3x3\"]').click()");
+  await setTool('story', '她推开门');
+  assert.match(await cdp.eval("document.querySelector('#dialog [data-action=\"it-run\"]').textContent"), /1 次调用/);
+  await runTool();
+  await cdp.until("[...document.querySelectorAll('.node.output .node-foot span')].some((item) => item.textContent==='1 × 1')", 'grid result');
+  assert.equal(mock.requests, before + 1);
+  assert.match(mock.lastJob.prompt, /3 行 3 列/);
+  assert.match(mock.lastJob.prompt, /她推开门/);
+  assert.equal(mock.lastJob.references.length, 1);
+  assert.equal(mock.lastJob.output.ratio, '16:9');
+  assert.equal(await cardCount(), start + 2);
+  await openTool('panorama');
+  await cdp.eval("document.querySelector('#dialog [data-action=\"it-place\"]').click()");
+  assert.equal(await cardCount(), start + 3);
+  assert.equal(mock.requests, before + 1, '只放到画布不会生图');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('T4 图层编辑：翻转、不透明度可还原，向下合并、合成、撤销，0 次模型调用', { skip, timeout: 120_000 }, async () => {
+  await openMaskEditor('t4');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('填补区');
+  await clickIn('#editor-panel [data-action="le-next"]');
+  await editorOpen('拆分');
+  await clickIn('#editor-panel [data-action="le-confirm"]');
+  await layerViewOpen();
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length===4", 'ready', 40_000);
+  const calls = [mock.requests, mock.repaints];
+  await clickIn('#editor-panel .layer-row:nth-child(1) [data-action="layer-select"]');
+  await cdp.until("document.querySelector('#editor-panel [data-action=\"layer-flip\"]')", 'layer tools');
+  const press = (selector) => cdp.eval(`document.querySelector('#editor-panel ${selector}').click()`);
+  // 画面中心一列的像素签名：翻转、透明都会改变
+  const paint = () => cdp.eval("(async () => { await new Promise((done) => setTimeout(done, 250)); const c = document.querySelector('#es-comp'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 1) h = (h * 31 + d[i]) | 0; return h; })()");
+  const original = await paint();
+  await cdp.eval("(() => { const s = document.querySelector('#editor-panel [data-adjust=\"dx\"]'); s.value = '20'; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true })); })()");
+  const moved = await paint();
+  assert.notEqual(moved, original, '移动后画面改变');
+  await press('[data-action="layer-flip"][data-value="flipY"]');
+  await sleep(200);
+  assert.equal(await cdp.eval("document.querySelector('#editor-panel [data-adjust=\"dx\"]').value"), '20', '翻转保留位移');
+  await press('[data-action="layer-adjust-reset"]');
+  assert.equal(await paint(), original, '还原到调整前的像素');
+  assert.equal(await cdp.eval("document.querySelector('#editor-panel [data-adjust=\"dx\"]').value"), '0');
+  const top = await cdp.eval("document.querySelector('#editor-panel .layer-row .layer-name').textContent");
+  await press('[data-action="layer-shift"][data-value="-1"]');
+  assert.equal(await cdp.eval("document.querySelector('#editor-panel .layer-row:nth-child(2) .layer-name').textContent"), top, '下移一层');
+  await press('[data-action="layer-shift"][data-value="1"]');
+  await press('[data-action="layer-merge"]');
+  await cdp.until("document.querySelectorAll('#editor-panel .layer-row').length===3", 'merged');
+  assert.equal(await cdp.eval("document.querySelectorAll('#editor-panel .layer-row[data-status=\"ready\"]').length"), 3, '合并后每层仍然可用');
+  const start = await cardCount();
+  await press('[data-action="layer-flatten"]');
+  await stageClosed();
+  await cdp.until(`document.querySelectorAll('.node[data-node]').length===${start + 1}`, 'flattened');
+  assert.deepEqual([mock.requests, mock.repaints], calls, '没有调用模型');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('T5 查看全景：2:1 图片可以转动视角并存为节点', { skip, timeout: 60_000 }, async () => {
+  const w = 512, h = 256, pixels = Buffer.alloc(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) pixels.set(x < w / 2 ? [200, 40, 40, 255] : [40, 40, 200, 255], (y * w + x) * 4);
+  await cdp.open(`${origin}/t5/${seedHash({ title: '全景', fields: { subject: '全景' }, references: [{ name: '全景', dataUrl: `data:image/png;base64,${encodePng(w, h, pixels).toString('base64')}` }] })}`);
+  const start = await cardCount();
+  await openTool('pano-view');
+  await cdp.until("document.querySelector('#dialog .it-pano')", 'viewer');
+  await sleep(400);
+  const pixel = (x) => cdp.eval(`(() => { const c = document.createElement('canvas'); c.width = 1280; c.height = 720; const g = c.getContext('2d'); g.drawImage(document.querySelector('#dialog .it-pano'), 0, 0); return [...g.getImageData(${x}, 360, 1, 1).data]; })()`);
+  // 画面正中就是全景图正中：左红右蓝
+  assert.deepEqual([await pixel(200), await pixel(1080)], [[200, 40, 40, 255], [40, 40, 200, 255]]);
+  await runTool();
+  await cdp.until(`document.querySelectorAll('.node[data-node]').length===${start + 1}`, 'view saved');
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('V1 语音输入失败时讲明原因和做法，不显示英文代码；主动停止不提示', { skip, timeout: 40_000 }, async () => {
+  await cdp.open(`${origin}/v1/${boardSeed}`);
+  await cdp.eval("window.SpeechRecognition = window.webkitSpeechRecognition = class { start() { setTimeout(() => { this.onerror({ error: window.__voice }); this.onend(); }, 0); } stop() {} }");
+  await selectNode('gen');
+  const say = async (code, agent) => {
+    await cdp.eval(`(() => { window.__voice = '${code}'; Object.defineProperty(navigator, 'userAgent', { configurable: true, value: '${agent}' }); document.getElementById('toast').hidden = true; })()`);
+    await clickIn('#prompt-bar [data-action="voice"]');
+    await sleep(150);
+    return cdp.eval("document.getElementById('toast').hidden ? '' : document.getElementById('toast').textContent");
+  };
+  assert.match(await say('not-allowed', 'Mozilla/5.0 Claude/20.1 Chrome/156'), /Claude 内置浏览器不允许.*听写/);
+  assert.match(await say('not-allowed', 'Mozilla/5.0 Chrome/156'), /网站设置.*允许/);
+  for (const code of ['service-not-allowed', 'audio-capture', 'network', 'no-speech', 'language-not-supported', 'something-new']) {
+    const text = await say(code, 'Mozilla/5.0 Chrome/156');
+    assert.ok(text.length > 8, code);
+    assert.ok(!text.includes(code), `不显示代码：${text}`);
+  }
+  assert.equal(await say('aborted', 'Mozilla/5.0 Chrome/156'), '');
+  assert.deepEqual(cdp.errors, []);
 });

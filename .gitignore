@@ -3,6 +3,8 @@
 .art-coach-spills-venv/
 .upscale-venv/
 /outputs/models/
+# 相机预览的角色模型：第三方游戏素材，只在本机使用，不上传
+/outputs/character/
 work/canvas-preview/
 work/storage-browser-profile-*/
 work/mock-canvas-*/

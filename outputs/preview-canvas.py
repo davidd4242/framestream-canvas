@@ -4,6 +4,7 @@
 import argparse
 import base64
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import errno
@@ -2004,10 +2005,43 @@ def request_vector_image(directory, prompt, width, height, reference_paths, back
 
 
 AGENT_MODEL_CACHE_TTL = 90
+AGENT_MODEL_PARTIAL_CACHE_TTL = 10
 AGENT_MODEL_TIMEOUT = 15
 AGENT_MODEL_SLOT = BoundedSemaphore(1)
 AGENT_RUN_SLOT = BoundedSemaphore(1)
 AGENT_MODEL_CACHE = (0, None)
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CLAUDE_MODELS = (
+    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "efforts": list(CLAUDE_EFFORTS),
+     "defaultEffort": "high", "provider": "claude"},
+    {"id": "claude-sonnet-5-6", "label": "Claude Sonnet 5.6", "efforts": list(CLAUDE_EFFORTS),
+     "defaultEffort": "high", "provider": "claude"},
+    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "efforts": list(CLAUDE_EFFORTS),
+     "defaultEffort": "high", "provider": "claude"},
+)
+CLAUDE_MODEL_IDS = frozenset(model["id"] for model in CLAUDE_MODELS)
+CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
+CLAUDE_STRIPPED_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDE_AGENT_")
+CLAUDE_STRIPPED_VARS = frozenset({"CLAUDECODE", "CLAUDE_EFFORT", "CLAUDE_PID"})
+CLAUDE_IMAGE_MAX_BASE64 = 5 * 1024 * 1024
+CLAUDE_TOTAL_IMAGE_BASE64 = 20 * 1024 * 1024
+CLAUDE_IMAGE_MAX_SIDE = 8000
+CLAUDE_IMAGE_RESIZE_SIDE = 2000
+CLAUDE_IMAGE_MEDIA_TYPES = {
+    "png": "image/png", "jpeg": "image/jpeg", "jpg": "image/jpeg",
+    "webp": "image/webp", "gif": "image/gif",
+}
+CLAUDE_AUTH_ERROR = re.compile(
+    r"authentication_failed|auth(?:entication)?[_ -]?error|not logged in|please run /login|"
+    r"login required|unauthenticated|unauthorized|oauth.*expired|token.*expired|session.*expired|"
+    r"invalid api key|re-?authenticate",
+    re.IGNORECASE,
+)
+CLAUDE_RATE_ERROR = re.compile(
+    r"rate_limit|rate limit|billing_error|billing|quota|usage limit|limit reached|"
+    r"hit your limit|too many requests|credit balance|\b429\b",
+    re.IGNORECASE,
+)
 AGENT_CLI_FEATURES = (
     "shell_tool", "shell_snapshot", "apps", "plugins", "hooks", "image_generation",
     "browser_use", "computer_use", "code_mode", "multi_agent_v2", "memories",
@@ -2105,6 +2139,35 @@ def agent_codex_command():
         raise MediaError(503, "本机未找到 Codex CLI。")
     disabled = [argument for feature in AGENT_CLI_FEATURES for argument in ("--disable", feature)]
     return executable, environment, disabled
+
+
+def claude_environment():
+    home = Path.home()
+    environment = os.environ.copy()
+    environment["PATH"] = os.pathsep.join(filter(None, (
+        environment.get("PATH"), str(home / ".local/bin"),
+        str(home / "Library/pnpm/bin"), "/opt/homebrew/bin", "/usr/local/bin",
+    )))
+    for key in list(environment):
+        if key in CLAUDE_STRIPPED_VARS or key.startswith(CLAUDE_STRIPPED_PREFIXES):
+            environment.pop(key, None)
+    return environment
+
+
+def agent_claude_command():
+    environment = claude_environment()
+    executable = shutil.which("claude") or shutil.which("claude", path=environment["PATH"])
+    if not executable:
+        raise MediaError(503, "本机未找到 Claude CLI。")
+    return executable, environment
+
+
+def agent_model_provider(model_id):
+    return "claude" if model_id in CLAUDE_MODEL_IDS else "codex"
+
+
+def agent_provider_label(provider):
+    return "Claude" if provider == "claude" else "Codex"
 
 
 def read_agent_models():
@@ -2213,7 +2276,7 @@ def read_agent_models():
         except UnicodeError:
             label = ""
         models.append({"id": model_id, "label": label or model_id, "efforts": efforts,
-                       "defaultEffort": default_effort})
+                       "defaultEffort": default_effort, "provider": "codex"})
         known_ids.add(model_id)
         if default_model is None and row.get("isDefault") is True:
             default_model = model_id
@@ -2222,21 +2285,95 @@ def read_agent_models():
     return {"models": models, "defaultModel": default_model or models[0]["id"]}
 
 
+def read_claude_models():
+    executable, environment = agent_claude_command()
+    command = [executable, "--setting-sources", "", "auth", "status"]
+    try:
+        with TemporaryDirectory(prefix="claude-models-", dir=CACHE) as directory, subprocess.Popen(
+            command, cwd=directory, env=environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+        ) as process:
+            try:
+                raw, _ = process.communicate(timeout=AGENT_MODEL_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.communicate()
+                raise MediaError(504, "检查 Claude 登录状态超时，请重试。") from None
+            returncode = process.returncode
+    except OSError:
+        raise MediaError(503, "无法启动本机 Claude CLI。") from None
+    if len(raw) > 1024 * 1024:
+        raise MediaError(503, "暂时无法读取 Claude 登录状态，请检查本机登录状态。")
+    try:
+        status = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        status = None
+    if not isinstance(status, dict):
+        raise MediaError(503, "暂时无法读取 Claude 登录状态，请检查本机登录状态。")
+    if returncode == 0 and status.get("loggedIn") is True and status.get("authMethod") == "claude.ai":
+        models = [dict(model, efforts=list(model["efforts"])) for model in CLAUDE_MODELS]
+        return {"models": models, "defaultModel": CLAUDE_DEFAULT_MODEL}
+    if status.get("loggedIn") is not True or status.get("authMethod") != "claude.ai":
+        raise MediaError(503, "请在终端登录官方 Claude 账号后再使用 Claude。")
+    raise MediaError(503, "暂时无法读取 Claude 登录状态，请检查本机登录状态。")
+
+
+def probe_codex_models():
+    try:
+        return read_agent_models(), ""
+    except MediaError as error:
+        return None, str(error)
+    except TimeoutError:
+        return None, "读取 Codex 模型列表超时，请重试。"
+    except (OSError, ValueError, RecursionError):
+        return None, "暂时无法读取 Codex 模型列表，请检查本机登录状态。"
+
+
+def probe_claude_models():
+    try:
+        return read_claude_models(), ""
+    except MediaError as error:
+        return None, str(error)
+    except TimeoutError:
+        return None, "检查 Claude 登录状态超时，请重试。"
+    except (OSError, ValueError, RecursionError):
+        return None, "暂时无法读取 Claude 登录状态，请检查本机登录状态。"
+
+
 def agent_model_catalog():
     global AGENT_MODEL_CACHE
     if not AGENT_MODEL_SLOT.acquire(timeout=AGENT_MODEL_TIMEOUT):
-        raise MediaError(504, "读取 Codex 模型列表超时，请重试。")
+        raise MediaError(504, "读取模型列表超时，请重试。")
     try:
         expires, result = AGENT_MODEL_CACHE
         if result is not None and expires > monotonic():
             return result
-        try:
-            result = read_agent_models()
-        except TimeoutError:
-            raise MediaError(504, "读取 Codex 模型列表超时，请重试。") from None
-        except (OSError, ValueError, RecursionError):
-            raise MediaError(503, "暂时无法读取 Codex 模型列表，请检查本机登录状态。") from None
-        AGENT_MODEL_CACHE = (monotonic() + AGENT_MODEL_CACHE_TTL, result)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            codex_future = pool.submit(probe_codex_models)
+            claude_future = pool.submit(probe_claude_models)
+            codex_result, codex_error = codex_future.result()
+            claude_result, claude_error = claude_future.result()
+        if codex_result is None and claude_result is None:
+            raise MediaError(503, f"Codex 不可用：{codex_error} Claude 不可用：{claude_error}")
+        models = []
+        if codex_result is not None:
+            models.extend({**item, "provider": item.get("provider", "codex")} for item in codex_result["models"])
+        if claude_result is not None:
+            models.extend({**item, "provider": item.get("provider", "claude")} for item in claude_result["models"])
+        result = {
+            "models": models,
+            "defaultModel": CLAUDE_DEFAULT_MODEL,
+            "providers": {
+                "codex": {"available": codex_result is not None, "error": codex_error},
+                "claude": {"available": claude_result is not None, "error": claude_error},
+            },
+        }
+        ttl = (AGENT_MODEL_CACHE_TTL if codex_result is not None and claude_result is not None
+               else AGENT_MODEL_PARTIAL_CACHE_TTL)
+        AGENT_MODEL_CACHE = (monotonic() + ttl, result)
         return result
     finally:
         AGENT_MODEL_SLOT.release()
@@ -2362,12 +2499,19 @@ def agent_input(data, directory):
 
 def agent_model_settings(requested_model, requested_effort):
     if any(value is not None and not isinstance(value, str) for value in (requested_model, requested_effort)):
-        raise MediaError(400, "请选择 Codex 模型和推理强度。")
+        raise MediaError(400, "请选择模型和推理强度。")
     catalog = agent_model_catalog()
     model_id = requested_model or catalog["defaultModel"]
     model = next((item for item in catalog["models"] if item["id"] == model_id), None)
+    providers = catalog.get("providers") if isinstance(catalog, dict) else None
+    provider = (model.get("provider") if isinstance(model, dict) and model.get("provider")
+                else agent_model_provider(model_id))
+    provider_status = providers.get(provider) if isinstance(providers, dict) else None
+    if isinstance(provider_status, dict) and provider_status.get("available") is False:
+        reason = provider_status.get("error") or f"{agent_provider_label(provider)} 当前不可用。"
+        raise MediaError(503, reason)
     if model is None:
-        raise MediaError(400, "所选 Codex 模型不可用，请重新选择。")
+        raise MediaError(400, "所选模型不可用，请重新选择。")
     effort = requested_effort or model["defaultEffort"]
     if effort not in model["efforts"]:
         raise MediaError(400, "所选模型不支持该推理强度，请重新选择。")
@@ -2486,8 +2630,202 @@ def agent_chat_actions(actions, node_ids):
     return filtered
 
 
+def claude_base64_length(byte_count):
+    return 4 * ceil(byte_count / 3)
+
+
+def claude_resize_reference(source, target, directory):
+    if not run_converter(
+        ["/usr/bin/sips", "-s", "format", "jpeg", "-Z", str(CLAUDE_IMAGE_RESIZE_SIDE),
+         str(source), "--out", str(target)],
+        25, directory,
+    ) or not target.is_file() or target.stat().st_size == 0:
+        return None
+    return target
+
+
+def claude_image_blocks(directory, reference_paths):
+    items = []
+    for index, reference in enumerate(reference_paths, 1):
+        path = Path(reference)
+        bitmap = generation_bitmap(path)
+        if not bitmap:
+            raise MediaError(422, f"无法读取参考图 {index}，请重新上传 PNG、JPEG 或 WebP。")
+        image_format, width, height, _ = bitmap
+        media_type = CLAUDE_IMAGE_MEDIA_TYPES.get(image_format.lower())
+        size = path.stat().st_size
+        resized = False
+        if (media_type is None or claude_base64_length(size) > CLAUDE_IMAGE_MAX_BASE64
+                or max(width, height) > CLAUDE_IMAGE_MAX_SIDE):
+            target = claude_resize_reference(path, directory / f"claude-reference-{index}.jpg", directory)
+            if target is None or claude_base64_length(target.stat().st_size) > CLAUDE_IMAGE_MAX_BASE64:
+                raise MediaError(413, f"参考图 {index} 超过 Claude 5 MB 或 8000 像素上限，请缩小后重试。")
+            path = target
+            media_type = "image/jpeg"
+            resized = True
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        if len(encoded) > CLAUDE_IMAGE_MAX_BASE64:
+            raise MediaError(413, f"参考图 {index} 超过 Claude 5 MB 上限，请缩小后重试。")
+        items.append({
+            "index": index, "path": path, "media_type": media_type,
+            "encoded": encoded, "resized": resized,
+        })
+
+    total = sum(len(item["encoded"]) for item in items)
+    if total > CLAUDE_TOTAL_IMAGE_BASE64:
+        for item in sorted((entry for entry in items if not entry["resized"]),
+                           key=lambda entry: len(entry["encoded"]), reverse=True):
+            target = claude_resize_reference(
+                item["path"], directory / f"claude-reference-{item['index']}.jpg", directory,
+            )
+            if target is not None and claude_base64_length(target.stat().st_size) <= CLAUDE_IMAGE_MAX_BASE64:
+                candidate = base64.b64encode(target.read_bytes()).decode("ascii")
+                if len(candidate) < len(item["encoded"]):
+                    total -= len(item["encoded"]) - len(candidate)
+                    item["encoded"] = candidate
+                    item["media_type"] = "image/jpeg"
+                    item["resized"] = True
+            if total <= CLAUDE_TOTAL_IMAGE_BASE64:
+                break
+        if total > CLAUDE_TOTAL_IMAGE_BASE64:
+            raise MediaError(413, "全部参考图合计超过 Claude 20 MB 上限，请减少图片数量或缩小图片后重试。")
+
+    return [
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": item["media_type"], "data": item["encoded"]},
+        }
+        for item in items
+    ]
+
+
+def claude_failure_error(assistant_errors, last_result, returncode, invalid_response):
+    diagnostics = list(assistant_errors)
+    subtype = None
+    is_error = False
+    if isinstance(last_result, dict):
+        subtype = last_result.get("subtype")
+        is_error = last_result.get("is_error") is True
+        if isinstance(subtype, str):
+            diagnostics.append(subtype)
+        error = last_result.get("error")
+        if isinstance(error, str):
+            diagnostics.append(error)
+        elif isinstance(error, dict):
+            diagnostics.extend(str(value) for value in error.values() if isinstance(value, str))
+        errors = last_result.get("errors")
+        if isinstance(errors, list):
+            diagnostics.extend(entry for entry in errors if isinstance(entry, str))
+        if is_error and isinstance(last_result.get("result"), str):
+            diagnostics.append(last_result["result"])
+    detail = "\n".join(diagnostics)
+    if CLAUDE_AUTH_ERROR.search(detail):
+        return MediaError(503, "Claude 登录已失效，请在终端重新登录官方 Claude 账号后重试。")
+    if CLAUDE_RATE_ERROR.search(detail):
+        return MediaError(429, "Claude 请求过于频繁或额度不足，请稍后重试。")
+    if subtype == "error_max_structured_output_retries":
+        return MediaError(502, invalid_response)
+    if returncode != 0 or is_error:
+        return MediaError(503, "Claude 暂时不可用，请检查本机登录状态后重试。")
+    return MediaError(502, invalid_response)
+
+
+def claude_agent_response(directory, context, model, effort, reference_paths, *,
+                          schema_value, instructions, maximum, invalid_response,
+                          timeout=GENERATION_TIMEOUT, timeout_message="Claude Agent 运行超时，请重试。"):
+    executable, environment = agent_claude_command()
+    content = claude_image_blocks(directory, reference_paths)
+    content.append({"type": "text", "text": json.dumps(context, ensure_ascii=False)})
+    payload = json.dumps(
+        {"type": "user", "message": {"role": "user", "content": content}},
+        ensure_ascii=False,
+    ) + "\n"
+    command = [
+        executable, "-p", "--safe-mode", "--setting-sources", "",
+        "--strict-mcp-config", "--tools", "", "--no-session-persistence",
+        "--model", model, "--effort", effort,
+        "--system-prompt", instructions,
+        "--json-schema", json.dumps(schema_value, separators=(",", ":")),
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+    ]
+    output = directory / "claude-events.jsonl"
+    try:
+        with output.open("wb") as stdout_file, subprocess.Popen(
+            command, cwd=directory, env=environment, stdin=subprocess.PIPE,
+            stdout=stdout_file, stderr=subprocess.DEVNULL, start_new_session=True,
+        ) as process:
+            try:
+                process.communicate(input=payload.encode("utf-8"), timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.communicate()
+                raise MediaError(504, timeout_message) from None
+            returncode = process.returncode
+    except OSError:
+        raise MediaError(503, "无法启动本机 Claude CLI。") from None
+
+    stream_limit = max(maximum * 4, 8 * 1024 * 1024)
+    assistant_errors = []
+    last_result = None
+    truncated = False
+    remaining = stream_limit
+    try:
+        with output.open("rb") as stream:
+            while True:
+                line = stream.readline(remaining + 1)
+                if not line:
+                    break
+                if len(line) > remaining:
+                    truncated = True
+                    break
+                remaining -= len(line)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError, RecursionError):
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                event_type = event.get("type")
+                if event_type == "assistant":
+                    error = event.get("error")
+                    if isinstance(error, str) and error:
+                        assistant_errors.append(error)
+                    elif isinstance(error, dict):
+                        for field in ("type", "code", "message"):
+                            value = error.get(field)
+                            if isinstance(value, str) and value:
+                                assistant_errors.append(value)
+                elif event_type == "result":
+                    last_result = event
+    except OSError:
+        raise MediaError(502, invalid_response) from None
+
+    if (not truncated and returncode == 0 and isinstance(last_result, dict)
+            and last_result.get("is_error") is False and last_result.get("subtype") == "success"
+            and isinstance(last_result.get("structured_output"), dict)):
+        structured = last_result["structured_output"]
+        if len(json.dumps(structured, ensure_ascii=False).encode("utf-8")) > maximum:
+            raise MediaError(502, invalid_response)
+        return structured
+    raise claude_failure_error(assistant_errors, last_result, returncode, invalid_response)
+
+
 def agent_response_file(directory, context, model, effort, reference_paths, *,
                         schema_value, instructions, maximum, invalid_response):
+    if agent_model_provider(model) == "claude":
+        return claude_agent_response(
+            directory, context, model, effort, reference_paths,
+            schema_value=schema_value, instructions=instructions,
+            maximum=maximum, invalid_response=invalid_response,
+        )
     executable, environment, disabled = agent_codex_command()
     schema = directory / "agent-schema.json"
     output = directory / "agent-message.json"
@@ -2532,7 +2870,8 @@ def agent_response_file(directory, context, model, effort, reference_paths, *,
 
 
 def run_canvas_agent(directory, context, model, effort, reference_paths):
-    invalid_response = "Codex 未返回有效的 Agent 文字结果，请重试。"
+    label = agent_provider_label(agent_model_provider(model))
+    invalid_response = f"{label} 未返回有效的 Agent 文字结果，请重试。"
     result = agent_response_file(
         directory, context, model, effort, reference_paths,
         schema_value=AGENT_OUTPUT_SCHEMA, instructions=AGENT_INSTRUCTIONS,
@@ -2552,7 +2891,8 @@ def run_canvas_agent(directory, context, model, effort, reference_paths):
 
 
 def run_canvas_agent_chat(directory, context, model, effort, reference_paths):
-    invalid_response = "Codex 未返回有效的 Agent 对话结果，请重试。"
+    label = agent_provider_label(agent_model_provider(model))
+    invalid_response = f"{label} 未返回有效的 Agent 对话结果，请重试。"
     result = agent_response_file(
         directory, context, model, effort, reference_paths,
         schema_value=AGENT_CHAT_OUTPUT_SCHEMA, instructions=AGENT_CHAT_INSTRUCTIONS,
@@ -3767,10 +4107,22 @@ def handle_updream(handler, route, query_string, *, post=False):
     else:
         action = UPDREAM_BRIDGE["GET_ROUTES"].get(route)
     result_download = not post and route == "result"
-    if action is None and not result_download:
+    asset_upload = post and route == "upload"
+    if action is None and not result_download and not asset_upload:
         handler.send_json({"error": "未知的 UPdream 接口。"}, 404)
         return
     try:
+        if asset_upload:
+            values = parse_qs(query_string, keep_blank_values=True, max_num_fields=8)
+            if any(len(entries) != 1 for entries in values.values()):
+                raise MediaError(400, "UPdream 查询参数重复。")
+            query = {name: entries[0] for name, entries in values.items()}
+            length = handler.read_media_length(50 * 1024 * 1024)
+            with TemporaryDirectory(prefix="updream-upload-", dir=CACHE) as temporary:
+                source = Path(temporary) / "upload"
+                handler.read_media_file(source, length)
+                handler.send_json(UPDREAM_BRIDGE["upload_asset"](query, source, length))
+            return
         if post:
             if query_string:
                 raise MediaError(400, "UPdream 提交接口只接受 JSON 参数。")
@@ -3790,7 +4142,11 @@ def handle_updream(handler, route, query_string, *, post=False):
             with TemporaryDirectory(prefix="updream-result-", dir=CACHE) as temporary:
                 target = Path(temporary) / "result"
                 kind = UPDREAM_BRIDGE["download_result"](data, target, MAX_MEDIA_BYTES)
-                handler.send_media_file(target, kind)
+                extra_headers = (
+                    {"Content-Security-Policy": "sandbox; default-src 'none'"}
+                    if kind == "image/svg+xml" else None
+                )
+                handler.send_media_file(target, kind, extra_headers=extra_headers)
         else:
             handler.send_json(action(data))
     except TimeoutError:
@@ -3799,6 +4155,10 @@ def handle_updream(handler, route, query_string, *, post=False):
         handler.send_json({"error": "UPdream 请求参数无效。"}, 400)
     except (MediaError, UPDREAM_BRIDGE["BridgeError"]) as error:
         handler.send_json({"error": str(error)}, error.status)
+    except ConnectionError:
+        pass
+    except OSError:
+        handler.send_json({"error": "无法在本机读取或保存 UPdream 文件。"}, 503)
 
 
 def upscale_environment():
@@ -4395,7 +4755,28 @@ def validate_rewrite(original, result):
     return rewritten.strip()
 
 
-def optimize_prompt(original):
+def optimize_prompt(original, model=None):
+    try:
+        model_id, _ = agent_model_settings(model or CLAUDE_DEFAULT_MODEL, None)
+    except MediaError as error:
+        raise OptimizerError(error.status, str(error)) from None
+    if agent_model_provider(model_id) == "claude":
+        try:
+            with TemporaryDirectory(prefix="optimizer-", dir=CACHE) as temporary:
+                result = claude_agent_response(
+                    Path(temporary), {"prompt": original}, model_id, "low", (),
+                    schema_value=OPTIMIZER_SCHEMA, instructions=OPTIMIZER_INSTRUCTIONS,
+                    maximum=MAX_REQUEST_BYTES, invalid_response="Claude 未返回有效的改写，请重试。",
+                    timeout=OPTIMIZER_TIMEOUT, timeout_message="Claude 改写超时，请重试。",
+                )
+            return validate_rewrite(original, result)
+        except MediaError as error:
+            raise OptimizerError(error.status, str(error)) from None
+        except ValueError:
+            raise OptimizerError(502, "Claude 未返回有效的改写，请重试。") from None
+        except OSError:
+            raise OptimizerError(503, "无法启动本机 Claude 改写。") from None
+
     environment = optimizer_environment()
     executable = shutil.which("codex") or shutil.which("codex", path=environment["PATH"])
     if not executable:
@@ -4410,6 +4791,7 @@ def optimize_prompt(original):
             command = [
                 executable, "--no-daemon", "exec", "--ephemeral", "--ignore-user-config",
                 "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only",
+                "--model", model_id,
                 "--disable", "shell_tool", "--disable", "shell_snapshot", "--disable", "apps",
                 "--disable", "plugins", "--disable", "hooks", "--disable", "image_generation",
                 "--disable", "browser_use", "--disable", "computer_use", "--disable", "code_mode",
@@ -4845,6 +5227,12 @@ def apply_update():
             shutil.rmtree(staging, ignore_errors=True)
 
 
+BINARY_ASSETS = {
+    "/relight-mannequin.bin": ("mannequin", "relight-mannequin.bin"),
+    "/camera-character.bin": ("character", "camera-character.bin"),
+}
+
+
 class Preview(BaseHTTPRequestHandler):
     timeout = 5
 
@@ -5107,19 +5495,25 @@ class Preview(BaseHTTPRequestHandler):
             if len(body) != length:
                 raise ValueError("Incomplete request")
             data = json.loads(body.decode("utf-8"))
-            if not isinstance(data, dict) or set(data) != {"prompt"}:
+            if not isinstance(data, dict) or not {"prompt"} <= data.keys() <= {"prompt", "model"}:
                 raise ValueError("Unexpected input shape")
             original = data["prompt"]
             if not isinstance(original, str) or not original.strip():
                 raise ValueError("Invalid prompt")
             original.encode("utf-8")
+            model = None
+            if "model" in data:
+                if not isinstance(data["model"], str) or "\0" in data["model"]:
+                    raise ValueError("Invalid model")
+                data["model"].encode("utf-8")
+                model = data["model"] or None
         except TimeoutError:
             raise OptimizerError(408, "读取提示词超时，请重试。") from None
         except (ValueError, RecursionError):
             raise OptimizerError(400, "请提供有效的提示词文本。") from None
         if len(original) > MAX_PROMPT_LENGTH:
             raise OptimizerError(413, "提示词最多支持 12000 个字符。")
-        return original
+        return original, model
 
     def post_update(self):
         if not UPDATE_SLOT.acquire(blocking=False):
@@ -5202,11 +5596,11 @@ class Preview(BaseHTTPRequestHandler):
             self.send_json({"error": "接口不存在。"}, 404)
             return
         try:
-            original = self.read_optimizer_input()
+            original, model = self.read_optimizer_input()
             if not OPTIMIZER_SLOT.acquire(blocking=False):
                 raise OptimizerError(429, "另一个提示词正在改写，请稍后重试。")
             try:
-                rewritten = optimize_prompt(original)
+                rewritten = optimize_prompt(original, model)
             finally:
                 OPTIMIZER_SLOT.release()
         except OptimizerError as error:
@@ -5273,11 +5667,11 @@ class Preview(BaseHTTPRequestHandler):
         if path.startswith("/originals/"):
             self.get_original(path[len("/originals/"):], request.query)
             return
-        if path == "/relight-mannequin.bin":
+        if path in BINARY_ASSETS:
             if self.headers.get_all("Origin") not in (None, [f"http://{self.local_host()}"]):
                 self.send_error(403)
                 return
-            self.get_mannequin()
+            self.get_binary_asset(*BINARY_ASSETS[path])
             return
         if path == "/agent-models":
             try:
@@ -5333,12 +5727,12 @@ class Preview(BaseHTTPRequestHandler):
         except OSError:
             self.send_json({"error": "无法读取本机原图。"}, 502)
 
-    def get_mannequin(self):
+    def get_binary_asset(self, directory_name, filename):
         try:
-            directory = os.open(HERE / "mannequin", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            directory = os.open(HERE / directory_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-                with os.fdopen(os.open("relight-mannequin.bin", flags, dir_fd=directory), "rb") as file:
+                with os.fdopen(os.open(filename, flags, dir_fd=directory), "rb") as file:
                     if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                         self.send_error(404)
                         return

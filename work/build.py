@@ -6,7 +6,7 @@ from pathlib import Path
 WORK = Path(__file__).resolve().parent
 OUTPUT = WORK.parent / "outputs" / "infinite-canvas.html"
 RUNTIME_FILES = (
-    "relight-math.js", "relight-render.js", "restyle-warp.js", "restyle-detect.js", "restyle-editor.js", "runtime.js", "restyle-flow.js", "media.js", "psd.js", "repaint.js", "selection.js",
+    "relight-math.js", "relight-render.js", "restyle-warp.js", "restyle-detect.js", "restyle-editor.js", "runtime.js", "restyle-flow.js", "media.js", "psd.js", "repaint.js", "selection.js", "image-tools.js", "fine-matte.js", "camera-preview.js",
 )
 
 def image(name, filename, role=None):
@@ -48,7 +48,7 @@ replacements = {
     "DEMO": json.dumps(demo, ensure_ascii=False).replace("<", "\\u003c"),
     "GRAPH": read("graph.js"),
     "RUNTIME": "\n".join(read(name) for name in (*RUNTIME_FILES, "art-coach-tools.js")),
-    "UI": read("ui.js", args.ui_dir).replace("/* RESTYLE_FLOW_UI */", read("restyle-flow-ui.js").replace("/* WARP_WORKER */ null", json.dumps(read("restyle-warp.js")).replace("<", "\\u003c"))),
+    "UI": read("ui.js", args.ui_dir).replace("/* RESTYLE_FLOW_UI */", read("restyle-flow-ui.js").replace("/* WARP_WORKER */ null", json.dumps(read("restyle-warp.js")).replace("<", "\\u003c"))).replace("/* IMAGE_TOOLS_UI */", read("image-tools-ui.js")).replace("/* UPDREAM_CORE_UI */", read("updream-core-ui.js")),
 }
 version_file = WORK.parent / "outputs" / "VERSION"
 version = version_file.read_text(encoding="utf-8").strip() if version_file.exists() else ""

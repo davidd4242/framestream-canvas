@@ -282,6 +282,11 @@
       const blob = typeof Blob === 'function' && media.blob instanceof Blob && media.blob.size > 0 ? media.blob : null;
       return { kind: 'video', name: string(media.name), mime: string(media.mime), duration, time, blob };
     }
+    if (media?.kind === 'audio') {
+      const duration = Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0;
+      const blob = typeof Blob === 'function' && media.blob instanceof Blob && media.blob.size > 0 ? media.blob : null;
+      return { kind: 'audio', name: string(media.name), mime: string(media.mime), duration, blob };
+    }
     return null;
   }
 
@@ -294,8 +299,12 @@
     return name || mime || text || blob ? { name, mime, text, blob } : null;
   }
 
+  // UPdream 的语音、音乐和文本结果没有画面，不能当参考图。
+  const updreamKinds = Object.freeze({ image: '图片', video: '视频', audio: '语音', music: '音乐', text: '文本' });
+  const pictureless = (node) => ['audio', 'music', 'text'].includes(node.updream?.type);
+
   function canReference(node) {
-    return node.type === 'reference' || (node.type === 'result' && node.status === 'ready');
+    return node.type === 'reference' || (node.type === 'result' && node.status === 'ready' && !pictureless(node));
   }
 
   function imageProcessing(value) {
@@ -702,7 +711,7 @@
   function normalizeUpdreamSettings(value) {
     if (!isRecord(value) || value.version !== 1) return null;
     const params = {};
-    for (const key of ['ratio', 'resolution', 'quality', 'mode', 'duration', 'audio']) {
+    for (const key of ['ratio', 'resolution', 'quality', 'mode', 'duration', 'audio', 'generateType', 'outputFormat']) {
       const option = value.params?.[key];
       if (typeof option === 'string' && option.length <= 128 || typeof option === 'boolean' || Number.isSafeInteger(option)) {
         params[key] = option;
@@ -745,6 +754,18 @@
     }
   }
 
+  // 精细透明：step 是 white（白底图）、submitting（黑底图已发出、还没收到任务 ID）、black（黑底图）。limit 是用户确认过的黑底图积分。
+  function normalizeFine(value) {
+    if (!isRecord(value) || !['white', 'submitting', 'black'].includes(value.step) || !Number.isFinite(value.limit) || value.limit < 0) return null;
+    const fine = { step: value.step, limit: value.limit };
+    if (updreamIdPattern.test(string(value.whiteTaskId))) fine.whiteTaskId = value.whiteTaskId;
+    if (publicHttpsUrl(value.whiteUrl)) fine.whiteUrl = value.whiteUrl;
+    if (fine.step !== 'white' && !fine.whiteTaskId) return null;
+    const problem = string(value.problem).slice(0, 200);
+    if (problem) fine.problem = problem;
+    return fine;
+  }
+
   function normalizeUpdream(value) {
     if (!isRecord(value)) return null;
     const taskId = string(value.taskId);
@@ -752,16 +773,16 @@
     if (!updreamIdPattern.test(taskId) || !updreamProjectPattern.test(projectId)) return null;
     const params = isRecord(value.params) ? Object.fromEntries(Object.entries(value.params).slice(0, 16)
       .filter(([key, item]) => /^[a-z][a-z_]{0,31}$/u.test(key) && ((typeof item === 'string' && item.length <= 128) || typeof item === 'boolean' || Number.isFinite(item)))) : {};
-    const listed = (list) => Array.isArray(list) ? list.filter(publicHttpsUrl).slice(0, 16) : [];
+    const listed = (list, limit = 16) => Array.isArray(list) ? list.filter(publicHttpsUrl).slice(0, limit) : [];
     const result = {
       taskId,
       projectId,
       teamId: updreamProjectPattern.test(string(value.teamId)) ? value.teamId : '',
-      type: value.type === 'video' ? 'video' : 'image',
+      type: Object.hasOwn(updreamKinds, string(value.type)) ? value.type : 'image',
       model: updreamModelPattern.test(string(value.model)) ? value.model : '',
       prompt: Array.from(string(value.prompt)).slice(0, 12000).join(''),
       params,
-      references: listed(value.references),
+      references: listed(value.references, 50),
       estimatedCredits: Number.isFinite(value.estimatedCredits) && value.estimatedCredits >= 0 ? value.estimatedCredits : null,
       idempotencyKey: updreamIdPattern.test(string(value.idempotencyKey)) ? value.idempotencyKey : '',
       taskStatus: /^[A-Za-z][A-Za-z_-]{0,31}$/u.test(string(value.taskStatus)) ? value.taskStatus.toLowerCase() : '',
@@ -769,6 +790,13 @@
       submittedAt: Number.isFinite(value.submittedAt) && value.submittedAt > 0 ? value.submittedAt : 0,
       checkedAt: Number.isFinite(value.checkedAt) && value.checkedAt > 0 ? value.checkedAt : 0,
     };
+    // 只有带参考音频或文本结果的任务才多这两个字段，旧草稿保持原样。
+    const audios = listed(value.audios);
+    if (audios.length) result.audios = audios;
+    const resultText = string(value.resultText).slice(0, 200000);
+    if (resultText) result.resultText = resultText;
+    const fine = normalizeFine(value.fine);
+    if (fine) result.fine = fine;
     return result;
   }
 
@@ -1672,9 +1700,26 @@
     const fields = fieldsFrom(generator.fields);
     const texts = textBindings(state, generator.id);
     if (!texts.length && !Object.entries(fields).some(([key, value]) => key !== 'subject' && value.trim())) {
-      return fields.subject.trim();
+      return withReferenceRoles(state, generator, fields.subject.trim());
     }
-    return formatPrompt(fields, [], null, texts);
+    return withReferenceRoles(state, generator, formatPrompt(fields, [], null, texts));
+  }
+
+  // UPdream 只收图片地址，不知道每张图的用途，所以按上传顺序写在提示词开头。
+  // 同一张图只上传一次（以图片内容为准），连了多个用途时合并成一行，编号才对得上。
+  function withReferenceRoles(state, generator, prompt) {
+    if (!prompt) return prompt;
+    const images = new Map();
+    for (const reference of refBindings(state, generator.id).filter(hasImage)) {
+      const image = images.get(reference.dataUrl) || { names: new Set(), roles: new Set() };
+      image.names.add(`@${reference.name.replace(/\s+/g, ' ').trim()}`);
+      image.roles.add(reference.role);
+      images.set(reference.dataUrl, image);
+    }
+    if (!images.size) return prompt;
+    const lines = [...images.values()].map(({ names, roles: uses }, index) =>
+      `参考图 ${index + 1}：${[...names].join('、')}（${[...uses].join('、')}）`);
+    return `附图按以下顺序对应，请按标明的用途使用各图。\n${lines.join('\n')}\n\n${prompt}`;
   }
 
   // 独立面板在空位新建结果；从提示词栏提交时，结果接到原生图节点下游。
@@ -1683,7 +1728,7 @@
     if (!updream) throw new Error('UPdream 任务信息无效');
     const result = addNode(state, 'result', {
       ...(generator ? downstreamPosition(state, generator) : { x: position.x, y: position.y }),
-      name: `UPdream ${updream.type === 'video' ? '视频' : '图片'}${updream.model ? ' · ' + updream.model : ''}`,
+      name: `UPdream ${updreamKinds[updream.type]}${updream.model ? ' · ' + updream.model : ''}`,
       status: 'running',
       updream,
     });
@@ -1968,6 +2013,31 @@
     return editPartCoverage(state, group, [partId], labelMap);
   }
 
+  // 把一层并入它下面那层：像素用调用方合成好的图，分区编号随之并掉；其他层和阶段保持原样。
+  function mergeLayerDown(state, nodeId, layerId, dataUrl, labelMap = null) {
+    const group = nodeById(state, nodeId);
+    const layers = group?.type === 'layers' ? group.layers : [];
+    const index = layers.findIndex(({ id }) => id === layerId);
+    if (index < 1) throw new Error('下面没有可以合并的图层。');
+    if (!layerPngUrl(dataUrl)) throw new Error('合并后的图层必须是 PNG 图片。');
+    const target = layers[index - 1];
+    const rest = layers.filter(({ id }) => id !== layerId);
+    if (group.parts?.some(({ id }) => id === layerId)) {
+      if (group.labelMap && !layerPngUrl(labelMap)) throw new Error('请同时提供重新分配像素后的部位蒙版。');
+      group.parts = group.parts.filter(({ id }) => id !== layerId);
+      if (labelMap) group.labelMap = labelMap;
+      const fillMasks = { ...group.fillMasks };
+      delete fillMasks[layerId];
+      delete fillMasks[target.id];
+      group.fillMasks = fillMasks;
+      group.noFill = (group.noFill ?? []).filter((id) => id !== layerId);
+    }
+    group.layers = rest;
+    return updateLayer(state, nodeId, target.id, {
+      dataUrl, rawDataUrl: null, metrics: null, attempts: null, alignmentWarning: null, visible: true, status: 'ready', error: '',
+    });
+  }
+
   function layerToReference(state, nodeId, layerId, point) {
     const group = nodeById(state, nodeId);
     const layer = group?.layers?.find((item) => item.id === layerId);
@@ -2074,11 +2144,11 @@
     create, addNode, removeNode, duplicateNode, copyNodes, pasteNodes, renameNode, canConnect, connect, removeEdge, setRole, setReferenceRole,
     referencesOf, refBindings, ocrSources, visionSources, visionTextBindings, agentInputs, agentTextBindings, textContent, textBindings,
     dimensions, mediaCardSize, buildJob, makeResult, makeRepaintResult, makeArtCoachResult, normalizeArtCoach, artCoachRole,
-    normalizeUpdream, normalizeUpdreamSettings, updreamPrompt, makeUpdreamResult, updreamPhase, publicHttpsUrl,
+    canReference, normalizeUpdream, normalizeUpdreamSettings, updreamPrompt, makeUpdreamResult, updreamPhase, updreamKinds, publicHttpsUrl,
     makeUpscaleResult, normalizeUpscale, normalizeOriginal, upscaleTarget, upscaleRole, upscaleResolutions, maxUpscalePixels, normalizeRelight, addRelight, relightOf, relightSource,
     updateRelight, relightCheckpointKey, makeRelightResult, normalizeRestyle, addRestyle, restyleSources, swapRestyleSources, makeRestyleResult, ensureVisionText, visionTextOutput, ensureAgentText, derive, wireChoices, createAtWireEnd,
     mentionRanges, normalizeSvgSource, normalizeJob, createHistory, snapshotGraph, restoreGraph,
-    layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, layerToReference,
+    layerPresets, partColors, otherLayerId, planLayers, addLayerGroup, updateLayer, moveLayer, mergeLayerDown, layerToReference,
     setPartLabel, addPart, renamePart, mergeParts, removePart,
     relightSourceRole, relightLimits, relightPresetKeys, relightDefaultSoftness,
     ratios, maxOutputSide, maxOutputPixels, historyLimit, resolutions, roles, outputFormats, maxSvgSourceBytes,

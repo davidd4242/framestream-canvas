@@ -963,3 +963,19 @@ test('visionTextOutput finds the connected text node without creating one', () =
   assert.equal(graph.visionTextOutput(state, text.id), null);
   assert.deepEqual(graph.mediaCardSize(vision), { width: 312, height: 300 });
 });
+
+test('UPdream 提示词按上传顺序写明每张参考图的用途；同图合并；没有文字时仍算空提示词', () => {
+  const G = globalThis.CanvasGraph, state = { nodes: [], edges: [] };
+  const image = (n) => `data:image/png;base64,iVBORw0KGgo${n}`;
+  const generator = G.addNode(state, 'generate', { name: '生图' });
+  const add = (name, data, role) => { const node = G.addNode(state, 'reference', { name, dataUrl: image(data), width: 8, height: 8 }); G.connect(state, node.id, generator.id, role); return node; };
+  generator.fields.subject = '女孩站在街头';
+  assert.equal(G.updreamPrompt(state, generator), '女孩站在街头', '没有参考图时不加说明');
+  add('人物图', 'A', '角色参考'); add('风格图', 'B', '画风参考'); add('草图', 'C', '构图参考'); add('人物图副本', 'A', '动作参考');
+  const head = '附图按以下顺序对应，请按标明的用途使用各图。\n参考图 1：@人物图、@人物图副本（角色参考、动作参考）\n参考图 2：@风格图（画风参考）\n参考图 3：@草图（构图参考）\n\n';
+  assert.equal(G.updreamPrompt(state, generator), `${head}女孩站在街头`);
+  generator.fields.composition = 'shot on Leica M11, 38mm, f/1.9';
+  assert.equal(G.updreamPrompt(state, generator), `${head}主体：女孩站在街头\n构图：shot on Leica M11, 38mm, f/1.9`);
+  generator.fields.subject = ''; generator.fields.composition = '';
+  assert.equal(G.updreamPrompt(state, generator), '');
+});

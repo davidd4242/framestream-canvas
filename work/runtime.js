@@ -308,8 +308,8 @@
     const url = localCanvasUrl('/agent-models','Agent');
     const response = await fetch(url,{mode:'same-origin',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(28_000)});
     const result = await response.json();
-    if (!response.ok) throw new Error(result?.error || '无法读取 Codex 模型列表。');
-    if (!Array.isArray(result?.models) || !result.models.length) throw new Error('本机 Codex 暂无可用模型。');
+    if (!response.ok) throw new Error(result?.error || '无法读取 Agent 模型列表。');
+    if (!Array.isArray(result?.models) || !result.models.length) throw new Error('本机暂无可用的 Agent 模型。');
     return result;
   }
 
@@ -319,10 +319,10 @@
     });
     if (!response.ok) {
       const result = await response.json().catch(() => null);
-      throw new Error(typeof result?.error==='string' ? result.error : 'Codex Agent 运行失败。');
+      throw new Error(typeof result?.error==='string' ? result.error : 'Agent 运行失败。');
     }
     const text = (await readLocalText(response)).trim();
-    if (!text) throw new Error('Codex Agent 没有返回可用文本。');
+    if (!text) throw new Error('Agent 没有返回可用文本。');
     return text;
   }
 
@@ -405,7 +405,7 @@
       result = await readLocalJson(response);
       if (!response.ok) {
         const detail = result?.error;
-        throw new Error(typeof detail === 'string' && /\p{Script=Han}/u.test(detail) ? detail : 'Codex Agent 对话失败。');
+        throw new Error(typeof detail === 'string' && /\p{Script=Han}/u.test(detail) ? detail : 'Agent 对话失败。');
       }
     } catch (error) {
       checkAbort();
@@ -413,7 +413,7 @@
     }
     checkAbort();
     if (!isRecord(result) || !validChatName(result.text) || !Array.isArray(result.actions)) {
-      throw new Error('Codex Agent 返回了无效的对话结果。');
+      throw new Error('Agent 返回了无效的对话结果。');
     }
     // 可选字段的 null 当作没给。
     const actions = result.actions.filter(validChatAction).map((action) => Object.fromEntries(Object.entries(action).filter(([, value]) => value !== null)));
@@ -624,7 +624,7 @@
   }
 
   // UPdream：只走本机画布服务的 /api/updream/*，凭证留在本机 CLI。提交前必须先 prepare 拿到一次性确认凭证。
-  const updreamRoutes = new Set(['status', 'projects', 'models', 'task', 'prepare', 'submit']);
+  const updreamRoutes = new Set(['status', 'projects', 'models', 'task', 'prepare', 'submit', 'upload']);
   class UpdreamError extends Error {
     constructor(message, status = 0, extra = {}) {
       super(message);
@@ -670,7 +670,32 @@
   };
   const updreamOptions = (list) => Array.isArray(list) ? list.slice(0, 64).map(updreamOption).filter(Boolean) : [];
 
+  // 生成方式 → [CLI 约束名, 默认图片 min, 默认图片 max]。视频编辑、视频续写属于视频工具，不在画布里提供。
+  const updreamModes = Object.freeze({ t2v: ['text_to_video', 0, 0], i2v: ['image_to_video', 1, 1], firstlast: ['first_last_frame', 2, 2],
+    multiframe: ['multi_frame', 3, 10], ref2v: ['reference_to_video', 0, 9] });
+  function updreamLimit(row, mode) {
+    const [name, min, max] = updreamModes[mode];
+    const rule = isRecord(row.operation_constraints) && isRecord(row.operation_constraints[name]) ? row.operation_constraints[name] : {};
+    const count = (value, fallback) => Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+    if (mode === 'firstlast') return { images: [2, 2], audios: [0, 0], total: 0 };
+    return { images: [count(rule.images?.min, min), count(rule.images?.max, max)], audios: [count(rule.audios?.min, 0), count(rule.audios?.max, 0)],
+      total: count(row.max_total_references, 0) };
+  }
+
+  function updreamOutputs(row) {
+    const outputs = [];
+    if (row.supports_transparency === true) {
+      outputs.push({ value: 'transparent', label: '透明 PNG' });
+      // 精细透明要把白底图当参考图改成黑底，所以模型至少要收一张参考图。
+      if ((row.max_ref_images ?? 1) >= 1) outputs.push({ value: 'fine', label: '精细透明' });
+    }
+    if (Array.isArray(row.output_formats) && row.output_formats.includes('svg')) outputs.push({ value: 'svg', label: 'SVG' });
+    return outputs.length ? [{ value: '', label: '默认' }, ...outputs] : [];
+  }
+
   function updreamModel(row) {
+    const strings = (list) => (Array.isArray(list) ? list : []).filter((item) => typeof item === 'string' && item && item.length <= 40).slice(0, 40);
+    const range = (value, fallback) => Array.isArray(value) && value.length === 2 && value.every(Number.isFinite) && value[0] < value[1] ? [...value] : fallback;
     if (!isRecord(row) || typeof row.value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/u.test(row.value)) return null;
     const scalar = (value) => typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) ? value : undefined;
     const integer = (value) => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -680,12 +705,94 @@
       resolutions: updreamOptions(row.resolutions), defaultResolution: scalar(row.default_resolution),
       qualities: updreamOptions(row.qualities), defaultQuality: scalar(row.default_quality),
       aspectRatios: updreamOptions(row.aspect_ratios), defaultAspectRatio: scalar(row.default_aspect_ratio),
-      durations: updreamOptions(row.durations).filter((item) => Number.isSafeInteger(item.value) && item.value > 0), defaultDuration: integer(row.default_duration),
+      durations: updreamOptions(row.durations).filter((item) => Number.isSafeInteger(item.value) && (item.value > 0 || item.value === -1)).map((item) => item.value === -1 ? { value: -1, label: '自动' } : item), defaultDuration: integer(row.default_duration),
       modes: updreamOptions(row.modes), defaultMode: scalar(row.default_mode),
-      generateTypes: Array.isArray(row.generate_types) ? row.generate_types.filter((item) => ['t2v', 'i2v'].includes(item)) : [],
+      generateTypes: Array.isArray(row.generate_types) ? row.generate_types.filter((item) => Object.hasOwn(updreamModes, item)) : [],
+      limits: Object.fromEntries(Object.keys(updreamModes).map((mode) => [mode, updreamLimit(row, mode)])),
+      description: updreamText(row.description, 160), supportsImage: row.supports_image === true,
+      formats: (Array.isArray(row.audio_formats) ? row.audio_formats : []).filter((item) => typeof item === 'string' && item !== 'pcm').slice(0, 12), defaultFormat: updreamText(row.default_format, 20),
+      supportsVoice: row.supports_voice === true, emotions: strings(row.emotions), styles: strings(row.styles),
+      speedRange: range(row.speed_range, [0.5, 2]), volRange: range(row.vol_range, [0.01, 10]), pitchRange: range(row.pitch_range, [-12, 12]),
+      maxReferenceAudios: row.supports_reference_audio === true ? integer(row.max_reference_audios) ?? 0 : 0, supportsReferenceImage: row.supports_reference_image === true,
+      supportsInstrumental: row.supports_instrumental === true,
+      minDuration: integer(row.min_duration), maxDuration: integer(row.max_duration), maxLyricsLength: integer(row.max_lyrics_length),
       supportsAudio: row.supports_audio === true || row.supports_sound === true, defaultAudio: row.default_audio === true,
       maxRefImages: integer(row.max_ref_images), maxPromptLength: integer(row.max_prompt_length),
+      // 只列平台目录写明支持的输出；都不支持时为空，界面不显示这一项。
+      outputFormats: updreamOutputs(row),
     };
+  }
+
+  const updreamTypes = Object.freeze(['image', 'video', 'audio', 'music', 'text']);
+  const updreamType = (value) => updreamTypes.includes(value) ? value : 'image';
+
+  // 音频只读时长，不解码波形；读不到时长（例如 MIDI）也照样保留文件。
+  function readAudio(blob, name) {
+    return new Promise((done) => {
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio();
+      const finish = () => {
+        clearTimeout(timer);
+        const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+        audio.removeAttribute('src');
+        URL.revokeObjectURL(url);
+        done({ dataUrl: '', width: 0, height: 0, media: { kind: 'audio', name, mime: blob.type, duration, blob } });
+      };
+      const timer = setTimeout(finish, 6000);
+      audio.preload = 'metadata';
+      audio.onloadedmetadata = finish;
+      audio.onerror = finish;
+      audio.src = url;
+    });
+  }
+
+  async function blobHasAlpha(blob) {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const frame = canvas.getContext('2d', { willReadFrequently: true });
+      frame.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      const { data } = frame.getImageData(0, 0, canvas.width, canvas.height);
+      for (let index = 3; index < data.length; index += 4) if (data[index] < 250) return true;
+    } catch { /* 读不到透明度时按不透明处理 */ }
+    return false;
+  }
+
+  // UPdream 返回的 SVG：通过安全检查的保留矢量源；含画布不收的内容时只放 PNG 预览，原文件仍可用外链打开。
+  async function readUpdreamSvg(blob, signal) {
+    const source = (await blob.text()).replace(/^\uFEFF/u, '').replace(/<!DOCTYPE[^>[]*>/iu, '');
+    abortIfRequested(signal);
+    const root = new DOMParser().parseFromString(source, 'image/svg+xml').documentElement;
+    if (root?.localName !== 'svg' || root.namespaceURI !== svgNamespace) throw new UpdreamError('UPdream 返回的 SVG 无效。', 502);
+    const box = (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/u).map(Number);
+    const length = (name) => /^\s*[\d.]+(?:px)?\s*$/iu.test(root.getAttribute(name) || '') ? parseFloat(root.getAttribute(name)) : 0;
+    let [width, height] = [length('width') || box[2], length('height') || box[3]];
+    if (!(width > 0 && height > 0)) [width, height] = [1024, 1024];
+    const scale = Math.min(8192 / Math.max(width, height), Math.max(1, 1024 / Math.max(width, height)));
+    [width, height] = [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+    if (!root.hasAttribute('viewBox')) root.setAttribute('viewBox', `0 0 ${length('width') || width} ${length('height') || height}`);
+    const text = new XMLSerializer().serializeToString(root);
+    try { return await readSvgResponse(new Response(text), { width, height }, signal); }
+    catch { abortIfRequested(signal); }
+    root.setAttribute('width', String(width));
+    root.setAttribute('height', String(height));
+    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(root)], { type: 'image/svg+xml' }));
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const fit = Math.min(1, 2048 / Math.max(width, height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * fit));
+      canvas.height = Math.max(1, Math.round(height * fit));
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      return { dataUrl: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height, svgSource: '', svgPreviewOnly: true };
+    } catch { throw new UpdreamError('浏览器无法预览这个 SVG，请用外链打开。', 502); }
+    finally { URL.revokeObjectURL(url); }
   }
 
   const updream = Object.freeze({
@@ -701,10 +808,36 @@
           teamId: /^[0-9]{1,24}$/u.test(item.team_id ?? '') ? item.team_id : '', permission: updreamText(item.permission, 40) }));
       return { projects, total: Number.isSafeInteger(result.total) ? result.total : projects.length };
     },
-    async models(type, { signal } = {}) {
-      const result = await updreamCall('models', { query: { type: type === 'video' ? 'video' : 'image' }, signal });
+    async catalogue(type, { signal } = {}) {
+      const result = await updreamCall('models', { query: { type: updreamType(type) }, signal });
       if (!Array.isArray(result.models)) throw new UpdreamError('UPdream 没有返回模型目录。', 502);
-      return result.models.map(updreamModel).filter(Boolean);
+      const voices = (Array.isArray(result.voices) ? result.voices : []).filter((item) => isRecord(item) && typeof item.voice_id === 'string' && item.voice_id)
+        .map((item) => ({ id: item.voice_id.slice(0, 200), label: updreamText(item.label, 60) || item.voice_id.slice(0, 60),
+          previewUrl: typeof item.previewUrl === 'string' && item.previewUrl.startsWith('https://') ? item.previewUrl : '' }));
+      return { models: result.models.map(updreamModel).filter(Boolean), voices };
+    },
+    async models(type, options) {
+      return (await updream.catalogue(type, options)).models;
+    },
+    // 把画布上的图片或音频传到 UPdream 项目素材，换回可当参考的地址。上传不扣积分，失败不自动重传。
+    async upload(blob, { name = '', projectId, teamId = '' } = {}, { signal } = {}) {
+      const query = new URLSearchParams({ project: projectId, name: String(name).slice(0, 120) || '画布素材' });
+      if (teamId) query.set('team', teamId);
+      const url = localCanvasUrl('/api/updream/upload?' + query, 'UPdream');
+      const timeout = AbortSignal.timeout(200_000);
+      let response;
+      try {
+        response = await fetch(url, { method: 'POST', cache: 'no-store', mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+          headers: { 'Content-Type': 'application/octet-stream' }, body: blob, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      } catch {
+        signal?.throwIfAborted();
+        throw new UpdreamError(timeout.aborted ? '上传素材超时。' : '本机 UPdream 接口暂时不可用。', 0, { network: true });
+      }
+      const result = await response.json().catch(() => null);
+      signal?.throwIfAborted();
+      if (!response.ok) throw new UpdreamError(typeof result?.error === 'string' && result.error ? result.error : response.status === 404 ? '当前画布服务还不能上传素材，请重启本机预览。' : `上传素材失败（${response.status}）。`, response.status);
+      if (typeof result?.url !== 'string' || !result.url.startsWith('https://')) throw new UpdreamError('UPdream 没有返回素材地址。', 502);
+      return { url: result.url, type: result.type === 'audio' ? 'audio' : 'image', name: updreamText(result.name, 120) };
     },
     async prepare(draft, { signal } = {}) {
       const result = await updreamCall('prepare', { body: draft, signal, timeoutMs: 60_000 });
@@ -732,13 +865,14 @@
         throw new UpdreamError(`UPdream 未返回任务 ID，请先到项目核对。请求标识 ${ticket}。`, 502, { unconfirmed: true });
       }
       return { taskId: result.taskId, projectId: String(result.projectId ?? ''), teamId: String(result.teamId ?? ''),
-        type: result.type === 'video' ? 'video' : 'image', idempotencyKey: typeof result.idempotencyKey === 'string' ? result.idempotencyKey : ticket };
+        type: updreamType(result.type), idempotencyKey: typeof result.idempotencyKey === 'string' ? result.idempotencyKey : ticket };
     },
     async task({ taskId, projectId, teamId = '' }, { signal } = {}) {
       const result = await updreamCall('task', { query: { id: taskId, project: projectId, team: teamId }, signal });
       return {
         taskId: typeof result.taskId === 'string' ? result.taskId : taskId,
         status: typeof result.status === 'string' ? result.status.slice(0, 32) : '',
+        resultText: updreamText(result.resultText, 200_000),
         resultUrls: Array.isArray(result.resultUrls) ? result.resultUrls.filter((url) => typeof url === 'string' && url.startsWith('https://')).slice(0, 16) : [],
       };
     },
@@ -768,13 +902,21 @@
       try { blob = await response.blob(); } catch { signal?.throwIfAborted(); throw new UpdreamError('UPdream 结果传输中断。', 0, { network: true }); }
       abortIfRequested(signal);
       if (!blob.size) throw new UpdreamError('UPdream 结果为空。', 502);
+      if (type === 'audio' || type === 'music') {
+        if (!mime.startsWith('audio/')) throw new UpdreamError('UPdream 结果不是音频。', 502);
+        const extension = { 'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'audio/flac': 'flac', 'audio/mp4': 'm4a', 'audio/midi': 'mid' }[mime] || 'mp3';
+        const media = await readAudio(blob.type === mime ? blob : blob.slice(0, blob.size, mime), `updream-${taskId}.${extension}`);
+        abortIfRequested(signal);
+        return { ...media, kind: 'audio' };
+      }
       const video = mime.startsWith('video/') || (type === 'video' && !mime.startsWith('image/'));
       if (!video && !mime.startsWith('image/')) throw new UpdreamError('UPdream 结果不是图片或视频。', 502);
+      if (mime === 'image/svg+xml') return { ...await readUpdreamSvg(blob, signal), kind: 'image' };
       const extension = video ? ({ 'video/webm': 'webm', 'video/quicktime': 'mov' }[mime] || 'mp4') : (mime.split('/')[1] || 'png').replace('jpeg', 'jpg');
       const file = new File([blob], `updream-${taskId}.${extension}`, { type: mime || (video ? 'video/mp4' : 'image/png') });
       const media = await readReference(file);
       abortIfRequested(signal);
-      return { ...media, kind: video ? 'video' : 'image' };
+      return { ...media, kind: video ? 'video' : 'image', transparency: mime === 'image/png' && await blobHasAlpha(blob) ? 'native' : '' };
     },
   });
 
@@ -5172,7 +5314,7 @@
           lastAttachments = saved.attachmentRevision ? saved : undefined;
           const nodes = Array.isArray(draft?.state?.nodes) ? draft.state.nodes : [];
           for (const node of nodes) {
-            if (node?.media?.kind === 'video') {
+            if (['video', 'audio'].includes(node?.media?.kind)) {
               const blob = saved.videos?.[node.id];
               if (blob instanceof Blob) node.media.blob = blob;
             }
@@ -5219,7 +5361,7 @@
         return new Promise((resolve, reject) => {
           if (!pending) pending = { revision: null, waiters: [] };
           const nodes = Array.isArray(saved?.state?.nodes) ? saved.state.nodes : [];
-          const videos = Object.fromEntries(nodes.filter((node) => node?.media?.kind === 'video' && node.media.blob instanceof Blob)
+          const videos = Object.fromEntries(nodes.filter((node) => ['video', 'audio'].includes(node?.media?.kind) && node.media.blob instanceof Blob)
             .map((node) => [node.id, node.media.blob]));
           const documents = Object.fromEntries(nodes.filter((node) => node?.document?.blob instanceof Blob)
             .map((node) => [node.id, node.document.blob]));
@@ -5357,15 +5499,17 @@
     return revised || prompt.trim();
   }
 
-  async function optimizePrompt(prompt) {
+  // 不指定模型时由后端选默认模型。后端改写失败时带回 error，让界面说明原因，再给出本地润色的结果。
+  async function optimizePrompt(prompt, model = '') {
     const source = prompt.trim();
+    let error = '';
     const url = new URL(location.href);
     if (url.protocol === 'http:' && url.hostname === '127.0.0.1') {
       try {
         const response = await fetch(new URL('/optimize-prompt', url), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: source }),
+          body: JSON.stringify(model ? { prompt: source, model } : { prompt: source }),
           credentials: 'omit',
           mode: 'same-origin',
           redirect: 'error',
@@ -5375,9 +5519,10 @@
         if (response.ok && typeof result?.prompt === 'string' && result.prompt.trim()) {
           return { prompt: result.prompt.trim(), mode: 'model' };
         }
-      } catch { /* A standalone copy can still polish the text locally. */ }
+        error = typeof result?.error === 'string' ? result.error : '模型没有返回可用的改写。';
+      } catch { error = model ? '改写服务没有响应。' : ''; /* A standalone copy can still polish the text locally. */ }
     }
-    return { prompt: polishLocally(source), mode: 'local' };
+    return { prompt: polishLocally(source), mode: 'local', ...(error ? { error } : {}) };
   }
 
   globalThis.CanvasRuntime = Object.freeze({ configure, readImage, previewImage, prunePreviewImages, readReference, resolveReference, recognizeText, describeImage, bodyKeypoints, detectPoints, agentModels, runAgent, agentChat, repaintImage, restyleFlat, readDocument, artCoachStatus, artCoachImage, spillRepairStatus, spillRepairImage, spillLockMask, updream, upscaleStatus, upscaleProgress, upscaleImage, originalUrl, originalExists, execute, generateVariants, splitLayers, compositeLayers, layerDiff,
