@@ -12,18 +12,23 @@
   const paidHint = '<p class="it-hint">会调用 1 次本机生图模型，可能消耗积分。结果放在新节点，原图不变。</p>';
   const freeHint = '<p class="it-hint">在本机完成，0 次调用。</p>';
 
+  // 右键菜单的「编辑图片」和工具条的「更多编辑」用同一组。
+  function imageEditGroups(node) {
+    const item = (value,label,note,mark) => menuRow('image-tool',label,{id:node.id,value,note,mark});
+    return [
+      canEditImage(node) ? [menuTitle('改画面 · 每次 1 次调用'),item('erase','智能擦除','涂掉不想要的东西','eraser'),item('outpaint','扩图','向外补画画面','expand'),
+        item('grid','多宫格','三视图 / 多机位 / 故事板','grid'),item('panorama','全景','生成 360 度场景','map')] : [],
+      canEditImage(node) ? [menuTitle('整理图片 · 0 次调用'),item('split','切分','按行列裁成多张','segment'),item('collage','拼图','多张合成一张','template'),
+        item('palette','调色板','提取主要颜色','palette'),IT.isPanorama(node) && item('pano-view','查看全景','拖动转动视角','preview')] : [],
+      [canSplitNode(node) && menuRow('layer-split','图层拆分',{id:node.id,mark:'layers',note:'拆开后可移动、翻转、合并'})],
+    ];
+  }
+
   function openEditMenu(node) {
     if (!canEditImage(node)) return toast('请先选中一张已就绪的图片');
     if (currentMenu?.kind==='edit-image' && currentMenu.id===node.id) return closePopover();
     const anchor = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]') || canvas;
-    const item = (kind,label,desc,mark) => tile('image-tool',label,desc,mark,{id:node.id,value:kind});
-    placeMenu(anchor,
-      tiles('改画面 · 每次 1 次调用',item('erase','智能擦除','涂掉不想要的东西','eraser') + item('outpaint','扩图','向外补画画面','expand') +
-        item('grid','多宫格','三视图 / 多机位 / 故事板','grid') + item('panorama','全景','生成 360 度场景','map')) +
-      tiles('整理图片 · 0 次调用',item('split','切分','按行列裁成多张','segment') + item('collage','拼图','多张合成一张','template') +
-        item('palette','调色板','提取主要颜色','palette') + (IT.isPanorama(node) ? item('pano-view','查看全景','拖动转动视角','preview') : '')) +
-      (canSplitNode(node) ? tiles('分层',tile('layer-split','图层拆分','拆开后可移动、翻转、合并','layers',{id:node.id,extra:'wide'})) : ''),
-      {kind:'edit-image',id:node.id,side:'right',title:'更多编辑',className:'tiles-wrap'});
+    openListMenu(anchor,imageEditGroups(node),{kind:'edit-image',id:node.id,side:'right',title:'更多编辑'});
   }
 
   function openImageTool(node,kind) {

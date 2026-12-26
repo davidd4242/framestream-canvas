@@ -117,7 +117,6 @@ dialog.update { width: min(460px, calc(100vw - 24px)); }
 .update-progress i { position: absolute; top: 0; bottom: 0; width: 38%; border-radius: 2px; background: #f2f2f2; }
 .update-link { color: var(--muted); font-size: 12px; text-decoration: underline; margin-left: auto; }
 .update-link:hover { color: var(--text); }
-.menu-version { margin: 0; padding: 6px 10px 4px; font-size: 11px; color: var(--quiet); }
 @media (prefers-reduced-motion: no-preference) { .update-progress i { animation: update-slide 1.2s ease-in-out infinite; } }
 @keyframes update-slide { from { left: -38%; } to { left: 100%; } }
 .tb-icon { width: 32px; height: 32px; background: var(--pill); border: 1px solid var(--pill-line); border-radius: 12px; color: #d8d8d8; }
@@ -375,7 +374,6 @@ body.pan-ready .canvas, body.pan-ready .node { cursor: grab; }
 .menu-title { font-size: 11px; font-weight: 500; color: var(--quiet); padding: 6px 8px 4px; }
 .menu-grid { display: grid; grid-template-columns: repeat(4, minmax(52px, 1fr)); gap: 4px; }
 .menu-seg { display: grid; grid-template-columns: repeat(3, minmax(56px, 1fr)); gap: 4px; }
-.menu-seg.count-seg { grid-template-columns: repeat(4, minmax(48px, 1fr)); }
 .menu-seg.formats { grid-template-columns: repeat(2, 1fr); }
 .menu-item { display: flex; align-items: center; justify-content: flex-start; gap: 8px; border-radius: 8px; width: 100%; padding: 8px 10px; font-size: 13px; text-align: left; color: #e4e4e4; }
 .menu-item .icon { width: 15px; height: 15px; color: var(--muted); }
@@ -388,10 +386,6 @@ body.pan-ready .canvas, body.pan-ready .node { cursor: grab; }
 .ratio-item { gap: 6px !important; font-size: 11px !important; padding: 8px 4px !important; }
 .ratio-box { display: inline-block; border: 1.4px solid currentColor; border-radius: 2px; opacity: 0.85; }
 .menu-sep { height: 1px; background: var(--line); margin: 4px 0; }
-.swatch-row { display: flex; gap: 8px; padding: 4px 8px 8px; }
-.swatch { width: 22px; height: 22px; border: 2px solid transparent; border-radius: 50%; background: var(--pin); }
-.swatch.none { border: 1.5px dashed var(--line-hover); }
-.swatch:hover, .swatch[aria-current="true"] { border-color: #ffffff; }
 #popover.artcoach-card { width: 280px; max-width: calc(100vw - 16px); }
 .artcoach-card .ac-body { display: grid; gap: 8px; padding: 2px 8px 8px; font-size: 12px; }
 .artcoach-card .ac-body p { margin: 0; }
@@ -1176,7 +1170,7 @@ dialog.updream { width: min(620px, calc(100vw - 24px)); }
   --spring-out-t: 0.42s;
 }
 
-/* ---- 卡片式菜单：滑出卡片 .sheet，下拉卡片 .drop，内容用 .tile 卡片网格 ---- */
+/* ---- 弹出卡片 .drop；竖排菜单见 .ctx ---- */
 #popover { opacity: 1; transition: opacity 0.16s ease, transform var(--spring-t) var(--spring); }
 #popover[hidden] { opacity: 0; pointer-events: none; transition: opacity 0.16s ease, transform var(--spring-out-t) var(--spring-out), display 0.2s allow-discrete; }
 /* 下拉卡片从触发它的按钮处长出来，原点由 positionPopover 写入。相机滚轮要量实际尺寸，只位移不缩放。 */
@@ -1184,67 +1178,44 @@ dialog.updream { width: min(620px, calc(100vw - 24px)); }
 #popover.drop[hidden] { transform: scale(0.9); }
 #popover.drop.camera-wrap[hidden] { transform: translateY(16px); }
 #popover.headed { width: 328px; max-width: calc(100vw - 16px); padding: 0; overflow: hidden; display: flex; flex-direction: column; border-radius: 18px; background: #191919; box-shadow: 0 18px 56px rgba(0, 0, 0, 0.6); }
-#popover.node-menu-card { width: 316px; }
-#popover.sheet-left { left: 72px; top: 50%; translate: 0 -50%; max-height: calc(100dvh - 140px); }
-#popover.sheet-right { right: 12px; top: 58px; max-height: calc(100dvh - 70px); }
-#popover.sheet-left[hidden] { transform: translateX(-64px); }
-#popover.sheet-right[hidden] { transform: translateX(64px); }
-@media (min-width: 1100px) { #app.agent-open ~ #popover.sheet-right { right: calc(var(--agent-w) + 12px); } }
 @starting-style {
   #popover:not([hidden]) { opacity: 0; }
   #popover.drop:not([hidden]) { transform: scale(0.8); }
   #popover.drop.camera-wrap:not([hidden]) { transform: translateY(24px); }
-  #popover.sheet-left:not([hidden]) { transform: translateX(-64px); }
-  #popover.sheet-right:not([hidden]) { transform: translateX(64px); }
 }
 .sheet-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 10px 10px 16px; border-bottom: 1px solid var(--line); }
 .sheet-head:has(.sheet-back) { padding-left: 8px; }
 .sheet-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .sheet-title strong { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet-title small { font-size: 11.5px; color: var(--quiet); }
-.sheet-thumb { flex: none; width: 40px; height: 40px; object-fit: cover; border-radius: 10px; background: #101010; }
 .sheet-x { flex: none; }
 .sheet-back .icon { transform: rotate(90deg); }
 .sheet-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 12px 12px; }
-.sheet-body > .menu-title, .tiles-wrap > .menu-title { padding: 10px 4px 6px; }
-.tiles-wrap > .menu-title:first-child { padding-top: 4px; }
-.headed .menu-version { padding: 12px 4px 0; }
-.headed .swatch-row { padding: 2px 4px 4px; }
-.card-name { padding: 4px 0 0; }
-.card-name > span { padding-left: 4px; }
-#popover.tiles-wrap { width: 312px; max-width: calc(100vw - 16px); padding: 8px 10px 10px; }
-#popover.tiles-wrap.narrow { width: 252px; }
+.sheet-body > .menu-title { padding: 10px 4px 6px; }
 
-.tile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.tile-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.tile-grid.compact { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.tile-grid.compact .tile { align-items: center; justify-content: center; gap: 7px; padding: 10px 4px; text-align: center; }
-.tile-grid.compact .tile b { font-size: 12px; }
-.tile-grid.four { display: flex; gap: 6px; }
-.tile-grid.four .tile { flex: 1; align-items: center; gap: 7px; padding: 11px 4px; text-align: center; }
-.tile-grid.four .tile b { font-size: 12px; }
-.tile-grid + .tile-grid { margin-top: 8px; }
-.tile-grid.sheet-end { margin-top: 14px; }
-.menu-item.tile { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 8px; min-width: 0; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.035); }
-.menu-item.tile:hover, .menu-item.tile:focus-visible { border-color: var(--line-hover); background: rgba(255, 255, 255, 0.08); }
-.menu-item.tile .icon { width: 17px; height: 17px; color: #dcdcdc; }
-.menu-item.tile.wide { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 12px; }
-.tile-grid:not(.three, .four, .compact, :has(> .wide)) > .tile:last-child:nth-child(odd) { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 12px; }
+/* ---- 竖排菜单：一级 .ctx-list，二级 .ctx-sub 向旁边弹出 ---- */
+#popover.ctx { padding: 0; min-width: 0; max-width: none; max-height: none; overflow: visible; border-radius: 12px; outline: none; background: #1c1c1c; transform-origin: 0 0; transition: opacity 0.1s ease; }
+#popover.ctx[hidden] { transform: none; transition: opacity 0.1s ease, display 0.1s allow-discrete; }
+@starting-style { #popover.ctx:not([hidden]) { opacity: 0; transform: none; } }
+.ctx-list, .ctx-sub { width: max-content; min-width: 188px; max-width: min(260px, calc(100vw - 16px)); max-height: calc(100dvh - 18px); padding: 5px; overflow: auto; overscroll-behavior: contain; }
+.ctx-sub { position: absolute; z-index: 1; min-width: 164px; border: 1px solid var(--line); border-radius: 12px; background: #1c1c1c; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); }
+.ctx-sub[hidden] { display: none; }
+.ctx .menu-title { padding: 5px 9px 4px; }
+.ctx .menu-sep { margin: 5px 8px; }
+.menu-item.ctx-row { gap: 10px; min-height: 30px; padding: 5px 9px; border-radius: 7px; font-size: 13px; white-space: nowrap; }
+.ctx-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ctx-row kbd { margin-left: 18px; padding: 0; border: 0; background: none; box-shadow: none; font: inherit; font-size: 11.5px; color: var(--quiet); }
+.ctx-row .icon { flex: none; }
+.ctx-row[aria-haspopup] > .icon:last-child { width: 13px; height: 13px; margin: 0 -3px 0 14px; rotate: -90deg; color: var(--quiet); }
+/* 只有一行高亮：鼠标移动时焦点跟着走，所以不用 :hover。二级菜单打开时，一级那一行保持高亮。 */
+.menu-item.ctx-row:hover { background: transparent; }
+#popover .menu-item.ctx-row:focus, .menu-item.ctx-row[aria-expanded="true"] { background: rgba(255, 255, 255, 0.12); color: #fff; outline: none; }
+.menu-item.ctx-row.danger, .menu-item.ctx-row.danger .icon { color: var(--danger); }
+#popover .menu-item.ctx-row.danger:focus { background: rgba(224, 82, 92, 0.18); color: var(--danger); }
+.ctx-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--pin); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28); }
+@media (pointer: coarse) { .menu-item.ctx-row { min-height: 42px; } }
+
 #popover .menu-item:focus-visible { outline: 1.5px solid rgba(255, 255, 255, 0.7); outline-offset: -1px; }
-.menu-seg.marks .menu-item:not(:hover, [aria-current="true"]), .menu-seg.chips .menu-item:not(:hover, [aria-current="true"]) { background: transparent; }
-.tile-text { display: grid; gap: 3px; min-width: 0; max-width: 100%; }
-.tile-text b { font-size: 13px; font-weight: 560; overflow-wrap: anywhere; }
-.tile-text small { font-size: 11px; line-height: 1.35; color: var(--quiet); }
-.menu-item.tile.danger, .menu-item.tile.danger .icon { color: var(--danger); }
-.menu-item.tile.danger:hover, .menu-item.tile.danger:focus-visible { border-color: rgba(240, 134, 142, 0.5); background: rgba(224, 82, 92, 0.14); }
-.menu-seg.marks { grid-template-columns: 1fr 1fr; gap: 8px; }
-.menu-seg.chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 2px; }
-.menu-seg.chips .menu-item { width: auto; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; }
-.menu-seg.marks .menu-item { flex-direction: row; gap: 6px; padding: 9px; border-radius: 12px; border: 1px solid var(--line); }
-.menu-seg.chips .menu-item[aria-current="true"], .menu-seg.marks .menu-item[aria-current="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
-.menu-seg.marks .menu-item[aria-current="true"] .icon { color: inherit; }
-.menu-list { display: grid; gap: 2px; min-width: 200px; }
-.menu-list .menu-item[aria-current="true"]::after { content: "✓"; margin-left: auto; padding-left: 12px; }
 #popover.headed.artcoach-card .ac-tabs { margin: 4px 0 8px; }
 #popover.headed.artcoach-card .ac-body { padding: 2px 4px 6px; }
 
@@ -1313,13 +1284,10 @@ details.act-adv > .act-fields { margin-top: 12px; }
 }
 
 /* 按下卡片轻微收缩，松手弹回 */
-:is(.tile, .template-card, .act-item, .provider-model, .rl-preset) { transition: scale var(--spring-t) var(--spring), background-color 0.14s, border-color 0.14s, color 0.14s; }
-:is(.tile, .act-item, .provider-model, .rl-preset):active:not(:disabled) { scale: 0.97; transition-duration: 0.1s; transition-timing-function: ease-out; }
+:is(.template-card, .act-item, .provider-model, .rl-preset) { transition: scale var(--spring-t) var(--spring), background-color 0.14s, border-color 0.14s, color 0.14s; }
+:is(.act-item, .provider-model, .rl-preset):active:not(:disabled) { scale: 0.97; transition-duration: 0.1s; transition-timing-function: ease-out; }
 
 @media (max-width: 720px) {
-  #popover.sheet { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-width: none; translate: none; max-height: 78dvh; border-radius: 20px; }
-  #popover.sheet[hidden] { transform: translateY(96px); }
-  @starting-style { #popover.sheet:not([hidden]) { transform: translateY(96px); } }
   dialog:is(.settings, .help, .updream, .update) { margin: auto 8px 8px; width: auto; max-width: none; max-height: 84dvh; transform: translateY(96px); }
   @starting-style { dialog:is(.settings, .help, .updream, .update)[open] { transform: translateY(96px); opacity: 0; } }
 }
@@ -1718,7 +1686,7 @@ dialog.act-dialog[open] { display: flex; flex-direction: column; }
   </aside>
 </div>
 
-<div id="popover" class="glass" hidden></div>
+<div id="popover" class="glass" tabindex="-1" hidden></div>
 <figure id="camera-preview" class="glass" aria-label="摄影机效果预览" hidden><div class="cp-stage"><canvas></canvas><p class="cp-empty" hidden>此浏览器不支持 WebGL2，无法显示预览。</p></div><figcaption><div class="cp-line"><strong></strong><small></small></div><p aria-live="polite"></p></figcaption></figure>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <dialog id="dialog"><div id="dialog-content"></div></dialog>
@@ -16618,19 +16586,18 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
   }
 
   function agentMenuHtml(kind,target,id) {
-    const loading = !agentCatalog ? '<p class="item-note">' + esc(agentCatalogError || '正在读取本机 Agent 模型…') + '</p>' +
-      (agentCatalogError ? menuItem('reload-agent-models','重试加载',id) : '') : '';
-    if (kind==='model') {
-      return '<div class="menu-title">Agent 模型</div>' + loading +
-        (agentCatalog ? '<div class="menu-list">' + menuItem('set-agent-model','自动 · ' + (agentModelOf({})?.label || agentCatalog.defaultModel || '默认'),id,'',!target.agentModel) +
-          agentModelGroups().map(({title,models,error}) => '<div class="menu-title">' + title + '</div>' +
-            models.map((model) => menuItem('set-agent-model',model.label || model.id,id,model.id,target.agentModel===model.id)).join('') +
-            (error ? '<p class="item-note agent-provider-note">' + esc(error) + '</p>' + menuItem('reload-agent-models','重试加载',id) : '')).join('') + '</div>' : '');
-    }
+    const retry = menuRow('reload-agent-models','重试加载',{id,mark:'retry'});
+    const note = (message) => '<p class="item-note agent-provider-note">' + esc(message) + '</p>';
+    const loading = agentCatalog ? [] : [note(agentCatalogError || '正在读取本机 Agent 模型…'),agentCatalogError && retry];
     const model = agentModelOf(target);
-    return '<div class="menu-title">推理强度</div>' + loading +
-      (agentCatalog ? '<div class="menu-list">' + menuItem('set-agent-effort','自动 · ' + (agentEffortTitles[model?.defaultEffort] || model?.defaultEffort || '默认'),id,'',!target.agentEffort) +
-        (model?.efforts || []).map((effort) => menuItem('set-agent-effort',agentEffortTitles[effort] || effort,id,effort,target.agentEffort===effort)).join('') + '</div>' : '');
+    const pick = kind==='model' ? (label,value) => menuRow('set-agent-model',label,{id,value,checked:(target.agentModel || '')===value}) :
+      (label,value) => menuRow('set-agent-effort',label,{id,value,checked:(target.agentEffort || '')===value});
+    const groups = kind==='model' ?
+      [[menuTitle('Agent 模型'),...loading,agentCatalog && pick('自动 · ' + (agentModelOf({})?.label || agentCatalog.defaultModel || '默认'),'')],
+        ...(agentCatalog ? agentModelGroups().map(({title,models,error}) => [menuTitle(title),...models.map((item) => pick(item.label || item.id,item.id)),error && note(error),error && retry]) : [])] :
+      [[menuTitle('推理强度'),...loading,...(agentCatalog ? [pick('自动 · ' + (agentEffortTitles[model?.defaultEffort] || model?.defaultEffort || '默认'),''),
+        ...(model?.efforts || []).map((effort) => pick(agentEffortTitles[effort] || effort,effort))] : [])]];
+    return listHtml(groups);
   }
 
   function agentSettingsTarget(id) {
@@ -16642,7 +16609,7 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
     if (!target) return;
     if (currentMenu?.kind==='agent-' + kind && currentMenu.id===id) return closePopover();
     loadAgentCatalog();
-    placeMenu(anchor,agentMenuHtml(kind,target,id),{kind:'agent-' + kind,id,up:true});
+    placeMenu(anchor,agentMenuHtml(kind,target,id),{kind:'agent-' + kind,id,up:true,list:true,title:kind==='model' ? 'Agent 模型' : '推理强度'});
   }
 
   function setAgentSetting(id,key,value) {
@@ -17684,22 +17651,18 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
   // U5: Esc closes the menu and hands focus back to whatever opened it.
   function dismissMenu() {
     const anchor = currentMenu?.anchor;
-    // Esc 放弃正在改的名称，不触发 change 保存。
-    const name = $('[data-card-name]',popover);
-    if (name) name.value = name.defaultValue;
     closePopover();
     if (anchor?.isConnected) anchor.focus({preventScroll:true});
     else if (!typing(document.activeElement)) canvas.focus({preventScroll:true});
   }
 
-  // 「新增」和「更多工具」用滑出卡片，手机上从底部滑出。右键菜单（含精修、放大）在原位弹出，其他入口是贴着按钮的下拉卡片。
-  const sheetSides = {'new-node':'left',more:'right'};
-  const headedKinds = new Set(['new-node','more','node-menu','artcoach','upscale','edit-image']);
+  // 菜单分两类：竖排菜单（data.list，见 openListMenu）和带内容的卡片（相机、模型规格、搜索等）；精修和放大另有标题栏。
+  const headedKinds = new Set(['artcoach','upscale']);
 
   function sheetHtml(html, data) {
     return '<header class="sheet-head">' +
       (data.back ? '<button type="button" class="icon-button sheet-x sheet-back" data-action="node-card" data-id="' + esc(data.back) + '" aria-label="返回节点操作" title="返回节点操作">' + icon('chevron') + '</button>' : '') +
-      (data.thumb || '') + '<div class="sheet-title"><strong>' + esc(data.title || '') + '</strong>' + (data.note ? '<small>' + esc(data.note) + '</small>' : '') + '</div>' +
+      '<div class="sheet-title"><strong>' + esc(data.title || '') + '</strong>' + (data.note ? '<small>' + esc(data.note) + '</small>' : '') + '</div>' +
       '<button type="button" class="icon-button sheet-x" data-action="menu-close" aria-label="关闭" title="关闭">' + icon('close') + '</button></header>' +
       '<div class="sheet-body">' + html + '</div>';
   }
@@ -17725,7 +17688,7 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
   function springTiles(root) {
     const timing = springTiming();
     if (!timing) return;
-    [...root.querySelectorAll('.tile,.template-card')].forEach((item,index) => {
+    [...root.querySelectorAll('.template-card')].forEach((item,index) => {
       const delay = Math.min(index,10)*18;
       item.animate([{transform:'translateY(14px)'},{transform:'none'}],{...timing,delay,fill:'backwards',id:'spring-in'});
       item.animate([{opacity:0},{opacity:1}],{duration:160,delay,fill:'backwards',id:'spring-in'});
@@ -17753,34 +17716,40 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
     if (currentMenu?.kind==='provider' && data.kind!=='provider') closePopover();
     closeCameraPreview();
     currentMenu = {...data,anchor:data.anchor || (anchor instanceof Element ? anchor : null)};
-    const side = sheetSides[data.kind];
     const headed = headedKinds.has(data.kind);
+    // 用键盘打开时直接选中第一项；用鼠标打开时先不选。
+    const byKeyboard = anchor instanceof Element && anchor===document.activeElement && anchor.matches(':focus-visible');
+    resetSubmenu();
     popover.innerHTML = headed ? sheetHtml(html,data) : html;
-    popover.className = 'glass ' + (side ? 'sheet sheet-' + side : 'drop') + (headed ? ' headed' : '') + (data.className ? ' ' + data.className : '');
+    popover.className = 'glass ' + 'drop' + (headed ? ' headed' : '') + (data.className ? ' ' + data.className : '') + (data.list ? ' ctx' : '');
     const dialogLike = headed || ['camera','processing','search','artcoach','upscale','provider'].includes(data.kind);
     popover.setAttribute('role',dialogLike ? 'dialog' : 'menu');
     popover.setAttribute('aria-label',data.kind==='camera' ? '摄影机控制' : data.kind==='search' ? '搜索节点' : data.kind==='artcoach' ? '精修设置' : data.title || '操作菜单');
     if (data.kind==='provider') popover.setAttribute('aria-label','生成模型与规格');
     popover.hidden = false;
     positionPopover(anchor,data);
-    if (data.kind!=='mention') {
+    if (data.kind!=='mention' && !data.list) {
       const swapped = before && (before.kind!==data.kind || before.id!==data.id);
       if (before) springFrame(popover,before.rect);
-      if (swapped && headed) springIn($('.sheet-body',popover),{x:before.kind==='node-menu' ? 28 : data.kind==='node-menu' ? -28 : 0});
+      if (swapped && headed) springIn($('.sheet-body',popover),{x:before.kind==='node-menu' ? 28 : 0});
       if (!before || swapped) springTiles(popover);
     }
     // The @-mention list belongs to the text field and must not take focus from it.
-    if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector(data.kind==='node-menu' ? '.tile' : '[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
+    if (data.list) (byKeyboard && contextRows($('.ctx-list',popover))[0] || popover).focus({preventScroll:true});
+    else if (data.kind!=='mention' && data.kind!=='camera') popover.querySelector('[role="menuitem"],input:not(:disabled)')?.focus({preventScroll:true});
   }
 
   function positionPopover(anchor,data) {
     stopFrame(popover);
-    if (sheetSides[data.kind]) {
-      // 滑出卡片的位置全部由样式决定。
-      for (const name of ['left','top','max-height']) popover.style.removeProperty(name);
+    const box = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
+    if (data.pointer) {
+      // 左上角贴着鼠标；右边或下边放不下就翻到另一侧。
+      popover.style.removeProperty('max-height');
+      const place = (at,size,room) => Math.max(8,at + size + 8 <= room ? at : at - size >= 8 ? at - size : room - size - 8);
+      popover.style.left = place(box.left,popover.offsetWidth,innerWidth) + 'px';
+      popover.style.top = place(box.top,popover.offsetHeight,innerHeight) + 'px';
       return;
     }
-    const box = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
     if (data.kind==='provider') {
       const above = box.top-16, below = innerHeight-box.bottom-16;
       data.up = above>below;
@@ -17807,28 +17776,8 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
     if (event.target.id==='ac-strength') { const out = $('#ac-strength-value'); if (out) out.textContent = Number(event.target.value).toFixed(2); }
   });
 
-  popover.addEventListener('change',(event) => {
-    const field = event.target.closest('[data-card-name]');
-    const node = field && lookup(field.dataset.cardName);
-    if (!node) return;
-    const name = field.value.trim();
-    if (!name || name===node.name) { field.value = node.name; return; }
-    step(() => G.renameNode(state,node.id,name));
-    field.defaultValue = field.value = node.name;
-    const title = $('.sheet-title strong',popover);
-    if (title) title.textContent = referenceName(node);
-    renderGraph();
-    renderBar();
-    persist();
-  });
-
   popover.addEventListener('keydown',(event) => {
-    if (event.key==='Enter' && event.target.matches('[data-card-name]') && !event.isComposing && event.keyCode!==229) {
-      event.preventDefault();
-      event.target.blur();
-      closePopover();
-      return;
-    }
+    if (currentMenu?.list) return contextKey(event);
     if (!currentMenu || currentMenu.kind==='mention' || currentMenu.kind==='camera') return;
     if (currentMenu.kind==='provider') {
       if (event.key!=='Tab') return;
@@ -17860,32 +17809,26 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
       (name?icon(name):'') + esc(label) + '</button>';
   }
 
-  // 卡片：图标 + 名称 + 一句说明。extra 可传 wide（占整行）、danger、is-disabled。
-  function tile(actionName,label,desc,mark,{id='',value='',active=false,extra='',hint=''}={}) {
-    return '<button type="button" role="menuitem" class="menu-item tile ' + extra + '" data-action="' + actionName + '" data-id="' + esc(id) +
-      '" data-value="' + esc(value) + '" aria-current="' + active + '"' + (extra.includes('is-disabled') ? ' aria-disabled="true" tabindex="-1"' : '') + '>' + icon(mark) +
-      '<span class="tile-text"><b>' + esc(label) + '</b>' + (desc ? '<small>' + esc(desc) + '</small>' : '') + '</span>' +
-      (hint ? '<small class="menu-hint">' + esc(hint) + '</small>' : '') + '</button>';
-  }
-  const tiles = (title,items,kind='') => items ? (title ? '<div class="menu-title">' + esc(title) + '</div>' : '') + '<div class="tile-grid ' + kind + '">' + items + '</div>' : '';
   const nodeTypeNotes = {reference:'上传一张参考图',generate:'写提示词出图',text:'提示词或文档',vision:'读出图里的内容',agent:'按指令处理上游',result:'放一张结果图'};
 
   function openNewMenu(anchor) {
     if (currentMenu?.kind==='new-node') return closePopover();
-    placeMenu(anchor,tiles('',tile('upload','上传','图片 / PSD / 视频 / 文档','upload',{extra:'wide'})) +
-      tiles('新增节点',tile('new','图片生成',nodeTypeNotes.generate,'image') + tile('new-text','文字',nodeTypeNotes.text,'document') +
-        tile('new-vision','图像识别',nodeTypeNotes.vision,'scan') + tile('new-agent','Agent 节点',nodeTypeNotes.agent,'network')) +
-      tiles('辅助工具',tile('focus-edit-any','图片编辑器','局部重绘','edit',{extra:'wide'}) + tile('relight-open','重新打光','先选中图片','relight') +
-        tile('restyle-new','画风迁移','先选中目标图','swap')),{kind:'new-node',title:'新增',note:'选一张卡片放到画布上'});
+    openListMenu(anchor,[
+      [menuRow('upload','上传',{mark:'upload',note:'图片 / PSD / 视频 / 文档'})],
+      [menuTitle('新建节点'),menuRow('new','图片生成',{mark:'image',note:nodeTypeNotes.generate}),menuRow('new-text','文字',{mark:'document',note:nodeTypeNotes.text}),
+        menuRow('new-vision','图像识别',{mark:'scan',note:nodeTypeNotes.vision}),menuRow('new-agent','Agent 节点',{mark:'network',note:nodeTypeNotes.agent})],
+      [menuTitle('处理选中的图片'),menuRow('focus-edit-any','局部重绘',{mark:'edit',note:'打开图片编辑器'}),menuRow('relight-open','重新打光',{mark:'relight',note:'先选中图片'}),
+        menuRow('restyle-new','画风迁移',{mark:'swap',note:'先选中目标图'})],
+    ],{kind:'new-node',title:'新增',side:'right'});
   }
 
   function openWireMenu(wire,event,point) {
     const choices = G.wireChoices(state,wire.id,wire.direction);
     if (!choices.length) return;
     const menuPoint = {left:event.clientX,top:event.clientY,bottom:event.clientY};
-    const items = choices.map((type) => tile('wire-create',nodeMenuLabels[type],nodeTypeNotes[type],typeInfo[type][1],{value:type})).join('');
     const drop = {x:event.clientX,y:event.clientY,time:event.timeStamp};
-    placeMenu(menuPoint,tiles('连接到新节点',items),{kind:'wire-new',className:'tiles-wrap',wire,point,drop,anchor:event.anchor});
+    openListMenu(menuPoint,[[menuTitle('连接到新节点'),...choices.map((type) => menuRow('wire-create',nodeMenuLabels[type],{value:type,mark:typeInfo[type][1],note:nodeTypeNotes[type]}))]],
+      {kind:'wire-new',title:'连接到新节点',wire,point,drop,anchor:event.anchor,pointer:true});
   }
 
   // TapNow style port menu: the right ⊕ generates from this node, the left ⊕ adds an upstream.
@@ -17902,14 +17845,13 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
     const labels = direction==='out' ? out : inbound;
     const order = direction==='out' ? ['generate','vision','text','agent','result'] : ['reference','text','vision','agent','generate'];
     const items = order.filter((type) => choices.includes(type)).map((type) =>
-      tile(direction==='in' && type==='reference' ? 'wire-upload' : 'wire-create',labels[type][0],nodeTypeNotes[type],labels[type][1],{value:type})).join('');
-    if (!items) return toast(direction==='out' ? '结果完成后才能引用' : '此节点没有可添加的上游');
-    placeMenu(portElement,tiles(direction==='out' ? '引用该节点生成' : '添加上游',items),
-      {kind:'port-menu',className:'tiles-wrap',wire:{id:node.id,direction},point:world,anchor:portElement,drop:event ? {x:event.clientX,y:event.clientY,time:event.timeStamp} : undefined,side:direction==='out' ? 'right' : undefined,align:direction==='in' ? 'right' : undefined});
+      menuRow(direction==='in' && type==='reference' ? 'wire-upload' : 'wire-create',labels[type][0],{value:type,mark:labels[type][1],note:nodeTypeNotes[type]}));
+    if (!items.length) return toast(direction==='out' ? '结果完成后才能引用' : '此节点没有可添加的上游');
+    const title = direction==='out' ? '引用该节点生成' : '添加上游';
+    openListMenu(portElement,[[menuTitle(title),...items]],{kind:'port-menu',title,wire:{id:node.id,direction},point:world,anchor:portElement,drop:event ? {x:event.clientX,y:event.clientY,time:event.timeStamp} : undefined,side:direction==='out' ? 'right' : undefined,align:direction==='in' ? 'right' : undefined});
   }
 
-  const roleChips = (roles,edge) => '<div class="menu-title">参考用途</div><div class="menu-seg chips">' +
-    roles.map((role) => menuItem('set-role',role,edge.id,role,role===edge.role)).join('') + '</div>';
+  const roleRows = (roles,edge) => [menuTitle('参考用途'),...roles.map((role) => menuRow('set-role',role,{id:edge.id,value:role,checked:role===edge.role}))];
 
   function openEdgeMenu(id,anchor) {
     const edge = state.edges.find((item) => item.id===id);
@@ -17918,8 +17860,8 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
     const wasOpen = currentMenu?.kind==='edge' && currentMenu.id===id;
     setSelection('edge',id);
     if (wasOpen) return closePopover();
-    const options = G.roles.includes(edge.role) ? roleChips(G.roles,edge) : '<div class="menu-title">' + esc(edge.role) + '</div>';
-    placeMenu(bounds,options + '<div class="menu-sep"></div>' + menuItem('disconnect','断开连线',id,'',false,'unlink'),{kind:'edge',id});
+    openListMenu(bounds,[G.roles.includes(edge.role) ? roleRows(G.roles,edge) : [menuTitle(edge.role)],
+      [menuRow('disconnect','断开连线',{id,mark:'unlink',danger:true})]],{kind:'edge',id,title:'连线'});
     drawEdges();
   }
 
@@ -17928,20 +17870,19 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
     if (!edge) return;
     if (currentMenu?.kind==='edge' && currentMenu.id===edgeId) return closePopover();
     const roles = G.roles.filter((role) => referenceRoles.includes(role) || role===edge.role);
-    placeMenu(anchor,roleChips(roles,edge),{kind:'edge',id:edgeId,up:true});
+    openListMenu(anchor,[roleRows(roles,edge)],{kind:'edge',id:edgeId,up:true,title:'参考用途'});
   }
 
   function openStyleMenu(anchor,node) {
     if (currentMenu?.kind==='style' && currentMenu.id===node.id) return closePopover();
-    placeMenu(anchor,tiles('风格参考图',tile('style-canvas','画布','点选一张图','focus',{id:node.id}) +
-      tile('style-library','素材库','已存的素材','library',{id:node.id}) +
-      tile('style-upload','上传','本机图片','upload',{id:node.id}),'three'),{kind:'style',id:node.id,up:true,className:'tiles-wrap'});
+    openListMenu(anchor,[[menuTitle('风格参考图'),menuRow('style-canvas','从画布点选',{id:node.id,mark:'focus'}),menuRow('style-library','从素材库选',{id:node.id,mark:'library'}),
+      menuRow('style-upload','上传本机图片',{id:node.id,mark:'upload'})]],{kind:'style',id:node.id,up:true,title:'风格参考图'});
   }
 
   function openCountMenu(anchor,node) {
     if (currentMenu?.kind==='count' && currentMenu.id===node.id) return closePopover();
-    placeMenu(anchor,'<div class="menu-title">一次生成几张</div><div class="menu-seg count-seg">' +
-      [1,2,3,4].map((n) => menuItem('set-variants',n + '×',node.id,String(n),n===variantsOf(node))).join('') + '</div>',{kind:'count',id:node.id,up:true,align:'right'});
+    openListMenu(anchor,[[menuTitle('一次生成几张'),...[1,2,3,4].map((n) => menuRow('set-variants',n + ' 张',{id:node.id,value:String(n),checked:n===variantsOf(node)}))]],
+      {kind:'count',id:node.id,up:true,align:'right',title:'一次生成几张'});
   }
 
   function openCameraMenu(anchor,node) {
@@ -17952,84 +17893,221 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
     cameraWheels.get(Object.keys(cameraOptions)[0])?.element.focus({preventScroll:true});
   }
 
-  function swatchRow(node) {
-    return '<div class="menu-title">文字卡片颜色</div><div class="swatch-row">' + [['默认',''],...pins].map(([name,color]) => '<button type="button" role="menuitem" class="swatch' + (color ? '' : ' none') + '" style="--pin:' + (color || 'transparent') + '" data-action="set-color" data-id="' + esc(node.id) +
-      '" data-value="' + color + '" aria-label="' + name + '" aria-current="' + ((node.color || '')===color) + '"></button>').join('') + '</div>';
-  }
+  const colorRows = (node) => [['默认',''],...pins].map(([name,color]) => menuRow('set-color',name,{id:node.id,value:color,dot:color || 'transparent',checked:(node.color || '')===color}));
 
   function openColorMenu(anchor,node) {
     if (currentMenu?.kind==='color' && currentMenu.id===node.id) return closePopover();
-    placeMenu(anchor,swatchRow(node),{kind:'color',id:node.id});
+    openListMenu(anchor,[[menuTitle('文字卡片颜色'),...colorRows(node)]],{kind:'color',id:node.id,title:'文字卡片颜色'});
   }
 
-  // 节点的全部操作在鼠标旁弹出的一张卡片里：改名、标记、颜色、素材库分类都直接可点，不再打开下一层菜单。
+  // ================= 竖排菜单：右键和各个按钮共用，可带向旁边弹出的二级菜单 =================
+  // groups 是分组的行，组与组之间画分隔线；行可以是 menuRow 或 subRow，空字符串会被忽略。
+  // 二级菜单预先画好、默认隐藏，和一级列表并排放在 #popover 里，这样一级列表能滚动，又不会裁掉二级菜单。
+  const submenu = {timer:0,row:null,panel:null,from:null};
+
+  function menuRow(actionName,label,{id='',value='',mark='',hint='',note='',dot='',checked=null,off=false,danger=false}={}) {
+    return '<button type="button" role="' + (checked===null ? 'menuitem' : 'menuitemradio') + '" tabindex="-1" class="menu-item ctx-row' + (danger ? ' danger' : '') + (off ? ' is-disabled' : '') + '" data-action="' + actionName +
+      '" data-id="' + esc(id) + '" data-value="' + esc(value) + '"' + (checked===null ? '' : ' aria-checked="' + checked + '"') + (off ? ' aria-disabled="true"' : '') + (note ? ' title="' + esc(note) + '"' : '') + '>' +
+      (dot ? '<i class="ctx-dot" style="--pin:' + dot + '"></i>' : mark ? icon(mark) : '') + '<span>' + esc(label) + '</span>' + (checked ? icon('check') : hint ? '<kbd>' + esc(hint) + '</kbd>' : '') + '</button>';
+  }
+  const menuTitle = (label) => '<div class="menu-title">' + esc(label) + '</div>';
+  const menuGroups = (groups) => groups.map((rows) => rows.filter(Boolean).join('')).filter(Boolean).join('<div class="menu-sep" role="separator"></div>');
+  // 二级菜单一行都没有时，一级那一行也不出现。
+  const subRow = (label,mark,...groups) => ({label,mark,html:menuGroups(groups)});
+
+  function listHtml(groups) {
+    const subs = [];
+    const rows = groups.map((group) => group.map((row) => {
+      if (!row || typeof row==='string') return row;
+      if (!row.html) return '';
+      const key = 'ctx-sub-' + subs.length;
+      subs.push('<div class="ctx-sub" id="' + key + '" role="menu" aria-label="' + esc(row.label) + '" hidden>' + row.html + '</div>');
+      return '<button type="button" role="menuitem" tabindex="-1" class="menu-item ctx-row" aria-haspopup="menu" aria-expanded="false" aria-controls="' + key + '">' +
+        icon(row.mark) + '<span>' + esc(row.label) + '</span>' + icon('chevron') + '</button>';
+    }));
+    return '<div class="ctx-list">' + menuGroups(rows) + '</div>' + subs.join('');
+  }
+
+  // anchor 是触发的按钮，或鼠标位置（data.pointer）。
+  const openListMenu = (anchor,groups,data) => placeMenu(anchor,listHtml(groups),{...data,list:true});
+  const openContextMenu = (point,groups,data) => openListMenu({left:point.x,top:point.y,right:point.x,bottom:point.y},groups,
+    {...data,pointer:true,world:worldPoint(localPoint(point.x,point.y))});
+
+  function resetSubmenu() {
+    clearTimeout(submenu.timer);
+    Object.assign(submenu,{timer:0,row:null,panel:null,from:null});
+  }
+
+  function closeSubmenu() {
+    if (submenu.panel) submenu.panel.hidden = true;
+    submenu.row?.setAttribute('aria-expanded','false');
+    resetSubmenu();
+  }
+
+  function openSubmenu(row,focusFirst=false) {
+    if (submenu.row!==row) {
+      closeSubmenu();
+      const panel = document.getElementById(row.getAttribute('aria-controls'));
+      const list = $('.ctx-list',popover);
+      panel.hidden = false;
+      row.setAttribute('aria-expanded','true');
+      // 用布局尺寸计算，不受弹出动画的缩放影响。
+      const left = popover.offsetLeft, top = popover.offsetTop, width = panel.offsetWidth, height = panel.offsetHeight;
+      const rowTop = row.offsetTop - list.scrollTop;
+      let x = popover.offsetWidth - 5, y = rowTop - 6;
+      if (left + x + width + 8 > innerWidth) x = 5 - width;
+      if (left + x < 8) {
+        // 手机上左右都放不下：叠在一级菜单上，露出点开的那一行。
+        x = Math.min(28,innerWidth - 8 - width - left);
+        y = rowTop + row.offsetHeight + 2;
+      }
+      y = Math.max(8,Math.min(innerHeight - height - 8,top + y)) - top;
+      panel.style.left = x + 'px';
+      panel.style.top = y + 'px';
+      Object.assign(submenu,{row,panel});
+    }
+    if (focusFirst) contextRows(submenu.panel)[0]?.focus({preventScroll:true});
+  }
+
+  const contextRows = (panel) => [...panel.querySelectorAll('.ctx-row:not(.is-disabled)')];
+
+  // 鼠标从一级行斜着移向二级菜单时会经过别的行：只要还在朝二级菜单靠近，就先不切换。
+  function headingToSubmenu(event) {
+    if (!submenu.panel || !submenu.from) return false;
+    const box = submenu.panel.getBoundingClientRect(), {x,y} = submenu.from;
+    const toRight = box.left + box.width/2 > x;
+    const edge = toRight ? box.left : box.right;
+    const dx = event.clientX - x;
+    if (toRight ? dx<=0 : dx>=0) return false;
+    const share = Math.min(1,dx/((edge - x) || dx));
+    return event.clientY >= y + (box.top - 8 - y)*share - 4 && event.clientY <= y + (box.bottom + 8 - y)*share + 4;
+  }
+
+  popover.addEventListener('pointermove',(event) => {
+    if (!currentMenu?.list || event.pointerType==='touch') return;
+    const row = event.target.closest('.ctx-row:not(.is-disabled)');
+    if (event.target.closest('.ctx-sub')) {
+      clearTimeout(submenu.timer);
+      submenu.from = null;
+      row?.focus({preventScroll:true});
+      return;
+    }
+    if (row && row===submenu.row) {
+      clearTimeout(submenu.timer);
+      submenu.from = {x:event.clientX,y:event.clientY};
+      if (document.activeElement!==row) row.focus({preventScroll:true});
+      return;
+    }
+    const heading = headingToSubmenu(event);
+    if (!row) return;
+    if (!heading) row.focus({preventScroll:true});
+    clearTimeout(submenu.timer);
+    submenu.timer = setTimeout(() => {
+      if (!row.isConnected || popover.hidden) return;
+      row.focus({preventScroll:true});
+      if (row.hasAttribute('aria-controls')) { openSubmenu(row); submenu.from = {x:event.clientX,y:event.clientY}; }
+      else closeSubmenu();
+    },heading ? 320 : 90);
+  });
+
+  popover.addEventListener('pointerleave',() => {
+    if (!currentMenu?.list) return;
+    clearTimeout(submenu.timer);
+    if (!submenu.panel && popover.contains(document.activeElement)) popover.focus({preventScroll:true});
+  });
+
+  popover.addEventListener('click',(event) => {
+    const row = event.target.closest('.ctx-row[aria-controls]');
+    if (row) openSubmenu(row,event.detail===0);
+  });
+
+  popover.addEventListener('contextmenu',(event) => { if (currentMenu?.list) event.preventDefault(); });
+
+  function contextKey(event) {
+    const {key} = event;
+    if (!['ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Home','End','Tab'].includes(key)) return;
+    event.preventDefault();
+    clearTimeout(submenu.timer);
+    const active = document.activeElement;
+    const inside = submenu.panel?.contains(active);
+    if (key==='ArrowRight') { if (!inside && active.matches('.ctx-row[aria-controls]')) openSubmenu(active,true); return; }
+    if (key==='ArrowLeft') {
+      const row = submenu.row;
+      closeSubmenu();
+      row?.focus({preventScroll:true});
+      return;
+    }
+    if (!inside) closeSubmenu();
+    const rows = contextRows(inside ? submenu.panel : $('.ctx-list',popover));
+    if (!rows.length) return;
+    const index = rows.indexOf(active);
+    const back = key==='ArrowUp' || (key==='Tab' && event.shiftKey);
+    const next = key==='Home' ? 0 : key==='End' ? rows.length-1 : back ? (index<=0 ? rows.length-1 : index-1) : (index+1)%rows.length;
+    rows[next].focus();
+  }
+
   function openNodeMenu(node,point) {
     const id = node.id;
     const image = canSeeImage(node);
-    // 紧凑排版：只显示图标和名称，说明放在悬停提示里。
-    const card = (actionName,label,desc,mark,options={}) => tile(actionName,label,'',mark,{id,...options}).replace('<button ','<button title="' + esc(desc || label) + '" ');
-    const mark = (value,label,name) => menuItem('node-mark',label,id,node.mark===value ? '' : value,node.mark===value,name);
-    const basics = card('node-copy','复制','','copy') + card('node-paste','粘贴','','paste',{extra:nodeClip ? '' : 'is-disabled'}) +
-      card('duplicate','副本','','layers') + (image ? card('copy-image','复制图片','','image') : '');
-    const tools = (node.type==='vision' ? card('describe-image','识别图像','读出画面内容','scan') : '') +
-      (node.type==='agent' ? card('edit-agent','编辑指令','Agent 要做什么','edit') + card('run-agent','运行 Agent','按指令执行','spark') : '') +
-      (image ? card('new-vision-from','图像识别','连接识别节点','scan') : '') +
-      (canEditImage(node) ? card('image-edit','更多编辑','擦除、扩图、多宫格、切分、拼图','grid') : '') +
-      (canSplitNode(node) ? card('layer-split','图层拆分','拆成可编辑图层','layers') : '') +
-      (canRelight(node) ? card('relight-open','重新打光','拖动光源改光影','relight') : '') +
-      (canRestyle(node) ? card('restyle-new','画风迁移','换成另一种画法','swap') : '') +
-      (node.type==='reference' && canRestyle(node) ? card('flow-new','迁移流程','分步完成画风迁移','network') : '') +
-      (canArtCoach(node) ? card('artcoach-open','精修去 AI 味','本机 · 0 次调用','wand') : '') +
-      (canUpscale(node) ? card('upscale-open','放大','到 8K / 16K · 0 次调用','upscale') : '') +
-      (node.type==='restyle' ? card('restyle-open','比例编辑器','调整身体比例','expand') : '') +
-      (canRecompose(node) ? card('relight-compose',composeToggleLabel(node),'0 次调用','swap') : '') +
-      (node.type==='relight' ? (relightRuns.has(node.id) ? card('relight-cancel','取消打光','停止本次生成','stop') : card('relight-generate','生成打光','按当前光源出图','spark')) : '') +
-      (node.type==='layers' ? card('layer-view','图层视图','也可以双击卡片','layers') : '');
-    const documents = node.type==='text' ? card('anchor-document',node.document ? '更换文档' : '导入文档','txt / md / pdf / docx','document') +
-      (node.document?.text && node.text!==node.document.text ? card('insert-document','插入正文','写入文字卡片','plus') : '') +
-      (node.document ? card('detach-document','取消锚定','与文档断开','unlink') : '') +
-      (node.document?.blob instanceof Blob ? card('download-document','下载原文档','','download') : '') : '';
-    const html = '<label class="field card-name"><span>名称</span><input class="form-input" maxlength="72" autocomplete="off" data-card-name="' + esc(id) + '" value="' + esc(node.name) + '"></label>' +
-      '<div class="menu-title">标记</div><div class="menu-seg marks">' + mark('ok',node.mark==='ok' ? '已标为 OK' : '标为 OK','check') + mark('ng',node.mark==='ng' ? '已标为 NG' : '标为 NG','close') + '</div>' +
-      (node.type==='text' ? swatchRow(node) : '') +
-      tiles('常用',basics,'four') + tiles('处理这个节点',tools,'compact') + tiles('文档',documents,'compact') +
-      (image && hasFn(R.library,'add') ? '<div class="menu-title">存到素材库</div><div class="menu-seg chips">' +
-        libraryCategories.map((name) => menuItem('save-lib-cat',name,id,name)).join('') + '</div>' : '') +
-      '<div class="tile-grid sheet-end">' + card('delete','删除节点','','trash',{extra:'wide danger',hint:'⌫'}) + '</div>';
-    placeMenu({left:point.x,top:point.y,bottom:point.y},html,{kind:'node-menu',id,className:'node-menu-card',title:referenceName(node),note:typeInfo[node.type]?.[0] || '',
-      thumb:image ? '<img class="sheet-thumb" alt="" data-image-node="' + esc(id) + '">' : '',world:worldPoint(localPoint(point.x,point.y))});
-    loadCardImages(popover);
+    const row = (actionName,label,mark,options={}) => menuRow(actionName,label,{id,mark,...options});
+    const markRow = (value,label) => row('node-mark',label,'',{value,checked:(node.mark || '')===value});
+    openContextMenu(point,[
+      [row('node-copy','复制','copy',{hint:'⌘C'}),row('node-paste','粘贴','paste',{hint:'⌘V',off:!nodeClip}),row('duplicate','创建副本','layers'),image && row('copy-image','复制图片','image')],
+      [node.type==='vision' && row('describe-image','识别图像','scan'),
+        node.type==='agent' && row('edit-agent','编辑指令','edit'),
+        node.type==='agent' && row('run-agent','运行 Agent','spark'),
+        node.type==='restyle' && row('restyle-open','比例编辑器','expand'),
+        node.type==='relight' && (relightRuns.has(id) ? row('relight-cancel','取消打光','stop') : row('relight-generate','生成打光','spark')),
+        node.type==='layers' && row('layer-view','图层视图','layers'),
+        canRecompose(node) && row('relight-compose',composeToggleLabel(node),'swap')],
+      [subRow('AI 处理','spark',
+        [image && row('new-vision-from','图像识别','scan'),
+          canRelight(node) && row('relight-open','重新打光','relight'),
+          canRestyle(node) && row('restyle-new','画风迁移','swap'),
+          node.type==='reference' && canRestyle(node) && row('flow-new','画风迁移流程','network')],
+        [canArtCoach(node) && row('artcoach-open','精修去 AI 味','wand'),
+          canUpscale(node) && row('upscale-open','放大到 8K / 16K','upscale')]),
+      subRow('编辑图片','image',
+        ...imageEditGroups(node)),
+      subRow('文档','document',node.type==='text' ? [row('anchor-document',node.document ? '更换文档' : '导入文档','document'),
+        node.document?.text && node.text!==node.document.text && row('insert-document','插入正文','plus'),
+        node.document?.blob instanceof Blob && row('download-document','下载原文档','download'),
+        node.document && row('detach-document','取消锚定','unlink')] : [])],
+      [row('rename','重命名','edit'),
+        subRow('标记','check',[markRow('','无标记'),markRow('ok','OK'),markRow('ng','NG')]),
+        subRow('卡片颜色','palette',node.type==='text' ? colorRows(node) : []),
+        subRow('存到素材库','library',image && hasFn(R.library,'add') ? libraryCategories.map((name) => row('save-lib-cat',name,'',{value:name})) : [])],
+      [row('delete','删除','trash',{hint:'⌫',danger:true})],
+    ],{kind:'node-menu',id,title:referenceName(node) + ' 的操作'});
   }
 
   function openCanvasMenu(point) {
-    const world = worldPoint(localPoint(point.x,point.y));
-    const off = (disabled) => ({extra:disabled ? 'is-disabled' : ''});
-    placeMenu({left:point.x,top:point.y,bottom:point.y},
-      tiles('放到这里',tile('upload','上传','图片 / PSD / 视频','upload',{extra:'wide'}) + tile('new','图片生成',nodeTypeNotes.generate,'image') + tile('new-text','文字',nodeTypeNotes.text,'document') +
-        tile('new-vision','图像识别',nodeTypeNotes.vision,'scan') + tile('new-agent','Agent 节点',nodeTypeNotes.agent,'network')) +
-      tiles('',tile('undo','撤销','⌘Z','undo',off(!history.canUndo)) + tile('redo','重做','⇧⌘Z','redo',off(!history.canRedo)) +
-        tile('node-paste','粘贴','⌘V','paste',off(!nodeClip)),'three'),
-      {kind:'canvas-menu',world,className:'tiles-wrap'});
+    openContextMenu(point,[
+      [subRow('新建节点','plus',[menuRow('new','图片生成',{mark:'image'}),menuRow('new-text','文字',{mark:'document'}),menuRow('new-vision','图像识别',{mark:'scan'}),menuRow('new-agent','Agent 节点',{mark:'network'})]),
+        menuRow('upload','上传到这里',{mark:'upload'})],
+      [menuRow('node-paste','粘贴',{mark:'paste',hint:'⌘V',off:!nodeClip})],
+      [menuRow('undo','撤销',{mark:'undo',hint:'⌘Z',off:!history.canUndo}),menuRow('redo','重做',{mark:'redo',hint:'⇧⌘Z',off:!history.canRedo})],
+    ],{kind:'canvas-menu',title:'画布操作'});
   }
 
   function openCanvasNameMenu(anchor) {
     if (currentMenu?.kind==='canvas-name') return closePopover();
-    placeMenu(anchor,tiles('画布',tile('canvas-rename','重命名','改画布名称','edit') + tile('canvas-new','新建画布','清空当前内容','plus') +
-      tile('draft-import','导入草稿','读取 JSON','upload') + tile('draft-export','导出草稿','存为 JSON','download')),{kind:'canvas-name',className:'tiles-wrap'});
+    openListMenu(anchor,[[menuRow('canvas-rename','重命名画布',{mark:'edit'}),menuRow('canvas-new','新建画布',{mark:'plus',note:'清空当前内容'})],
+      [menuRow('draft-import','导入草稿',{mark:'upload',note:'读取 JSON'}),menuRow('draft-export','导出草稿',{mark:'download',note:'存为 JSON'})]],{kind:'canvas-name',title:'画布'});
   }
 
   function openMoreMenu(anchor) {
     if (currentMenu?.kind==='more') return closePopover();
-    placeMenu(anchor,tiles('',tile('panel-history','历史生成','找回以前的图','history') + tile('settings','生成方式','端点与自动重试','bolt') +
-      (hasFn(R.updream,'prepare') ? tile('updream-open','UPdream 生成','图片、视频、语音、音乐','spark') : '') +
-      tile('help','操作说明','快捷键与用法','help') + tile('update-check','检查更新','看看有没有新版','update')) +
-      '<p class="menu-version">版本 ' + esc(versionLabel()) + '</p>',{kind:'more',title:'更多工具'});
+    openListMenu(anchor,[[menuRow('panel-history','历史生成',{mark:'history',note:'找回以前的图'}),
+      hasFn(R.updream,'prepare') && menuRow('updream-open','UPdream 生成',{mark:'spark',note:'图片、视频、语音、音乐'}),
+      menuRow('settings','生成方式',{mark:'bolt',note:'端点与自动重试'})],
+    [menuRow('help','操作说明',{mark:'help',note:'快捷键与用法'}),menuRow('update-check','检查更新',{mark:'update',hint:versionLabel()})]],{kind:'more',align:'right',title:'更多工具'});
   }
 
   function openShareMenu(anchor) {
     if (currentMenu?.kind==='share') return closePopover();
-    placeMenu(anchor,tiles('分享与导出',tile('copy-handoff','复制交接指令','粘贴给别的工具','copy',{extra:'wide'}) + tile('export-handoff','导出交接 JSON','包含参考图','download',{extra:'wide'}) +
-      tile('download-all','下载全部结果','保存所有结果图','image',{extra:'wide'})),{kind:'share',align:'right',className:'tiles-wrap narrow'});
+    openListMenu(anchor,[[menuRow('copy-handoff','复制交接指令',{mark:'copy',note:'粘贴给别的工具'}),menuRow('export-handoff','导出交接 JSON',{mark:'download',note:'包含参考图'})],
+      [menuRow('download-all','下载全部结果',{mark:'image',note:'保存所有结果图'})]],{kind:'share',align:'right',title:'分享与导出'});
   }
 
   function searchResults(term) {
@@ -18079,7 +18157,7 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
       '<li>选中一张立绘或结果，点工具条的「重新打光」会在右侧建一张打光卡片并连线；在右侧检查器拖光球、换预设、调强度色温，点「生成」前会确认调用次数（每张 1 次）。结果默认只把光影搬到原图，可在结果上切换为模型原图（0 次调用）。</li>' +
       '<li>选中一张位图，点工具条的「精修去 AI 味」：默认是「整图串色修复 v26」，修回色块之间渗进的串色，可以用画笔圈出或上传同尺寸灰度 PNG 作为保护区（白色不改动），结果附改动蒙版和修复统计；切到「经典精修」可减淡过度渲染和塑料反光。都在本机运行、不调用模型、不消耗积分，结果新建在右侧并连线，原图不变。</li>' +
       '<li>右上角「更多工具」里的「UPdream 生成」通过本机 UPdream CLI 生成图片、视频、语音、音乐和文本：先选项目、模型和参数，参考图和参考音频可以从画布选或直接上传，点「预估」拿到一次性确认凭证（视频会显示积分报价），再点「确认提交」。提交后结果节点自动查询任务并回填；重试只会重新查询，不会再提交。参考图只接受公网 HTTPS 地址。</li>' +
-      '<li>右键节点会弹出操作卡片，可直接改名、标为 OK / NG、复制粘贴、存到素材库；右键画布可上传、新增节点、撤销重做。</li>' +
+      '<li>右键节点打开菜单，带 › 的行会在旁边弹出二级菜单（AI 处理、编辑图片、标记、存到素材库）；右键画布可新建节点、上传、撤销重做。方向键也能操作：→ 进入二级，← 返回。</li>' +
       '<li>右侧 Agent 面板可读取画布并给出建议卡片，点「应用」才会改动画布，且永远不会自动生图。</li>' +
       '<li>离线编排时，点发送会弹出交接面板，可复制指令或导出含参考图的 JSON。</li></ul>','help');
   }
@@ -25141,18 +25219,23 @@ globalThis.CanvasCameraPreview = Object.freeze({ settings, describe, mix, render
   const paidHint = '<p class="it-hint">会调用 1 次本机生图模型，可能消耗积分。结果放在新节点，原图不变。</p>';
   const freeHint = '<p class="it-hint">在本机完成，0 次调用。</p>';
 
+  // 右键菜单的「编辑图片」和工具条的「更多编辑」用同一组。
+  function imageEditGroups(node) {
+    const item = (value,label,note,mark) => menuRow('image-tool',label,{id:node.id,value,note,mark});
+    return [
+      canEditImage(node) ? [menuTitle('改画面 · 每次 1 次调用'),item('erase','智能擦除','涂掉不想要的东西','eraser'),item('outpaint','扩图','向外补画画面','expand'),
+        item('grid','多宫格','三视图 / 多机位 / 故事板','grid'),item('panorama','全景','生成 360 度场景','map')] : [],
+      canEditImage(node) ? [menuTitle('整理图片 · 0 次调用'),item('split','切分','按行列裁成多张','segment'),item('collage','拼图','多张合成一张','template'),
+        item('palette','调色板','提取主要颜色','palette'),IT.isPanorama(node) && item('pano-view','查看全景','拖动转动视角','preview')] : [],
+      [canSplitNode(node) && menuRow('layer-split','图层拆分',{id:node.id,mark:'layers',note:'拆开后可移动、翻转、合并'})],
+    ];
+  }
+
   function openEditMenu(node) {
     if (!canEditImage(node)) return toast('请先选中一张已就绪的图片');
     if (currentMenu?.kind==='edit-image' && currentMenu.id===node.id) return closePopover();
     const anchor = document.querySelector('article[data-node="' + CSS.escape(node.id) + '"]') || canvas;
-    const item = (kind,label,desc,mark) => tile('image-tool',label,desc,mark,{id:node.id,value:kind});
-    placeMenu(anchor,
-      tiles('改画面 · 每次 1 次调用',item('erase','智能擦除','涂掉不想要的东西','eraser') + item('outpaint','扩图','向外补画画面','expand') +
-        item('grid','多宫格','三视图 / 多机位 / 故事板','grid') + item('panorama','全景','生成 360 度场景','map')) +
-      tiles('整理图片 · 0 次调用',item('split','切分','按行列裁成多张','segment') + item('collage','拼图','多张合成一张','template') +
-        item('palette','调色板','提取主要颜色','palette') + (IT.isPanorama(node) ? item('pano-view','查看全景','拖动转动视角','preview') : '')) +
-      (canSplitNode(node) ? tiles('分层',tile('layer-split','图层拆分','拆开后可移动、翻转、合并','layers',{id:node.id,extra:'wide'})) : ''),
-      {kind:'edit-image',id:node.id,side:'right',title:'更多编辑',className:'tiles-wrap'});
+    openListMenu(anchor,imageEditGroups(node),{kind:'edit-image',id:node.id,side:'right',title:'更多编辑'});
   }
 
   function openImageTool(node,kind) {

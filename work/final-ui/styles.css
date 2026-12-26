@@ -110,7 +110,6 @@ dialog.update { width: min(460px, calc(100vw - 24px)); }
 .update-progress i { position: absolute; top: 0; bottom: 0; width: 38%; border-radius: 2px; background: #f2f2f2; }
 .update-link { color: var(--muted); font-size: 12px; text-decoration: underline; margin-left: auto; }
 .update-link:hover { color: var(--text); }
-.menu-version { margin: 0; padding: 6px 10px 4px; font-size: 11px; color: var(--quiet); }
 @media (prefers-reduced-motion: no-preference) { .update-progress i { animation: update-slide 1.2s ease-in-out infinite; } }
 @keyframes update-slide { from { left: -38%; } to { left: 100%; } }
 .tb-icon { width: 32px; height: 32px; background: var(--pill); border: 1px solid var(--pill-line); border-radius: 12px; color: #d8d8d8; }
@@ -368,7 +367,6 @@ body.pan-ready .canvas, body.pan-ready .node { cursor: grab; }
 .menu-title { font-size: 11px; font-weight: 500; color: var(--quiet); padding: 6px 8px 4px; }
 .menu-grid { display: grid; grid-template-columns: repeat(4, minmax(52px, 1fr)); gap: 4px; }
 .menu-seg { display: grid; grid-template-columns: repeat(3, minmax(56px, 1fr)); gap: 4px; }
-.menu-seg.count-seg { grid-template-columns: repeat(4, minmax(48px, 1fr)); }
 .menu-seg.formats { grid-template-columns: repeat(2, 1fr); }
 .menu-item { display: flex; align-items: center; justify-content: flex-start; gap: 8px; border-radius: 8px; width: 100%; padding: 8px 10px; font-size: 13px; text-align: left; color: #e4e4e4; }
 .menu-item .icon { width: 15px; height: 15px; color: var(--muted); }
@@ -381,10 +379,6 @@ body.pan-ready .canvas, body.pan-ready .node { cursor: grab; }
 .ratio-item { gap: 6px !important; font-size: 11px !important; padding: 8px 4px !important; }
 .ratio-box { display: inline-block; border: 1.4px solid currentColor; border-radius: 2px; opacity: 0.85; }
 .menu-sep { height: 1px; background: var(--line); margin: 4px 0; }
-.swatch-row { display: flex; gap: 8px; padding: 4px 8px 8px; }
-.swatch { width: 22px; height: 22px; border: 2px solid transparent; border-radius: 50%; background: var(--pin); }
-.swatch.none { border: 1.5px dashed var(--line-hover); }
-.swatch:hover, .swatch[aria-current="true"] { border-color: #ffffff; }
 #popover.artcoach-card { width: 280px; max-width: calc(100vw - 16px); }
 .artcoach-card .ac-body { display: grid; gap: 8px; padding: 2px 8px 8px; font-size: 12px; }
 .artcoach-card .ac-body p { margin: 0; }
@@ -1169,7 +1163,7 @@ dialog.updream { width: min(620px, calc(100vw - 24px)); }
   --spring-out-t: 0.42s;
 }
 
-/* ---- 卡片式菜单：滑出卡片 .sheet，下拉卡片 .drop，内容用 .tile 卡片网格 ---- */
+/* ---- 弹出卡片 .drop；竖排菜单见 .ctx ---- */
 #popover { opacity: 1; transition: opacity 0.16s ease, transform var(--spring-t) var(--spring); }
 #popover[hidden] { opacity: 0; pointer-events: none; transition: opacity 0.16s ease, transform var(--spring-out-t) var(--spring-out), display 0.2s allow-discrete; }
 /* 下拉卡片从触发它的按钮处长出来，原点由 positionPopover 写入。相机滚轮要量实际尺寸，只位移不缩放。 */
@@ -1177,67 +1171,44 @@ dialog.updream { width: min(620px, calc(100vw - 24px)); }
 #popover.drop[hidden] { transform: scale(0.9); }
 #popover.drop.camera-wrap[hidden] { transform: translateY(16px); }
 #popover.headed { width: 328px; max-width: calc(100vw - 16px); padding: 0; overflow: hidden; display: flex; flex-direction: column; border-radius: 18px; background: #191919; box-shadow: 0 18px 56px rgba(0, 0, 0, 0.6); }
-#popover.node-menu-card { width: 316px; }
-#popover.sheet-left { left: 72px; top: 50%; translate: 0 -50%; max-height: calc(100dvh - 140px); }
-#popover.sheet-right { right: 12px; top: 58px; max-height: calc(100dvh - 70px); }
-#popover.sheet-left[hidden] { transform: translateX(-64px); }
-#popover.sheet-right[hidden] { transform: translateX(64px); }
-@media (min-width: 1100px) { #app.agent-open ~ #popover.sheet-right { right: calc(var(--agent-w) + 12px); } }
 @starting-style {
   #popover:not([hidden]) { opacity: 0; }
   #popover.drop:not([hidden]) { transform: scale(0.8); }
   #popover.drop.camera-wrap:not([hidden]) { transform: translateY(24px); }
-  #popover.sheet-left:not([hidden]) { transform: translateX(-64px); }
-  #popover.sheet-right:not([hidden]) { transform: translateX(64px); }
 }
 .sheet-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 10px 10px 16px; border-bottom: 1px solid var(--line); }
 .sheet-head:has(.sheet-back) { padding-left: 8px; }
 .sheet-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .sheet-title strong { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sheet-title small { font-size: 11.5px; color: var(--quiet); }
-.sheet-thumb { flex: none; width: 40px; height: 40px; object-fit: cover; border-radius: 10px; background: #101010; }
 .sheet-x { flex: none; }
 .sheet-back .icon { transform: rotate(90deg); }
 .sheet-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 12px 12px; }
-.sheet-body > .menu-title, .tiles-wrap > .menu-title { padding: 10px 4px 6px; }
-.tiles-wrap > .menu-title:first-child { padding-top: 4px; }
-.headed .menu-version { padding: 12px 4px 0; }
-.headed .swatch-row { padding: 2px 4px 4px; }
-.card-name { padding: 4px 0 0; }
-.card-name > span { padding-left: 4px; }
-#popover.tiles-wrap { width: 312px; max-width: calc(100vw - 16px); padding: 8px 10px 10px; }
-#popover.tiles-wrap.narrow { width: 252px; }
+.sheet-body > .menu-title { padding: 10px 4px 6px; }
 
-.tile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.tile-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.tile-grid.compact { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.tile-grid.compact .tile { align-items: center; justify-content: center; gap: 7px; padding: 10px 4px; text-align: center; }
-.tile-grid.compact .tile b { font-size: 12px; }
-.tile-grid.four { display: flex; gap: 6px; }
-.tile-grid.four .tile { flex: 1; align-items: center; gap: 7px; padding: 11px 4px; text-align: center; }
-.tile-grid.four .tile b { font-size: 12px; }
-.tile-grid + .tile-grid { margin-top: 8px; }
-.tile-grid.sheet-end { margin-top: 14px; }
-.menu-item.tile { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 8px; min-width: 0; padding: 11px 12px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.035); }
-.menu-item.tile:hover, .menu-item.tile:focus-visible { border-color: var(--line-hover); background: rgba(255, 255, 255, 0.08); }
-.menu-item.tile .icon { width: 17px; height: 17px; color: #dcdcdc; }
-.menu-item.tile.wide { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 12px; }
-.tile-grid:not(.three, .four, .compact, :has(> .wide)) > .tile:last-child:nth-child(odd) { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 12px; }
+/* ---- 竖排菜单：一级 .ctx-list，二级 .ctx-sub 向旁边弹出 ---- */
+#popover.ctx { padding: 0; min-width: 0; max-width: none; max-height: none; overflow: visible; border-radius: 12px; outline: none; background: #1c1c1c; transform-origin: 0 0; transition: opacity 0.1s ease; }
+#popover.ctx[hidden] { transform: none; transition: opacity 0.1s ease, display 0.1s allow-discrete; }
+@starting-style { #popover.ctx:not([hidden]) { opacity: 0; transform: none; } }
+.ctx-list, .ctx-sub { width: max-content; min-width: 188px; max-width: min(260px, calc(100vw - 16px)); max-height: calc(100dvh - 18px); padding: 5px; overflow: auto; overscroll-behavior: contain; }
+.ctx-sub { position: absolute; z-index: 1; min-width: 164px; border: 1px solid var(--line); border-radius: 12px; background: #1c1c1c; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55); }
+.ctx-sub[hidden] { display: none; }
+.ctx .menu-title { padding: 5px 9px 4px; }
+.ctx .menu-sep { margin: 5px 8px; }
+.menu-item.ctx-row { gap: 10px; min-height: 30px; padding: 5px 9px; border-radius: 7px; font-size: 13px; white-space: nowrap; }
+.ctx-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ctx-row kbd { margin-left: 18px; padding: 0; border: 0; background: none; box-shadow: none; font: inherit; font-size: 11.5px; color: var(--quiet); }
+.ctx-row .icon { flex: none; }
+.ctx-row[aria-haspopup] > .icon:last-child { width: 13px; height: 13px; margin: 0 -3px 0 14px; rotate: -90deg; color: var(--quiet); }
+/* 只有一行高亮：鼠标移动时焦点跟着走，所以不用 :hover。二级菜单打开时，一级那一行保持高亮。 */
+.menu-item.ctx-row:hover { background: transparent; }
+#popover .menu-item.ctx-row:focus, .menu-item.ctx-row[aria-expanded="true"] { background: rgba(255, 255, 255, 0.12); color: #fff; outline: none; }
+.menu-item.ctx-row.danger, .menu-item.ctx-row.danger .icon { color: var(--danger); }
+#popover .menu-item.ctx-row.danger:focus { background: rgba(224, 82, 92, 0.18); color: var(--danger); }
+.ctx-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--pin); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28); }
+@media (pointer: coarse) { .menu-item.ctx-row { min-height: 42px; } }
+
 #popover .menu-item:focus-visible { outline: 1.5px solid rgba(255, 255, 255, 0.7); outline-offset: -1px; }
-.menu-seg.marks .menu-item:not(:hover, [aria-current="true"]), .menu-seg.chips .menu-item:not(:hover, [aria-current="true"]) { background: transparent; }
-.tile-text { display: grid; gap: 3px; min-width: 0; max-width: 100%; }
-.tile-text b { font-size: 13px; font-weight: 560; overflow-wrap: anywhere; }
-.tile-text small { font-size: 11px; line-height: 1.35; color: var(--quiet); }
-.menu-item.tile.danger, .menu-item.tile.danger .icon { color: var(--danger); }
-.menu-item.tile.danger:hover, .menu-item.tile.danger:focus-visible { border-color: rgba(240, 134, 142, 0.5); background: rgba(224, 82, 92, 0.14); }
-.menu-seg.marks { grid-template-columns: 1fr 1fr; gap: 8px; }
-.menu-seg.chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 2px; }
-.menu-seg.chips .menu-item { width: auto; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); font-size: 12px; }
-.menu-seg.marks .menu-item { flex-direction: row; gap: 6px; padding: 9px; border-radius: 12px; border: 1px solid var(--line); }
-.menu-seg.chips .menu-item[aria-current="true"], .menu-seg.marks .menu-item[aria-current="true"] { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
-.menu-seg.marks .menu-item[aria-current="true"] .icon { color: inherit; }
-.menu-list { display: grid; gap: 2px; min-width: 200px; }
-.menu-list .menu-item[aria-current="true"]::after { content: "✓"; margin-left: auto; padding-left: 12px; }
 #popover.headed.artcoach-card .ac-tabs { margin: 4px 0 8px; }
 #popover.headed.artcoach-card .ac-body { padding: 2px 4px 6px; }
 
@@ -1306,13 +1277,10 @@ details.act-adv > .act-fields { margin-top: 12px; }
 }
 
 /* 按下卡片轻微收缩，松手弹回 */
-:is(.tile, .template-card, .act-item, .provider-model, .rl-preset) { transition: scale var(--spring-t) var(--spring), background-color 0.14s, border-color 0.14s, color 0.14s; }
-:is(.tile, .act-item, .provider-model, .rl-preset):active:not(:disabled) { scale: 0.97; transition-duration: 0.1s; transition-timing-function: ease-out; }
+:is(.template-card, .act-item, .provider-model, .rl-preset) { transition: scale var(--spring-t) var(--spring), background-color 0.14s, border-color 0.14s, color 0.14s; }
+:is(.act-item, .provider-model, .rl-preset):active:not(:disabled) { scale: 0.97; transition-duration: 0.1s; transition-timing-function: ease-out; }
 
 @media (max-width: 720px) {
-  #popover.sheet { left: 8px; right: 8px; top: auto; bottom: 8px; width: auto; max-width: none; translate: none; max-height: 78dvh; border-radius: 20px; }
-  #popover.sheet[hidden] { transform: translateY(96px); }
-  @starting-style { #popover.sheet:not([hidden]) { transform: translateY(96px); } }
   dialog:is(.settings, .help, .updream, .update) { margin: auto 8px 8px; width: auto; max-width: none; max-height: 84dvh; transform: translateY(96px); }
   @starting-style { dialog:is(.settings, .help, .updream, .update)[open] { transform: translateY(96px); opacity: 0; } }
 }

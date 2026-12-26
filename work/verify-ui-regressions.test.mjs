@@ -1067,15 +1067,21 @@ test('F9/U5 menus: bounded height, role=menu, keyboard focus loop, Esc returns f
   await cdp.eval("window.__anchor = document.querySelector('#prompt-body [data-action=\"count-menu\"]'); window.__anchor.click()");
   await cdp.until("!document.getElementById('popover').hidden", 'menu');
   assert.equal(await cdp.eval("document.getElementById('popover').getAttribute('role')"), 'menu');
-  assert.equal(await cdp.eval("[...document.querySelectorAll('#popover button')].every((item) => item.getAttribute('role')==='menuitem')"), true);
-  assert.equal(await cdp.eval("getComputedStyle(document.getElementById('popover')).maxHeight"), '884px');
-  const focusIndex = () => cdp.eval("[...document.querySelectorAll('#popover [role=menuitem]')].indexOf(document.activeElement)");
-  assert.equal(await focusIndex(), 0, 'focus moves to the first item');
+  assert.equal(await cdp.eval("[...document.querySelectorAll('#popover button')].every((item) => item.getAttribute('role')==='menuitemradio')"), true);
+  assert.equal(await cdp.eval("getComputedStyle(document.querySelector('#popover .ctx-list')).maxHeight"), '882px');
+  const focusIndex = () => cdp.eval("[...document.querySelectorAll('#popover .ctx-row')].indexOf(document.activeElement)");
+  assert.equal(await cdp.eval('document.activeElement.id'), 'popover', 'a click opens the menu without preselecting a row');
+  await cdp.key('Escape', 'Escape', 27);
+  await cdp.eval('window.__anchor.focus()');
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await cdp.until("!document.getElementById('popover').hidden", 'menu by keyboard');
+  assert.equal(await focusIndex(), 0, 'opening by keyboard selects the first item');
   await cdp.key('ArrowDown', 'ArrowDown', 40);
   assert.equal(await focusIndex(), 1);
   await cdp.key('ArrowUp', 'ArrowUp', 38);
   await cdp.key('ArrowUp', 'ArrowUp', 38);
-  const count = await cdp.eval("document.querySelectorAll('#popover [role=menuitem]').length");
+  const count = await cdp.eval("document.querySelectorAll('#popover .ctx-row').length");
   assert.equal(await focusIndex(), count - 1, 'arrow keys wrap around');
   await cdp.key('Tab', 'Tab', 9);
   assert.equal(await focusIndex(), 0, 'Tab wraps around too');
@@ -1489,7 +1495,7 @@ test('E5 node menu marks OK/NG, canvas menu creates a node, panels open and degr
   await cdp.open(`${origin}/e5/${boardSeed}`);
   await cdp.eval("document.querySelector('.node.ref .node-card').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:500, clientY:400}))");
   await cdp.until("!document.getElementById('popover').hidden", 'node menu');
-  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /标为 OK[\s\S]*标为 NG[\s\S]*复制[\s\S]*副本[\s\S]*删除/);
+  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /复制[\s\S]*副本[\s\S]*标记[\s\S]*删除[\s\S]*OK[\s\S]*NG/);
   await cdp.eval("document.querySelector('#popover [data-action=\"node-mark\"][data-value=\"ok\"]').click()");
   await sleep(80);
   assert.equal(await cdp.eval("Boolean(document.querySelector('.node.ref .mark-badge.ok'))"), true);
@@ -1500,7 +1506,7 @@ test('E5 node menu marks OK/NG, canvas menu creates a node, panels open and degr
   // Right-clicking empty canvas offers upload, new nodes, undo / redo and paste.
   await cdp.eval("document.getElementById('canvas').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:300, clientY:700}))");
   await cdp.until("!document.getElementById('popover').hidden", 'canvas menu');
-  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /上传[\s\S]*图片生成[\s\S]*文字[\s\S]*撤销[\s\S]*重做[\s\S]*粘贴/);
+  assert.match(await cdp.eval("document.getElementById('popover').textContent"), /新建节点[\s\S]*上传[\s\S]*粘贴[\s\S]*撤销[\s\S]*重做[\s\S]*图片生成[\s\S]*文字/);
   await cdp.eval("document.querySelector('#popover [data-action=\"new-text\"]').click()");
   await sleep(100);
   assert.equal(await nodeCount(), 3);
@@ -1518,6 +1524,122 @@ test('E5 node menu marks OK/NG, canvas menu creates a node, panels open and degr
   assert.deepEqual(cdp.errors, []);
 });
 
+
+test('RM1 右键菜单：移到带箭头的行在旁边弹出二级菜单，斜着移入不会跳走，点选生效', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/m1/${boardSeed}`);
+  const box = (expression) => cdp.eval(`(() => { const b = (${expression})?.getBoundingClientRect(); return b && { x: b.left, y: b.top, r: b.right, b: b.bottom, cx: (b.left + b.right) / 2, cy: (b.top + b.bottom) / 2 }; })()`);
+  const row = (label) => `[...document.querySelectorAll('#popover .ctx-row')].find((item) => item.querySelector('span').textContent === ${JSON.stringify(label)})`;
+  const move = (x, y) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  const press = async (x, y, button = 'left') => { for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x, y, button, clickCount: 1 }); };
+  const openSub = () => cdp.eval("[...document.querySelectorAll('#popover .ctx-sub:not([hidden])')].map((item) => item.getAttribute('aria-label')).join()");
+  const card = await box("document.querySelector('.node.ref .node-card')");
+  await press(card.cx, card.cy, 'right');
+  await cdp.until("document.querySelector('#popover.ctx:not([hidden])')", 'menu');
+  await sleep(150);
+  assert.equal(await openSub(), '', '打开时没有二级菜单');
+  const edit = await box(row('编辑图片')), rename = await box(row('重命名'));
+  await move(edit.cx, edit.cy);
+  await cdp.until("document.querySelector('#popover .ctx-sub:not([hidden])')", 'submenu');
+  assert.equal(await openSub(), '编辑图片');
+  const sub = await box("document.querySelector('#popover .ctx-sub:not([hidden])')"), list = await box("document.querySelector('#popover .ctx-list')");
+  assert.ok(sub.x > list.r - 12 && sub.r <= 1440, '在一级菜单右边');
+  // 斜着移向二级菜单最后一行，途中经过「重命名」等行。
+  const target = await box(row('图层拆分')) || await box(row('调色板'));
+  assert.ok(target.cy > rename.y, '路线会经过别的行');
+  for (let step = 1; step <= 12; step++) { await move(edit.cx + (sub.x + 20 - edit.cx) * step / 12, edit.cy + (target.cy - edit.cy) * step / 12); await sleep(25); }
+  await sleep(400);
+  assert.equal(await openSub(), '编辑图片', '斜着移入时不切换');
+  await move(rename.cx, rename.cy);
+  await cdp.until("!document.querySelector('#popover .ctx-sub:not([hidden])')", 'closed on plain row');
+  const marks = await box(row('标记'));
+  await move(marks.cx, marks.cy);
+  await cdp.until("document.querySelector('#popover .ctx-sub:not([hidden])')?.getAttribute('aria-label') === '标记'", 'mark submenu');
+  const ok = await box(row('OK'));
+  await move(ok.cx, ok.cy);
+  await press(ok.cx, ok.cy);
+  await cdp.until("document.querySelector('.node.ref .mark-badge.ok')", 'marked');
+  assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true, '选完就关闭');
+  // 靠右下角：菜单翻到鼠标左上方，二级菜单向左弹；全部留在窗口内。
+  await cdp.eval("document.getElementById('canvas').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 1425, clientY: 885 }))");
+  await sleep(150);
+  await cdp.key('ArrowDown', 'ArrowDown', 40);
+  await cdp.key('ArrowRight', 'ArrowRight', 39);
+  const flipped = await box("document.querySelector('#popover .ctx-sub:not([hidden])')"), corner = await box("document.querySelector('#popover .ctx-list')");
+  assert.ok(flipped.r < corner.x + 12 && flipped.x >= 0 && flipped.b <= 900 && corner.r <= 1440 && corner.b <= 900, JSON.stringify([flipped, corner]));
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('RM2 右键菜单：方向键进出二级菜单，回车执行，Esc 关闭；手机宽度不出界，点一下打开', { skip, timeout: 40_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/m2/${boardSeed}`);
+  const context = (x, y) => cdp.eval(`document.getElementById('canvas').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ${x}, clientY: ${y} }))`);
+  const active = () => cdp.eval("document.activeElement.id || document.activeElement.querySelector('span')?.textContent");
+  const open = () => cdp.eval("document.querySelectorAll('#popover .ctx-sub:not([hidden])').length");
+  const before = await nodeCount();
+  await context(300, 700);
+  assert.equal(await active(), 'popover', '打开时不预选');
+  await cdp.key('ArrowDown', 'ArrowDown', 40);
+  assert.equal(await active(), '新建节点');
+  await cdp.key('ArrowRight', 'ArrowRight', 39);
+  assert.equal(await active(), '图片生成');
+  await cdp.key('ArrowLeft', 'ArrowLeft', 37);
+  assert.deepEqual([await active(), await open()], ['新建节点', 0]);
+  await cdp.key('ArrowRight', 'ArrowRight', 39);
+  await cdp.key('ArrowDown', 'ArrowDown', 40);
+  assert.equal(await active(), '文字');
+  await cdp.eval('document.activeElement.click()');
+  await sleep(100);
+  assert.equal(await nodeCount(), before + 1);
+  await context(300, 700);
+  await cdp.key('Escape', 'Escape', 27);
+  assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true);
+  await cdp.viewport(375, 700);
+  await sleep(150);
+  await context(200, 400);
+  await cdp.eval("document.querySelector('#popover .ctx-row[aria-controls]').click()");
+  assert.equal(await open(), 1);
+  assert.equal(await cdp.eval("[...document.querySelectorAll('#popover .ctx-list, #popover .ctx-sub:not([hidden])')].every((item) => { const b = item.getBoundingClientRect(); return b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight; })"), true, '都在屏幕内');
+  await cdp.viewport(1440, 900);
+  assert.deepEqual(cdp.errors, []);
+});
+
+test('RM3 其他菜单也用竖排样式：新增、更多工具、分享、画布、更多编辑；手机宽度不出界，Esc 关闭', { skip, timeout: 60_000 }, async () => {
+  await cdp.viewport(1440, 900);
+  await cdp.open(`${origin}/m3/${boardSeed}`);
+  const look = () => cdp.eval(`(() => {
+    const pop = document.getElementById('popover'); const box = pop.getBoundingClientRect();
+    const rows = [...pop.querySelectorAll('.ctx-list > .ctx-row')];
+    return { list: !pop.hidden && pop.classList.contains('ctx'), rows: rows.map((item) => item.querySelector('span').textContent),
+      stacked: rows.every((item, i) => !i || item.getBoundingClientRect().top >= rows[i - 1].getBoundingClientRect().bottom - 1),
+      inside: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight, old: pop.querySelectorAll('.tile,.sheet-head').length };
+  })()`);
+  const open = async (code, first, label) => {
+    await cdp.eval(code);
+    await sleep(80);
+    const menu = await look();
+    assert.deepEqual([menu.list, menu.stacked, menu.inside, menu.old], [true, true, true, 0], label + ' ' + JSON.stringify(menu));
+    assert.ok(menu.rows.includes(first), label + ' ' + menu.rows);
+  };
+  const press = (action) => `document.querySelector('[data-action="${action}"]').click()`;
+  for (const width of [1440, 375]) {
+    await cdp.viewport(width, 800);
+    await sleep(150);
+    for (const [action, first] of [['new-menu', '图片生成'], ['more-menu', '生成方式'], ['share-menu', '复制交接指令'], ['canvas-menu', '新建画布']]) {
+      if (await cdp.eval(`!document.querySelector('[data-action="${action}"]')?.getClientRects().length`)) continue;
+      await open(press(action), first, action + ' ' + width);
+      await cdp.key('Escape', 'Escape', 27);
+      assert.equal(await cdp.eval("document.getElementById('popover').hidden"), true, action + ' 按 Esc 关闭');
+    }
+  }
+  await cdp.viewport(1440, 900);
+  await selectNode('ref');
+  await open("document.querySelector('.node.ref [data-action=\"image-edit\"]').click()", '智能擦除', '更多编辑');
+  await cdp.key('ArrowDown', 'ArrowDown', 40);
+  assert.equal(await cdp.eval("document.activeElement.querySelector('span')?.textContent"), '智能擦除', '方向键从第一行开始');
+  await cdp.key('Escape', 'Escape', 27);
+  assert.deepEqual(cdp.errors, []);
+});
 
 // ---- 图层拆分（三步：蒙版 → 填补区 → 拆分）。真内核 + 本地 mock 的 /generate（分区图）与 /repaint；不调用任何真实模型。 ----
 // 第三轮：蒙版编辑器是画布内编辑模式（#editor-stage + 右侧栏 #editor-panel），图层列表只在双击图层组后的侧栏里。
@@ -2484,7 +2606,7 @@ test('V2 有新版：按钮 + 圆点；确认层纯文本 notes；稍后 24 小�
   assert.equal(await cdp.eval(updateShown), false, '24 小时内不再自动出现');
   // 手动检查：更多工具 → 检查更新
   await clickIn('[data-action="more-menu"]');
-  assert.match(await cdp.eval("document.querySelector('#popover .menu-version').textContent"), /版本 v0\.1\.0/);
+  assert.equal(await cdp.eval("document.querySelector('#popover [data-action=\"update-check\"] kbd').textContent"), 'v0.1.0');
   await clickIn('#popover [data-action="update-check"]');
   await cdp.until(updateShown, 'manual check shows button');
   assert.ok(mock.update.checks.at(-1).includes('force=1'));
@@ -2627,8 +2749,8 @@ test('S1 弹簧切换：卡片打开会冲过终点再弹回；右键卡片换�
   await cdp.viewport(1440, 900);
   await cdp.open(`${origin}/s1/${characterSeed}`);
   await cdp.until("document.querySelector('.node.ref')", 'ref node');
-  const trace = (action) => cdp.eval(`(async () => {
-    const card = document.getElementById('popover'), out = [], start = performance.now();
+  const trace = (action, id = 'popover') => cdp.eval(`(async () => {
+    const card = document.getElementById('${id}'), out = [], start = performance.now();
     ${action};
     while (performance.now() - start < 900) {
       const box = card.getBoundingClientRect();
@@ -2639,14 +2761,15 @@ test('S1 弹簧切换：卡片打开会冲过终点再弹回；右键卡片换�
   })()`);
   const close = async () => { await cdp.eval("document.querySelector('#popover [data-action=menu-close]').click()"); await sleep(350); };
   const context = "document.querySelector('.node.ref .node-card').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }))";
-  const sheet = "document.querySelector('.dock-btn').click()";
+  const sheet = "document.querySelector('[data-action=more-menu]').click(); document.querySelector('#popover [data-action=settings]').click()";
 
-  const opened = await trace(sheet);
+  const opened = await trace(sheet, 'dialog');
   const end = opened.out.at(-1).x;
-  assert.ok(opened.out[0].x < end - 30, '从左侧滑入');
-  assert.ok(Math.max(...opened.out.map((item) => item.x)) > end + 1.5, '冲过终点再弹回');
+  assert.ok(opened.out[0].x > end + 30, '设置从右侧滑入');
+  assert.ok(Math.min(...opened.out.map((item) => item.x)) < end - 1.5, '冲过终点再弹回');
   assert.equal(opened.running, 0, '动画会停下');
-  await close();
+  await cdp.eval("document.getElementById('dialog').close()");
+  await sleep(350);
 
   const node = await trace(context);
   const swapped = await trace("document.querySelector('#popover [data-action=artcoach-open]').click()");
@@ -2657,8 +2780,9 @@ test('S1 弹簧切换：卡片打开会冲过终点再弹回；右键卡片换�
 
   await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   try {
-    const still = await trace(sheet);
+    const still = await trace(sheet, 'dialog');
     assert.ok(still.out.every((item) => Math.abs(item.x - end) < 0.6), '减弱动态效果时没有位移');
+    await cdp.eval("document.getElementById('dialog').close()");
   } finally {
     await cdp.send('Emulation.setEmulatedMedia', { features: [] });
   }
